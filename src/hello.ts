@@ -27,8 +27,8 @@ export interface Hello {
   mayBeacon(pkg: Pkg): boolean
   /** Starts the first ask; settles once it has answered or failed, or on destroy. */
   ready(): Promise<void>
-  /** Asks now, past the HTTP cache, or joins the ask in flight. */
-  recheck(): Promise<void>
+  /** Asks now, past the HTTP cache, or joins the ask in flight; true when that brought an answer. */
+  recheck(): Promise<boolean>
   /** Runs `fn` after every settled ask. */
   onChange(fn: () => void): void
   /** Stops asking; an answer still in flight is ignored. */
@@ -48,7 +48,7 @@ export const createHello = (endpoint: string, queueCap: () => number): Hello => 
   let answer: Map<unknown, Entry> | typeof OLDER | undefined
   let answeredAt = 0
   let failures = 0
-  let inFlight: Promise<void> | undefined
+  let inFlight: Promise<boolean> | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
   let started = false
   let paused = false
@@ -135,7 +135,8 @@ export const createHello = (endpoint: string, queueCap: () => number): Hello => 
     }, jitter(ms))
   }
 
-  const ask = (fresh: boolean): Promise<void> => {
+  // Settles true once an answer landed, false when the ask failed or destroy() came first.
+  const ask = (fresh: boolean): Promise<boolean> => {
     started = true
     clearTimeout(timer)
     timer = undefined
@@ -159,7 +160,7 @@ export const createHello = (endpoint: string, queueCap: () => number): Hello => 
         }
       }
       if (destroyed) {
-        return
+        return false
       }
       inFlight = undefined
       if (outcome === undefined) {
@@ -185,6 +186,7 @@ export const createHello = (endpoint: string, queueCap: () => number): Hello => 
           log.error('Resuming after Hello failed:', err)
         }
       }
+      return outcome !== undefined
     })()
     return inFlight
   }
@@ -218,7 +220,7 @@ export const createHello = (endpoint: string, queueCap: () => number): Hello => 
       this.start()
       return first
     },
-    recheck: () => (destroyed || paused ? Promise.resolve() : (inFlight ?? ask(true))),
+    recheck: () => (destroyed || paused ? Promise.resolve(false) : (inFlight ?? ask(true))),
     onChange: fn => {
       listeners.push(fn)
     },

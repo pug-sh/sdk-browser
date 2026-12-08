@@ -70,7 +70,7 @@ const helloSpies = {
   may: vi.fn((pkg: string) => helloAnswer[pkg] ?? false),
   mayBeacon: vi.fn((pkg: string) => helloAnswer[pkg] ?? false),
   ready: vi.fn(() => firstHello),
-  recheck: vi.fn(() => Promise.resolve()),
+  recheck: vi.fn(() => Promise.resolve(true)),
   pause: vi.fn(),
   onChange: vi.fn((fn: () => void) => {
     helloListeners.push(fn)
@@ -170,7 +170,7 @@ beforeEach(() => {
   helloAnswer['sdk.profiles.v1'] = true
   helloListeners.length = 0
   firstHello = Promise.resolve()
-  helloSpies.recheck.mockReset().mockImplementation(() => Promise.resolve())
+  helloSpies.recheck.mockReset().mockImplementation(() => Promise.resolve(true))
   localStorage.clear()
 })
 
@@ -994,6 +994,7 @@ describe('Hello', () => {
     unaryCallSpy.mockImplementationOnce(() => Promise.reject(err))
     helloSpies.recheck.mockImplementationOnce(async () => {
       helloAnswer['sdk.profiles.v1'] = false
+      return true
     })
     const { identify, init } = await importPug()
     init('project-id', GRANTED)
@@ -1016,9 +1017,9 @@ describe('Hello', () => {
     let answerRecheck = () => {}
     helloSpies.recheck.mockImplementationOnce(
       () =>
-        new Promise<void>(resolve => {
+        new Promise<boolean>(resolve => {
           helloAnswer['sdk.profiles.v1'] = false
-          answerRecheck = resolve
+          answerRecheck = () => resolve(true)
         }),
     )
     const { identify, init } = await importPug()
@@ -1035,6 +1036,26 @@ describe('Hello', () => {
     await settle()
     expect(unaryCallSpy).toHaveBeenCalledTimes(2)
     expect(unaryCallSpy.mock.calls[1][3]).toMatchObject({ externalId: 'user-2' })
+  })
+
+  it('keeps an identify() answered unimplemented whose re-ask fails, and sends it when Hello next settles', async () => {
+    const err = await unimplemented()
+    unaryCallSpy.mockImplementationOnce(() => Promise.reject(err))
+    helloSpies.recheck.mockImplementationOnce(async () => false)
+    const { identify, init } = await importPug()
+    init('project-id', GRANTED)
+
+    await identify('user-1')
+    expect(helloSpies.recheck).toHaveBeenCalledOnce()
+    expect(unaryCallSpy).toHaveBeenCalledOnce()
+    expect(logSpies.error).not.toHaveBeenCalledWith('Failed to identify:', err)
+
+    // Hello's next settled ask, answered or failed, sends it again on the last answer.
+    helloChanged()
+    await settle()
+    expect(unaryCallSpy).toHaveBeenCalledTimes(2)
+    expect(unaryCallSpy.mock.calls[1][3]).toMatchObject({ externalId: 'user-1' })
+    expect(markIdentified).toHaveBeenCalledWith('user-1')
   })
 
   it('logs an identify() answered unimplemented as before when Hello still says it may run', async () => {

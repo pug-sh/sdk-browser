@@ -26,7 +26,7 @@ const { createBatchedTransport: createRawBatchedTransport } = await import('./ba
 const liveTransports: Array<ReturnType<typeof createRawBatchedTransport>> = []
 // Hello's gate, open unless a test closes it: everything before the gate tests runs as if the server
 // had answered that events may go out.
-const OPEN_GATE: SendGate = { may: () => true, mayBeacon: () => true, recheck: async () => {} }
+const OPEN_GATE: SendGate = { may: () => true, mayBeacon: () => true, recheck: async () => true }
 const createBatchedTransport = (
   endpoint: string,
   apiKey: string,
@@ -957,7 +957,8 @@ describe('the send gate', () => {
   // `may` is Hello's answer for events; `beacon` is whether a last-chance send may go out (the
   // page's first Hello still in flight, or an answer that lets events run).
   const gateState = { may: false, beacon: false }
-  const recheck = vi.fn(async () => {})
+  // Unless a test says otherwise, a re-ask brings a fresh answer that leaves `may` as it is.
+  const recheck = vi.fn(async () => true)
   const gate: SendGate = { may: () => gateState.may, mayBeacon: () => gateState.beacon, recheck }
   const queued = (project: string) => localStorage.getItem(makeStorageKey(project, 'queue')) ?? ''
   const sentKinds = (call: number) => (sendBatch.mock.calls[call][0] as Event[]).map(e => e.kind)
@@ -965,7 +966,7 @@ describe('the send gate', () => {
   beforeEach(() => {
     gateState.may = false
     gateState.beacon = false
-    recheck.mockReset().mockImplementation(async () => {})
+    recheck.mockReset().mockImplementation(async () => true)
   })
 
   it('sends nothing while closed, then resume() sends what waited', async () => {
@@ -1075,10 +1076,10 @@ describe('the send gate', () => {
     let answer: () => void = () => {}
     recheck.mockImplementation(
       () =>
-        new Promise<void>(resolve => {
+        new Promise<boolean>(resolve => {
           answer = () => {
             gateState.may = false
-            resolve()
+            resolve(true)
           }
         }),
     )
@@ -1119,10 +1120,35 @@ describe('the send gate', () => {
     expect(error).toHaveBeenCalledWith(expect.stringContaining('2 events dropped'), expect.any(RpcError))
   })
 
+  it('a batch answered unimplemented whose re-ask fails is kept', async () => {
+    const error = vi.spyOn(log, 'error').mockImplementation(() => {})
+    const warn = vi.spyOn(log, 'warn').mockImplementation(() => {})
+    gateState.may = true
+    recheck.mockImplementation(async () => false)
+    sendBatch.mockRejectedValueOnce(new RpcError('not found', GrpcCode.Unimplemented))
+    const t = createBatchedTransport(ENDPOINT, KEY, freshProject(), { maxSize: 2, maxWaitMs: 50 }, gate)
+    await t.send(evt('a'))
+    await t.send(evt('b'))
+    await vi.advanceTimersByTimeAsync(0)
+
+    // No fresh answer: the last one is what the unimplemented contradicted, so nothing is dropped, and
+    // the batch goes again the way a transient failure does, on the flush timer, never at once.
+    expect(recheck).toHaveBeenCalledOnce()
+    expect(sendBatch).toHaveBeenCalledOnce()
+    expect(error).not.toHaveBeenCalled()
+    expect(warn).toHaveBeenCalledWith('Transient error sending batch, will retry:', expect.any(RpcError))
+
+    sendBatch.mockResolvedValue(okResponse(2))
+    await vi.advanceTimersByTimeAsync(50)
+    expect(sendBatch).toHaveBeenCalledTimes(2)
+    expect(sentKinds(1)).toEqual(['a', 'b'])
+  })
+
   it('holds an immediate event answered unimplemented when Hello now says hold', async () => {
     gateState.may = true
     recheck.mockImplementation(async () => {
       gateState.may = false
+      return true
     })
     send.mockRejectedValueOnce(new RpcError('not found', GrpcCode.Unimplemented))
     const t = createBatchedTransport(ENDPOINT, KEY, freshProject(), { maxSize: 10, maxWaitMs: 50 }, gate)
@@ -1145,6 +1171,7 @@ describe('the send gate', () => {
     recheck.mockImplementation(async () => {
       t.purgeQueue({ send: false })
       gateState.may = false
+      return true
     })
     send.mockRejectedValueOnce(new RpcError('not found', GrpcCode.Unimplemented))
     sendBatch.mockResolvedValue(okResponse(1))
@@ -1153,6 +1180,26 @@ describe('the send gate', () => {
     await t.send(evt('app_close'), { immediate: true })
     gateState.may = true
     t.resume()
+    await vi.advanceTimersByTimeAsync(2000)
+
+    expect(sendBatch).not.toHaveBeenCalled()
+    expect(queued(project)).not.toContain('app_close')
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('the queues were purged while it was in flight'))
+  })
+
+  it('drops an immediate event kept after unimplemented when the queues were purged during the failed re-ask', async () => {
+    const warn = vi.spyOn(log, 'warn').mockImplementation(() => {})
+    const project = freshProject()
+    gateState.may = true
+    recheck.mockImplementation(async () => {
+      t.purgeQueue({ send: false })
+      return false
+    })
+    send.mockRejectedValueOnce(new RpcError('not found', GrpcCode.Unimplemented))
+    sendBatch.mockResolvedValue(okResponse(1))
+    const t = createBatchedTransport(ENDPOINT, KEY, project, { maxSize: 10, maxWaitMs: 50 }, gate)
+
+    await t.send(evt('app_close'), { immediate: true })
     await vi.advanceTimersByTimeAsync(2000)
 
     expect(sendBatch).not.toHaveBeenCalled()

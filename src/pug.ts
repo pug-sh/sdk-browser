@@ -918,10 +918,12 @@ export const identify = async (externalId: string, traits?: Record<string, JsonV
       markIdentified(externalId)
     } catch (err) {
       // Answered unimplemented: the server may have changed under the page. Hello is asked again,
-      // and if it now holds, so does this call, unless a newer one is already waiting.
+      // and if it now holds, so does this call, unless a newer one is already waiting. So it does
+      // when the re-ask brings no fresh answer, since the last one is what the unimplemented just
+      // contradicted: the call then goes again once Hello next settles.
       if (err instanceof RpcError && err.code === GrpcCode.Unimplemented) {
-        await current.hello.recheck()
-        if (stillCurrent() && !current.hello.may('sdk.profiles.v1')) {
+        const fresh = await current.hello.recheck()
+        if (stillCurrent() && (!fresh || !current.hello.may('sdk.profiles.v1'))) {
           if (!current.heldIdentify) {
             current.heldIdentify = { externalId, traits }
           }

@@ -76,12 +76,12 @@ export interface PurgeResult {
  * Hello's answer for events, asked on every send path (spec 9.3). `may` says events may go out now.
  * `mayBeacon` covers the last-chance sends, which may also go out while the page's first Hello is
  * still in flight, so a first page view's events are not lost to an early page hide. `recheck` asks
- * Hello again, after a data call answered unimplemented.
+ * Hello again, after a data call answered unimplemented, and says whether that brought an answer.
  */
 export interface SendGate {
   readonly may: () => boolean
   readonly mayBeacon: () => boolean
-  readonly recheck: () => Promise<void>
+  readonly recheck: () => Promise<boolean>
 }
 
 // gRPC codes for client errors / server rejections that retrying cannot fix. Uses the shared
@@ -303,13 +303,19 @@ export const createBatchedTransport = (
   const mayFarewell = () => gate.mayBeacon()
 
   // A data call answered unimplemented: the server may have changed under the page (a rollback, a
-  // proxy routing elsewhere). Hello is asked again first, and if it now says hold, the events wait.
-  const heldAfterRecheck = async (err: unknown): Promise<boolean> => {
+  // proxy routing elsewhere), so Hello is asked again before anything is dropped. A fresh answer that
+  // holds makes the events wait ('hold'). With no fresh answer (the re-ask failed, or destroy() came
+  // first), the last answer is the one the unimplemented just contradicted and decides nothing: the
+  // events are kept and go again like a transient failure's ('keep'). Only a fresh answer that lets
+  // events run leaves the error to its usual handling (undefined).
+  const afterUnimplemented = async (err: unknown): Promise<'hold' | 'keep' | undefined> => {
     if (!(err instanceof RpcError) || err.code !== GrpcCode.Unimplemented) {
-      return false
+      return undefined
     }
-    await gate.recheck()
-    return !gate.may()
+    if (!(await gate.recheck())) {
+      return 'keep'
+    }
+    return gate.may() ? undefined : 'hold'
   }
 
   const clearTimer = () => {
@@ -392,12 +398,14 @@ export const createBatchedTransport = (
       })
       // Still `flushing` while Hello is asked again, so the batch stays locked and no other one starts.
       .catch(async err => {
-        if (await heldAfterRecheck(err)) {
+        const recheck = await afterUnimplemented(err)
+        if (recheck === 'hold') {
           settle('rollback')
-        } else if (isPermanentError(err)) {
+        } else if (recheck === undefined && isPermanentError(err)) {
           settle('commit')
           log.error(`Permanent error, ${batch.length} events dropped (will NOT retry):`, err)
         } else {
+          // A transient error, or an unimplemented that Hello could not be asked about again.
           settle('rollback')
           // "will retry" is only true if the events are still queued. A purgeQueue() that landed
           // while this batch was in flight empties the buffer under it, so the rollback restores
@@ -504,16 +512,16 @@ export const createBatchedTransport = (
           const res = await inner.send(event)
           reportDropped(res, [event])
         } catch (err) {
-          const held = await heldAfterRecheck(err)
+          const recheck = await afterUnimplemented(err)
           // Purged while in flight (consent withdrawn, logout): the event must not return to the
           // device, as in requeueRejectedBeacon.
-          if (held && purgeCount !== purgeCountAtSend) {
+          if (recheck !== undefined && purgeCount !== purgeCountAtSend) {
             log.warn(
               'An event held after the server answered unimplemented was dropped: the queues were purged while it was in flight.',
             )
             return
           }
-          if (!held && isPermanentError(err)) {
+          if (recheck === undefined && isPermanentError(err)) {
             log.error('Permanent error sending event, dropping:', err)
             return
           }

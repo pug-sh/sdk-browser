@@ -361,10 +361,26 @@ describe('timing', () => {
     const hello = await answered(allServed())
     fetchMock.mockResolvedValue(allServed())
 
-    await Promise.all([hello.recheck(), hello.recheck()])
+    // Each caller learns that the shared ask brought a fresh answer.
+    await expect(Promise.all([hello.recheck(), hello.recheck()])).resolves.toEqual([true, true])
 
     expect(fetchMock).toHaveBeenCalledTimes(2)
     expect(asked(1).init.cache).toBe('no-cache')
+  })
+
+  it('recheck() reports whether it brought a fresh answer', async () => {
+    const hello = await answered(allServed())
+
+    fetchMock.mockResolvedValueOnce(allServed())
+    await expect(hello.recheck()).resolves.toBe(true)
+    // A failed re-ask keeps the last answer, which it does not make fresh.
+    fetchMock.mockRejectedValueOnce(offline())
+    await expect(hello.recheck()).resolves.toBe(false)
+    expect(hello.may(EVENTS)).toBe(true)
+    // No Hello at all is an answer.
+    fetchMock.mockResolvedValueOnce(respond(404, '404 page not found', 'text/plain'))
+    await expect(hello.recheck()).resolves.toBe(true)
+    expect(hello.may(EVENTS)).toBe(false)
   })
 
   it('ready() starts the first ask and settles once it has failed', async () => {
@@ -461,8 +477,8 @@ describe('pause()', () => {
     const hello = await answered(allServed())
 
     hello.pause()
-    await hello.recheck()
 
+    await expect(hello.recheck()).resolves.toBe(false)
     expect(fetchMock).toHaveBeenCalledOnce()
   })
 })
@@ -498,6 +514,22 @@ describe('destroy()', () => {
     expect(errorSpy).not.toHaveBeenCalled()
     expect(hello.may(EVENTS)).toBe(false)
     expect(hello.mayBeacon(EVENTS)).toBe(false)
+  })
+
+  it('answers a recheck waiting on the ask in flight with no fresh answer', async () => {
+    const hello = await answered(allServed())
+    let deliver: (response: unknown) => void = () => {}
+    fetchMock.mockReturnValueOnce(
+      new Promise(resolve => {
+        deliver = resolve
+      }),
+    )
+    const recheck = hello.recheck()
+
+    hello.destroy()
+    deliver(allServed())
+
+    await expect(recheck).resolves.toBe(false)
   })
 
   it('settles a pending ready()', async () => {
