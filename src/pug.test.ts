@@ -831,6 +831,8 @@ describe('identify', () => {
 
 describe('Hello', () => {
   const settle = () => new Promise(resolve => setTimeout(resolve, 0))
+  const sentIds = () =>
+    (unaryCallSpy.mock.calls as unknown[][]).map(call => (call[3] as { externalId: string }).externalId)
   const unimplemented = async () => {
     const { GrpcCode, RpcError } = await import('./rpc.js')
     return new RpcError('not found', GrpcCode.Unimplemented)
@@ -1195,7 +1197,7 @@ describe('Hello', () => {
     expect(markIdentified).toHaveBeenLastCalledWith('user-2')
   })
 
-  it('a kept identify() sent again when Hello settles gives way to a newer call made just before', async () => {
+  it('a newer identify() replaces a kept one as soon as it is made', async () => {
     const err = await unimplemented()
     unaryCallSpy.mockImplementationOnce(() => Promise.reject(err))
     helloSpies.recheck.mockImplementationOnce(async () => false)
@@ -1203,14 +1205,33 @@ describe('Hello', () => {
     init('project-id', GRANTED)
     await identify('user-1')
 
-    // The newer call is still on its way out when Hello settles and sends the kept one again.
+    // Hello settles while the newer call waits for its answer: the call it replaced isn't sent again.
     const newer = identify('user-2')
     helloChanged()
     await newer
     await settle()
 
+    expect(sentIds()).toEqual(['user-1', 'user-2'])
     expect(markIdentified).toHaveBeenCalledOnce()
     expect(markIdentified).toHaveBeenCalledWith('user-2')
+  })
+
+  it('an identify() that finds Hello holding is not kept once a newer one was made', async () => {
+    helloAnswer['sdk.profiles.v1'] = false
+    const { identify, init } = await importPug()
+    init('project-id', GRANTED)
+
+    // Both wait for Hello's answer, and the hold ends between the two being decided.
+    const older = identify('user-1')
+    queueMicrotask(() => {
+      helloAnswer['sdk.profiles.v1'] = true
+      helloChanged()
+    })
+    const newer = identify('user-2')
+    await Promise.all([older, newer])
+    await settle()
+
+    expect(sentIds()).toEqual(['user-2'])
   })
 
   it('logs an identify() answered unimplemented as before when Hello still says it may run', async () => {

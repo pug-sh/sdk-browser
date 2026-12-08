@@ -60,10 +60,12 @@ page hide. The spec names only page hide; `mayFarewell` in `batch.ts` is the one
 ## Holding identify
 
 The browser never queued identifies. Spec 9.3 keeps the latest held call in memory and sends it when
-the hold ends; a newer call replaces it, since only the latest says who the user is. That holds
-whatever became of the newer call: one that goes out replaces a kept call too, and a call answered
-`unimplemented` is kept only if no newer identify has been made since. Each call takes a number when
-made, so two calls answered through one failed re-ask keep the newer.
+the hold ends; a newer call replaces it, since only the latest says who the user is. It replaces it
+when made, as on Android, not once it is kept or goes out: a `Hello` settle in between would send the
+replaced call alongside it. A call is kept only while it is the latest, whether `Hello` holds or it was
+answered `unimplemented`. Each call takes a number when made, so two calls answered through one failed
+re-ask keep the newer, and a call that finds `Hello` holding once a newer one was made is dropped,
+since the newer one is decided after it.
 
 `identify()` waits for the first answer, within the request's 5 s timeout, rather than holding at once,
 or every page's first identify would be held for a round trip. After each wait, the server's answer
@@ -74,8 +76,8 @@ id to the outgoing user, or land after it and mark the next user's events with t
 A call that lands after a later one isn't applied either, so an older call never undoes a newer one;
 one that lands first is applied, since the newer one may yet fail or be kept, as on Android. A kept
 call goes again with its own number, past the same checks, rather than through `identify()`, which
-would number it anew: superseded while it was kept, it could then land after the newer call and undo
-it. `reset()`, consent leaving `'granted'` and `destroy()` also drop the held identify.
+would number it as a new call. `reset()`, consent leaving `'granted'` and `destroy()` also drop the
+held identify.
 
 ## `unimplemented` from a data call
 

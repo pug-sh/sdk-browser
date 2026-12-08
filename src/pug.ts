@@ -880,6 +880,9 @@ export const identify = async (externalId: string, traits?: Record<string, JsonV
       return
     }
 
+    // The latest call stands from when it is made, as on Android: it replaces a kept one at once, so a
+    // Hello settle before this call is kept or goes out doesn't send the call it replaced.
+    state.heldIdentify = null
     await sendIdentify(state, { externalId, traits, call: ++state.identifyCalls })
   } catch (err) {
     // Don't interpolate externalId: it is frequently PII (email, account id).
@@ -895,8 +898,8 @@ export const identify = async (externalId: string, traits?: Record<string, JsonV
  *
  * identify() calls it after its own checks, and onHelloChange calls it again for a kept call. Not through
  * identify(): its checks would pass again unchanged, since consent leaving 'granted' drops a kept call,
- * but it would number the call anew, so a call superseded while it was kept could land after the newer
- * one and undo it. The consent, identity and gate checks here are the ones a re-send must meet again.
+ * but it would number the call as a new one, and a re-send is the same call. The consent, identity and
+ * gate checks here are the ones a re-send must meet again.
  */
 const sendIdentify = async (current: PugState, identify: PendingIdentify): Promise<void> => {
   try {
@@ -909,11 +912,14 @@ const sendIdentify = async (current: PugState, identify: PendingIdentify): Promi
       return
     }
     if (!current.hello.may('sdk.profiles.v1')) {
-      current.heldIdentify = identify
+      // Only the latest call is kept: one made while this one waited is decided after it.
+      if (identify.call === current.identifyCalls) {
+        current.heldIdentify = identify
+      } else {
+        log.debug('identify() dropped: a later identify() was called while it waited for the server.')
+      }
       return
     }
-    // The latest call stands: going out, it replaces one kept earlier.
-    current.heldIdentify = null
 
     const firstIdentify = !isIdentified()
     let deviceId = ''
