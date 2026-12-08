@@ -3,6 +3,7 @@
  * @vitest-environment-options { "url": "https://app.example.test/" }
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { REQUIRES } from './protocol.generated.js'
 import { GrpcCode, RpcError } from './rpc.js'
 import { persisted, storedValue } from './storage-envelope.test-utils.js'
 import { makeStorageKey } from './utils.js'
@@ -21,6 +22,16 @@ const { sendBatch, send, beacon, acceptAll } = vi.hoisted(() => {
   }
 })
 vi.mock('./transport.js', () => ({ createTransport: () => ({ send, sendBatch, beacon }) }))
+// Hello is real too, so every silence assertion below covers it; its server serves every package
+// this build needs.
+vi.stubGlobal('fetch', async () => ({
+  ok: true,
+  status: 200,
+  headers: new Headers({ 'content-type': 'application/json' }),
+  json: async () => ({
+    packages: Object.entries(REQUIRES).map(([name, minor]) => ({ name, minor, status: 'STATUS_SERVED' })),
+  }),
+}))
 
 const { init, track, destroy, setTrackingConsent, optOutTracking, optInTracking, reset, getTrackingConsent } =
   await import('./pug.js')

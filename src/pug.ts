@@ -8,6 +8,7 @@ import {
 import { type BatchOptions, createBatchedTransport, type PurgeResult } from './batch.js'
 import { type CrossSubdomainConfig, createCookieLayer } from './cookie.js'
 import { IdentifyRequestSchema, ProfilesSDKService } from './gen/sdk/profiles/v1/profiles_pb.js'
+import { createHello, type Hello } from './hello.js'
 import { log, setDebugLogging } from './logger.js'
 import { initUserAgentData } from './parsers.js'
 import { createPersistentStore, type PersistentStore } from './persistence.js'
@@ -20,7 +21,7 @@ import {
   markIdentified,
   resolveDistinctId,
 } from './profile.js'
-import { ONE_SHOT_TIMEOUT_MS, unaryCall } from './rpc.js'
+import { GrpcCode, ONE_SHOT_TIMEOUT_MS, RpcError, unaryCall } from './rpc.js'
 import {
   clearSession,
   configureSession,
@@ -194,13 +195,27 @@ export type {
   TrackingConsentConfig,
 }
 
+/** An identify() call Hello is holding (spec 9.3). */
+interface HeldIdentify {
+  readonly externalId: string
+  readonly traits: Record<string, JsonValue> | undefined
+}
+
 interface PugState {
   readonly config: PugConfig
   readonly transport: ReturnType<typeof createBatchedTransport>
+  readonly hello: Hello
   readonly apiKey: string
   readonly dryRun: boolean
   readonly autoCapture: AutoCaptureController
   readonly trackingConsent: TrackingConsentController
+  /** The latest identify() Hello is holding. A newer call replaces it; it is sent when the hold ends. */
+  heldIdentify: HeldIdentify | null
+  /**
+   * Bumped by reset() and by consent leaving granted. An identify() compares it after waiting for
+   * Hello, so a call made for one identity never lands on the identity that replaced it.
+   */
+  identityEpoch: number
 }
 
 let state: PugState | null = null
@@ -217,6 +232,34 @@ const reportNoState = (fn: string, preInitMessage: string): void => {
     return
   }
   log.warn(preInitMessage)
+}
+
+// Hello is a network call, so it waits for tracking, like warmUserAgentData's device read, and a dry
+// run never makes it.
+const startHello = (current: PugState): void => {
+  if (!current.dryRun && current.trackingConsent.isTracking()) {
+    current.hello.start()
+  }
+}
+
+/** reset() and consent leaving granted: a held identify(), or one still waiting for Hello, belongs to the identity just removed. */
+const dropPendingIdentify = (current: PugState): void => {
+  current.heldIdentify = null
+  current.identityEpoch += 1
+}
+
+// Hello answered or was asked again: queued events go out if they may, and so does the held
+// identify. A listener of an instance destroy() already replaced changes nothing.
+const onHelloChange = (current: PugState): void => {
+  if (state !== current) {
+    return
+  }
+  current.transport.resume()
+  const held = current.heldIdentify
+  if (held && current.hello.may('sdk.profiles.v1')) {
+    current.heldIdentify = null
+    void identify(held.externalId, held.traits)
+  }
 }
 
 /**
@@ -395,11 +438,18 @@ export const init = (projectId: string, options: InitOptions) => {
   configureBeforeSend(options.beforeSend)
   configureUrlRedaction(redactUrlParams)
 
+  // After the automation bail, like every other network effect. Each reads the other only from a
+  // closure, so neither has to exist first.
+  const hello = createHello(config.endpoint, () => transport.maxQueueSize)
   const transport = createBatchedTransport(
     config.endpoint,
     options.apiKey,
     projectId,
-    { may: () => true, mayBeacon: () => true, recheck: async () => {} },
+    {
+      may: () => hello.may('sdk.events.v1'),
+      mayBeacon: () => hello.mayBeacon('sdk.events.v1'),
+      recheck: () => hello.recheck(),
+    },
     options.batch,
   )
   const autoCapture = createAutoCaptureController(track, trackingConsent.isTracking)
@@ -407,11 +457,18 @@ export const init = (projectId: string, options: InitOptions) => {
   state = {
     config,
     transport,
+    hello,
     apiKey: options.apiKey,
     dryRun: options.dryRun ?? false,
     autoCapture,
     trackingConsent,
+    heldIdentify: null,
+    identityEpoch: 0,
   }
+  const created = state
+  hello.onChange(() => onHelloChange(created))
+  // In the background (spec 9.4): nothing in init waits for the answer.
+  startHello(state)
 
   if (state.dryRun) {
     log.warn('Dry run mode enabled — events will not be sent.')
@@ -591,6 +648,8 @@ export const setTrackingConsent = (consent: TrackingConsent): boolean => {
       log.warn('Failed to re-arm tab tracking after consent was granted:', err)
     }
   } else {
+    // identify() runs only while granted.
+    dropPendingIdentify(state)
     // Identity removals run on every non-granted resolve — required when leaving 'granted', and
     // from another non-granted state a no-op in end state, though not free: they still issue
     // removals and may log on an unconfirmed one. The queue drop is scoped tighter, to transitions
@@ -610,6 +669,7 @@ export const setTrackingConsent = (consent: TrackingConsent): boolean => {
   // until the new request resolved.
   if (!wasTracking) {
     warmUserAgentData(state.trackingConsent.isTracking)
+    startHello(state)
   }
   log.debug(`Tracking consent set to "${resolved}".`)
   return ok
@@ -703,6 +763,8 @@ export const destroy = () => {
   } catch (err) {
     log.error('Error during transport destroy:', err)
   }
+  // After the transport, whose farewell beacon asks Hello whether it may go out.
+  state.hello.destroy()
 
   destroySession()
   destroyProfile()
@@ -736,6 +798,7 @@ export const reset = (): boolean => {
     return false
   }
   let ok = true
+  dropPendingIdentify(state)
   try {
     // Aggregated, not merely called: resetIdentity()'s failure arms log and return rather than
     // throw, so a catch-only guard reported success with the previous user's ids still on the device.
@@ -807,6 +870,23 @@ export const identify = async (externalId: string, traits?: Record<string, JsonV
       return
     }
 
+    // Nothing goes out until Hello says identifies may run (spec 9.3). The first answer is awaited,
+    // within Hello's own deadline; while Hello holds, the latest call waits in memory and goes out
+    // when the hold ends. After each wait, what ran meanwhile is checked again.
+    const current = state
+    const epoch = current.identityEpoch
+    const stillCurrent = () =>
+      state === current && current.identityEpoch === epoch && current.trackingConsent.isGranted()
+    await current.hello.ready()
+    if (!stillCurrent()) {
+      log.debug('identify() dropped: reset(), destroy() or a consent change ran while it waited for the server.')
+      return
+    }
+    if (!current.hello.may('sdk.profiles.v1')) {
+      current.heldIdentify = { externalId, traits }
+      return
+    }
+
     const firstIdentify = !isIdentified()
     let deviceId = ''
     if (firstIdentify) {
@@ -825,9 +905,26 @@ export const identify = async (externalId: string, traits?: Record<string, JsonV
     })
 
     try {
-      await unaryCall(state.config.endpoint, state.apiKey, ProfilesSDKService.method.identify, req, ONE_SHOT_TIMEOUT_MS)
+      await unaryCall(
+        current.config.endpoint,
+        current.apiKey,
+        ProfilesSDKService.method.identify,
+        req,
+        ONE_SHOT_TIMEOUT_MS,
+      )
       markIdentified(externalId)
     } catch (err) {
+      // Answered unimplemented: the server may have changed under the page. Hello is asked again,
+      // and if it now holds, so does this call, unless a newer one is already waiting.
+      if (err instanceof RpcError && err.code === GrpcCode.Unimplemented) {
+        await current.hello.recheck()
+        if (stillCurrent() && !current.hello.may('sdk.profiles.v1')) {
+          if (!current.heldIdentify) {
+            current.heldIdentify = { externalId, traits }
+          }
+          return
+        }
+      }
       // The server is the sole validator by design, so a rejection here is the only signal that a
       // trait or externalId was invalid. Surfaced as-is, since RpcError carries the server's message.
       log.error('Failed to identify:', err)

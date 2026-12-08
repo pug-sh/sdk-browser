@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createBatchedTransport } from './batch.js'
+import { createHello } from './hello.js'
 import { initUserAgentData } from './parsers.js'
 import {
   clearProfile,
@@ -41,9 +42,40 @@ const transportSpies = {
   // Consent teardown drops the persisted event queue too. Omitting it here made every consent
   // transition in this file throw a swallowed TypeError and silently report failure.
   purgeQueue: vi.fn(() => ({ ok: true, destroyed: 0 })),
+  resume: vi.fn(),
+  maxQueueSize: 1000,
 }
 
 const unaryCallSpy = vi.fn(() => Promise.resolve({}))
+
+// A stand-in for Hello. Tests set what it answers per package, hold its first answer back with
+// holdFirstHello(), and fire its change listeners with helloChanged(). Unlike the real one it keeps
+// its listeners after destroy(), so a test can check that pug ignores a destroyed instance's.
+const helloAnswer: Record<string, boolean> = {}
+const helloListeners: Array<() => void> = []
+let firstHello = Promise.resolve()
+let answerFirstHello = () => {}
+const holdFirstHello = () => {
+  firstHello = new Promise<void>(resolve => {
+    answerFirstHello = resolve
+  })
+}
+const helloChanged = () => {
+  for (const fn of helloListeners) {
+    fn()
+  }
+}
+const helloSpies = {
+  start: vi.fn(),
+  may: vi.fn((pkg: string) => helloAnswer[pkg] ?? false),
+  mayBeacon: vi.fn((pkg: string) => helloAnswer[pkg] ?? false),
+  ready: vi.fn(() => firstHello),
+  recheck: vi.fn(() => Promise.resolve()),
+  onChange: vi.fn((fn: () => void) => {
+    helloListeners.push(fn)
+  }),
+  destroy: vi.fn(),
+}
 
 const trackerSpies = {
   pageView: vi.fn(() => cleanupSpies.pageView),
@@ -58,10 +90,16 @@ vi.mock('./batch.js', () => ({
   createBatchedTransport: vi.fn(() => transportSpies),
 }))
 
-vi.mock('./rpc.js', () => ({
+vi.mock('./hello.js', () => ({
+  createHello: vi.fn(() => helloSpies),
+}))
+
+// The real RpcError and GrpcCode, so identify()'s unimplemented check sees the class it imports.
+// Tests reach them through a dynamic import: rpc.ts imports the logger, whose mock reads top-level
+// spies, so a hoisted static import would run that factory before they exist.
+vi.mock('./rpc.js', async importOriginal => ({
+  ...(await importOriginal<typeof import('./rpc.js')>()),
   unaryCall: unaryCallSpy,
-  RpcError: class RpcError extends Error {},
-  ONE_SHOT_TIMEOUT_MS: 15000,
 }))
 
 vi.mock('./events/page_view.js', () => ({
@@ -127,6 +165,11 @@ beforeEach(() => {
   transportSpies.send.mockImplementation(() => Promise.resolve())
   unaryCallSpy.mockImplementation(() => Promise.resolve({}))
   vi.mocked(isIdentified).mockReturnValue(false)
+  helloAnswer['sdk.events.v1'] = true
+  helloAnswer['sdk.profiles.v1'] = true
+  helloListeners.length = 0
+  firstHello = Promise.resolve()
+  helloSpies.recheck.mockReset().mockImplementation(() => Promise.resolve())
   localStorage.clear()
 })
 
@@ -693,6 +736,8 @@ describe('identify', () => {
     await expect(identify('user-1')).resolves.toBeUndefined()
     expect(logSpies.error).toHaveBeenCalledWith('Failed to identify:', expect.any(Error))
     expect(markIdentified).not.toHaveBeenCalled()
+    // Only an unimplemented answer asks Hello again.
+    expect(helloSpies.recheck).not.toHaveBeenCalled()
   })
 
   it('does not leak the externalId (PII) into logs when identify throws unexpectedly', async () => {
@@ -714,6 +759,277 @@ describe('identify', () => {
     for (const call of logSpies.error.mock.calls) {
       expect(JSON.stringify(call)).not.toContain(PII)
     }
+  })
+})
+
+describe('Hello', () => {
+  const settle = () => new Promise(resolve => setTimeout(resolve, 0))
+  const unimplemented = async () => {
+    const { GrpcCode, RpcError } = await import('./rpc.js')
+    return new RpcError('not found', GrpcCode.Unimplemented)
+  }
+  const GRANTED = { apiKey: 'api-key', autoCapture: false, trackingConsent: 'granted' } as const
+
+  it.each(['granted', 'cookieless'] as const)('asks Hello at init under %s consent', async trackingConsent => {
+    const { init } = await importPug()
+
+    init('project-id', { apiKey: 'api-key', autoCapture: false, trackingConsent })
+
+    expect(helloSpies.start).toHaveBeenCalledOnce()
+  })
+
+  it("builds Hello with the endpoint and the transport's queue cap", async () => {
+    const { init } = await importPug()
+
+    init('project-id', { apiKey: 'api-key', autoCapture: false, endpoint: 'https://collect.example.com' })
+
+    const [endpoint, queueCap] = vi.mocked(createHello).mock.calls[0]
+    expect(endpoint).toBe('https://collect.example.com')
+    expect(queueCap()).toBe(1000)
+  })
+
+  it('asks Hello nothing while consent is denied, then asks on opt-in', async () => {
+    const { init, optInTracking } = await importPug()
+
+    init('project-id', { apiKey: 'api-key', autoCapture: false, trackingConsent: 'denied' })
+    expect(helloSpies.start).not.toHaveBeenCalled()
+
+    optInTracking()
+    expect(helloSpies.start).toHaveBeenCalledOnce()
+  })
+
+  it('never asks Hello on a dry run: not at init, on opt-in or for identify()', async () => {
+    const { destroy, identify, init, optInTracking } = await importPug()
+
+    init('project-id', { ...GRANTED, dryRun: true })
+    await identify('user-1')
+    destroy()
+    init('project-id', { apiKey: 'api-key', autoCapture: false, dryRun: true, trackingConsent: 'denied' })
+    optInTracking()
+
+    expect(helloSpies.start).not.toHaveBeenCalled()
+    expect(helloSpies.ready).not.toHaveBeenCalled()
+  })
+
+  it("gates the transport on Hello's answer for sdk.events.v1", async () => {
+    const { init } = await importPug()
+    init('project-id', GRANTED)
+    const gate = vi.mocked(createBatchedTransport).mock.calls[0][3]
+
+    helloAnswer['sdk.events.v1'] = false
+    expect(gate.may()).toBe(false)
+    expect(gate.mayBeacon()).toBe(false)
+    helloAnswer['sdk.events.v1'] = true
+    expect(gate.may()).toBe(true)
+    expect(gate.mayBeacon()).toBe(true)
+    expect(helloSpies.may).toHaveBeenCalledWith('sdk.events.v1')
+    expect(helloSpies.mayBeacon).toHaveBeenCalledWith('sdk.events.v1')
+    await gate.recheck()
+    expect(helloSpies.recheck).toHaveBeenCalledOnce()
+  })
+
+  it("sends what waited when Hello's answer changes", async () => {
+    const { init } = await importPug()
+    init('project-id', GRANTED)
+
+    helloChanged()
+
+    expect(transportSpies.resume).toHaveBeenCalledOnce()
+  })
+
+  it('destroys the transport before Hello, so the farewell beacon still reads its answer', async () => {
+    const { destroy, init } = await importPug()
+    init('project-id', GRANTED)
+
+    destroy()
+
+    expect(helloSpies.destroy).toHaveBeenCalledOnce()
+    expect(transportSpies.destroy.mock.invocationCallOrder[0]).toBeLessThan(
+      helloSpies.destroy.mock.invocationCallOrder[0],
+    )
+  })
+
+  it('identify() waits for the first Hello answer, then sends', async () => {
+    holdFirstHello()
+    const { identify, init } = await importPug()
+    init('project-id', GRANTED)
+
+    const call = identify('user-1')
+    await settle()
+    expect(unaryCallSpy).not.toHaveBeenCalled()
+
+    answerFirstHello()
+    await call
+    expect(unaryCallSpy).toHaveBeenCalledOnce()
+    expect(markIdentified).toHaveBeenCalledWith('user-1')
+  })
+
+  it('keeps only the latest identify() while Hello holds, and sends it once when the hold ends', async () => {
+    helloAnswer['sdk.profiles.v1'] = false
+    const { identify, init } = await importPug()
+    init('project-id', GRANTED)
+
+    await identify('user-1', { plan: 'free' })
+    await identify('user-2', { plan: 'pro' })
+    expect(unaryCallSpy).not.toHaveBeenCalled()
+
+    helloAnswer['sdk.profiles.v1'] = true
+    helloChanged()
+    await settle()
+    helloChanged()
+    await settle()
+
+    expect(unaryCallSpy).toHaveBeenCalledOnce()
+    expect(unaryCallSpy.mock.calls[0][3]).toMatchObject({ externalId: 'user-2', traits: { plan: 'pro' } })
+    expect(markIdentified).toHaveBeenCalledWith('user-2')
+  })
+
+  it('reset() drops a held identify()', async () => {
+    helloAnswer['sdk.profiles.v1'] = false
+    const { identify, init, reset } = await importPug()
+    init('project-id', GRANTED)
+    await identify('user-1')
+
+    reset()
+    helloAnswer['sdk.profiles.v1'] = true
+    helloChanged()
+    await settle()
+
+    expect(unaryCallSpy).not.toHaveBeenCalled()
+  })
+
+  it('a consent change away from granted drops a held identify(), even once granted again', async () => {
+    helloAnswer['sdk.profiles.v1'] = false
+    const { identify, init, optInTracking, optOutTracking } = await importPug()
+    init('project-id', GRANTED)
+    await identify('user-1')
+
+    optOutTracking()
+    optInTracking()
+    helloAnswer['sdk.profiles.v1'] = true
+    helloChanged()
+    await settle()
+
+    expect(unaryCallSpy).not.toHaveBeenCalled()
+  })
+
+  it("destroy() drops a held identify(), and the destroyed instance's listener changes nothing", async () => {
+    helloAnswer['sdk.profiles.v1'] = false
+    const { destroy, identify, init } = await importPug()
+    init('project-id', GRANTED)
+    await identify('user-1')
+
+    destroy()
+    helloAnswer['sdk.profiles.v1'] = true
+    helloChanged()
+    await settle()
+
+    expect(unaryCallSpy).not.toHaveBeenCalled()
+    expect(transportSpies.resume).not.toHaveBeenCalled()
+  })
+
+  it('a Hello answering after destroy() changes nothing', async () => {
+    holdFirstHello()
+    const { destroy, identify, init } = await importPug()
+    init('project-id', GRANTED)
+    const waiting = identify('user-1')
+
+    destroy()
+    answerFirstHello()
+    helloChanged()
+    await waiting
+
+    expect(unaryCallSpy).not.toHaveBeenCalled()
+    expect(transportSpies.resume).not.toHaveBeenCalled()
+  })
+
+  // After reset() the anonymous id is the next user's; sending would link it to the outgoing one.
+  it('drops an identify() still waiting for the first answer when reset() runs meanwhile', async () => {
+    holdFirstHello()
+    const { identify, init, reset } = await importPug()
+    init('project-id', GRANTED)
+    const waiting = identify('user-1')
+
+    reset()
+    answerFirstHello()
+    await waiting
+
+    expect(unaryCallSpy).not.toHaveBeenCalled()
+  })
+
+  it('drops an identify() still waiting for the first answer when consent was withdrawn meanwhile', async () => {
+    holdFirstHello()
+    const { identify, init, optInTracking, optOutTracking } = await importPug()
+    init('project-id', GRANTED)
+    const waiting = identify('user-1')
+
+    optOutTracking()
+    optInTracking()
+    answerFirstHello()
+    await waiting
+
+    expect(unaryCallSpy).not.toHaveBeenCalled()
+  })
+
+  it('asks Hello again when identify() is answered unimplemented, and holds the call if Hello now says hold', async () => {
+    const err = await unimplemented()
+    unaryCallSpy.mockImplementationOnce(() => Promise.reject(err))
+    helloSpies.recheck.mockImplementationOnce(async () => {
+      helloAnswer['sdk.profiles.v1'] = false
+    })
+    const { identify, init } = await importPug()
+    init('project-id', GRANTED)
+
+    await identify('user-1')
+    expect(helloSpies.recheck).toHaveBeenCalledOnce()
+    expect(logSpies.error).not.toHaveBeenCalledWith('Failed to identify:', err)
+
+    helloAnswer['sdk.profiles.v1'] = true
+    helloChanged()
+    await settle()
+    expect(unaryCallSpy).toHaveBeenCalledTimes(2)
+    expect(unaryCallSpy.mock.calls[1][3]).toMatchObject({ externalId: 'user-1' })
+    expect(markIdentified).toHaveBeenCalledWith('user-1')
+  })
+
+  it('keeps a newer identify() held while Hello was asked again, over the older one answered unimplemented', async () => {
+    const err = await unimplemented()
+    unaryCallSpy.mockImplementationOnce(() => Promise.reject(err))
+    let answerRecheck = () => {}
+    helloSpies.recheck.mockImplementationOnce(
+      () =>
+        new Promise<void>(resolve => {
+          helloAnswer['sdk.profiles.v1'] = false
+          answerRecheck = resolve
+        }),
+    )
+    const { identify, init } = await importPug()
+    init('project-id', GRANTED)
+
+    const older = identify('user-1')
+    await settle()
+    await identify('user-2')
+    answerRecheck()
+    await older
+
+    helloAnswer['sdk.profiles.v1'] = true
+    helloChanged()
+    await settle()
+    expect(unaryCallSpy).toHaveBeenCalledTimes(2)
+    expect(unaryCallSpy.mock.calls[1][3]).toMatchObject({ externalId: 'user-2' })
+  })
+
+  it('logs an identify() answered unimplemented as before when Hello still says it may run', async () => {
+    const err = await unimplemented()
+    unaryCallSpy.mockImplementationOnce(() => Promise.reject(err))
+    const { identify, init } = await importPug()
+    init('project-id', GRANTED)
+
+    await identify('user-1')
+
+    expect(helloSpies.recheck).toHaveBeenCalledOnce()
+    expect(logSpies.error).toHaveBeenCalledWith('Failed to identify:', err)
+    expect(markIdentified).not.toHaveBeenCalled()
   })
 })
 
@@ -1497,6 +1813,12 @@ describe('automated browsers', () => {
     track('signup')
 
     expect(transportSpies.send).toHaveBeenCalledOnce()
+  })
+
+  it('builds no Hello, so the server is asked nothing', async () => {
+    await suppressedInit()
+
+    expect(vi.mocked(createHello)).not.toHaveBeenCalled()
   })
 
   // Warn, not debug: gating the only explanation behind a flag is what makes a silent SDK silent.
