@@ -211,6 +211,8 @@ interface PugState {
   readonly trackingConsent: TrackingConsentController
   /** The latest identify() Hello is holding. A newer call replaces it; it is sent when the hold ends. */
   heldIdentify: HeldIdentify | null
+  /** Counts identify() calls, so that only the latest is ever kept for later. */
+  identifyCalls: number
   /**
    * Bumped by reset() and by consent leaving granted. An identify() compares it after waiting for
    * Hello, so a call made for one identity never lands on the identity that replaced it.
@@ -463,6 +465,7 @@ export const init = (projectId: string, options: InitOptions) => {
     autoCapture,
     trackingConsent,
     heldIdentify: null,
+    identifyCalls: 0,
     identityEpoch: 0,
   }
   const created = state
@@ -877,6 +880,7 @@ export const identify = async (externalId: string, traits?: Record<string, JsonV
     // within Hello's own deadline; while Hello holds, the latest call waits in memory and goes out
     // when the hold ends. After each wait, what ran meanwhile is checked again.
     const current = state
+    const call = ++current.identifyCalls
     const epoch = current.identityEpoch
     const stillCurrent = () =>
       state === current && current.identityEpoch === epoch && current.trackingConsent.isGranted()
@@ -889,6 +893,8 @@ export const identify = async (externalId: string, traits?: Record<string, JsonV
       current.heldIdentify = { externalId, traits }
       return
     }
+    // The latest call stands: going out, it replaces one kept earlier.
+    current.heldIdentify = null
 
     const firstIdentify = !isIdentified()
     let deviceId = ''
@@ -918,14 +924,16 @@ export const identify = async (externalId: string, traits?: Record<string, JsonV
       markIdentified(externalId)
     } catch (err) {
       // Answered unimplemented: the server may have changed under the page. Hello is asked again,
-      // and if it now holds, so does this call, unless a newer one is already waiting. So it does
-      // when the re-ask brings no fresh answer, since the last one is what the unimplemented just
-      // contradicted: the call then goes again once Hello next settles.
+      // and if it now holds, so does this call, unless a newer identify() was called meanwhile, sent
+      // or kept. So it does when the re-ask brings no fresh answer, since the last one is what the
+      // unimplemented just contradicted: the call then goes again once Hello next settles.
       if (err instanceof RpcError && err.code === GrpcCode.Unimplemented) {
         const fresh = await current.hello.recheck()
         if (stillCurrent() && (!fresh || !current.hello.may('sdk.profiles.v1'))) {
-          if (!current.heldIdentify) {
+          if (call === current.identifyCalls) {
             current.heldIdentify = { externalId, traits }
+          } else {
+            log.debug('identify() dropped: a later identify() was called while the server was asked again.')
           }
           return
         }

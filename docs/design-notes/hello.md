@@ -60,7 +60,10 @@ page hide. The spec names only page hide; `mayFarewell` in `batch.ts` is the one
 ## Holding identify
 
 The browser never queued identifies. Spec 9.3 keeps the latest held call in memory and sends it when
-the hold ends; a newer call replaces it, since only the latest says who the user is.
+the hold ends; a newer call replaces it, since only the latest says who the user is. That holds
+whatever became of the newer call: one that goes out replaces a kept call too, and a call answered
+`unimplemented` is kept only if no newer identify has been made since. Each call takes a number when
+made, so two calls answered through one failed re-ask keep the newer.
 
 `identify()` waits for the first answer, within the request's 5 s timeout, rather than holding at
 once, or every page's first identify would be held for a round trip. After each wait it checks that

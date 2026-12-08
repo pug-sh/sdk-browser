@@ -1058,6 +1058,77 @@ describe('Hello', () => {
     expect(markIdentified).toHaveBeenCalledWith('user-1')
   })
 
+  it('two identify() calls answered unimplemented through one failed re-ask keep the newer', async () => {
+    const err = await unimplemented()
+    unaryCallSpy.mockImplementationOnce(() => Promise.reject(err)).mockImplementationOnce(() => Promise.reject(err))
+    let failReask = () => {}
+    const reask = new Promise<boolean>(resolve => {
+      failReask = () => resolve(false)
+    })
+    // Both join the one ask in flight, as they do Hello's.
+    helloSpies.recheck.mockImplementation(() => reask)
+    const { identify, init } = await importPug()
+    init('project-id', GRANTED)
+
+    const older = identify('user-1')
+    await settle()
+    const newer = identify('user-2')
+    await settle()
+    failReask()
+    await Promise.all([older, newer])
+    expect(logSpies.error).not.toHaveBeenCalledWith('Failed to identify:', err)
+
+    helloChanged()
+    await settle()
+    expect(unaryCallSpy).toHaveBeenCalledTimes(3)
+    expect(unaryCallSpy.mock.calls[2][3]).toMatchObject({ externalId: 'user-2' })
+  })
+
+  it('an identify() answered unimplemented gives way to a newer identify() that went out during its re-ask', async () => {
+    const err = await unimplemented()
+    unaryCallSpy.mockImplementationOnce(() => Promise.reject(err))
+    let failReask = () => {}
+    helloSpies.recheck.mockImplementationOnce(
+      () =>
+        new Promise<boolean>(resolve => {
+          failReask = () => resolve(false)
+        }),
+    )
+    const { identify, init } = await importPug()
+    init('project-id', GRANTED)
+
+    const older = identify('user-1')
+    await settle()
+    await identify('user-2')
+    failReask()
+    await older
+    expect(logSpies.error).not.toHaveBeenCalledWith('Failed to identify:', err)
+
+    // Nothing was kept, so user-2 stands.
+    helloChanged()
+    await settle()
+    expect(unaryCallSpy).toHaveBeenCalledTimes(2)
+    expect(markIdentified).toHaveBeenLastCalledWith('user-2')
+  })
+
+  it('a kept identify() gives way to a newer one that goes out', async () => {
+    const err = await unimplemented()
+    unaryCallSpy.mockImplementationOnce(() => Promise.reject(err))
+    helloSpies.recheck.mockImplementationOnce(async () => false)
+    const { identify, init } = await importPug()
+    init('project-id', GRANTED)
+
+    await identify('user-1')
+    await identify('user-2')
+    expect(unaryCallSpy).toHaveBeenCalledTimes(2)
+
+    // Hello's next settle finds nothing kept, so user-2 stands.
+    helloChanged()
+    await settle()
+    expect(unaryCallSpy).toHaveBeenCalledTimes(2)
+    expect(markIdentified).toHaveBeenLastCalledWith('user-2')
+  })
+
   it('logs an identify() answered unimplemented as before when Hello still says it may run', async () => {
     const err = await unimplemented()
     unaryCallSpy.mockImplementationOnce(() => Promise.reject(err))
