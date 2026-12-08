@@ -25,10 +25,10 @@ jobs:
           node-version: 24
 
       # buf regenerates the vendored protobuf code (src/gen) from proto/ for the drift check.
-      # `make protos` reads the committed proto/ mirror only — no Buf Schema Registry access.
+      # `make protos` reads the committed proto/ mirror only, with no Buf Schema Registry access.
       # github_token authenticates the buf-binary download from GitHub releases so the
       # release-asset lookup isn't rate-limited on shared runner IPs (unauthenticated GitHub
-      # API allows only 60 req/hr/IP). The default GITHUB_TOKEN suffices — no BSR access needed.
+      # API allows only 60 req/hr/IP). The default GITHUB_TOKEN suffices: no BSR access needed.
       - uses: bufbuild/buf-action@37ac33d8960807670a6e9719080e885197b09cc6 # v1.7.0
         with:
           setup_only: true
@@ -36,15 +36,17 @@ jobs:
 
       - run: bun install --frozen-lockfile
 
-      # Regenerate the vendored protobuf code + typed-event registry from the committed proto/
-      # mirror and fail if the output drifts — i.e. proto/ or a schema changed without re-running
-      # `make protos`. Mirrors sdk-android / sdk-flutter CI.
+      # Regenerate the vendored protobuf code, Hello's minors and the typed-event registry from the
+      # committed proto/ mirror, and fail if the output drifts: proto/, protocol.json's package list
+      # or a schema changed without re-running `make protos`. Mirrors sdk-android / sdk-flutter CI.
       - name: Verify vendored codegen is up to date
+        env:
+          GENERATED: src/gen src/protocol.generated.ts protocol.json src/well-known-events.generated.ts WELL_KNOWN_EVENTS.md
         run: |
           make protos
-          if ! git diff --quiet -- src/gen src/well-known-events.generated.ts WELL_KNOWN_EVENTS.md; then
-            echo "::error::Vendored codegen is stale. Run 'make protos' and commit src/gen + src/well-known-events.generated.ts + WELL_KNOWN_EVENTS.md."
-            git diff --stat -- src/gen src/well-known-events.generated.ts WELL_KNOWN_EVENTS.md
+          if ! git diff --quiet -- $GENERATED; then
+            echo "::error::Vendored codegen is stale. Run 'make protos' and commit: $GENERATED"
+            git diff --stat -- $GENERATED
             exit 1
           fi
 
@@ -62,7 +64,7 @@ jobs:
       - run: bun run lint
 
       # Unused files, exports and dependencies. Biome's linter is off, so nothing else catches an
-      # export nothing imports or a file nothing reaches — and tsc emits every src/ file to dist/,
+      # export nothing imports or a file nothing reaches, and tsc emits every src/ file to dist/,
       # which ships to npm.
       - run: bun run knip
 
@@ -73,7 +75,7 @@ jobs:
 
       - run: bun run test
 
-  # Republishes the prebuilt `dist` branch, the install path for bun — it extracts the raw git tree
+  # Republishes the prebuilt `dist` branch, the install path for bun: it extracts the raw git tree
   # and never runs `prepare`. See RELEASING.md. Only after `build` passes, so the branch never
   # carries a build that failed its own checks. The push is a no-op when the built tree is
   # unchanged, so docs-only commits don't churn consumers' lockfiles.
@@ -103,7 +105,7 @@ jobs:
       - run: bun run publish:dist
 
   # Preview build for every PR and main push, installable as
-  # `https://pkg.pr.new/@pug-sh/browser@<sha>` — how site/docs dogfood an unmerged branch.
+  # `https://pkg.pr.new/@pug-sh/browser@<sha>`, how site/docs dogfood an unmerged branch.
   # pkg.pr.new packs what is already on disk, so this builds first; the GitHub App posts the
   # install command on the PR. Needs no token, hence no write permissions.
   publish-preview:
