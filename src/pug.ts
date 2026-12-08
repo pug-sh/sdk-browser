@@ -395,7 +395,13 @@ export const init = (projectId: string, options: InitOptions) => {
   configureBeforeSend(options.beforeSend)
   configureUrlRedaction(redactUrlParams)
 
-  const transport = createBatchedTransport(config.endpoint, options.apiKey, projectId, options.batch)
+  const transport = createBatchedTransport(
+    config.endpoint,
+    options.apiKey,
+    projectId,
+    { may: () => true, mayBeacon: () => true, recheck: async () => {} },
+    options.batch,
+  )
   const autoCapture = createAutoCaptureController(track, trackingConsent.isTracking)
 
   state = {

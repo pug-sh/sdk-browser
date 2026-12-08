@@ -72,6 +72,18 @@ export interface PurgeResult {
   readonly destroyed: number
 }
 
+/**
+ * Hello's answer for events, asked on every send path (spec 9.3). `may` says events may go out now.
+ * `mayBeacon` covers the last-chance sends, which may also go out while the page's first Hello is
+ * still in flight, so a first page view's events are not lost to an early page hide. `recheck` asks
+ * Hello again, after a data call answered unimplemented.
+ */
+export interface SendGate {
+  readonly may: () => boolean
+  readonly mayBeacon: () => boolean
+  readonly recheck: () => Promise<void>
+}
+
 // gRPC codes for client errors / server rejections that retrying cannot fix. Uses the shared
 // GrpcCode vocabulary from rpc.ts (the producer) so this consumer table can't silently drift
 // from the codes rpc.ts actually emits.
@@ -122,6 +134,7 @@ export const createBatchedTransport = (
   endpoint: string,
   apiKey: string,
   projectId: string,
+  gate: SendGate,
   partialConfig?: BatchOptions,
 ) => {
   // Shape and key check ahead of the per-member reads — the half of the KNOWN_CONSENT_KEYS pattern
@@ -284,6 +297,21 @@ export const createBatchedTransport = (
     scheduleFlush()
   }
 
+  // destroy() and reset()'s farewell share the page-hide beacon's window, the page's first Hello still
+  // in flight: spec 9.3 names page hide, and these are each a queue's last send too. To keep that
+  // window to page hide alone, make this gate.may().
+  const mayFarewell = () => gate.mayBeacon()
+
+  // A data call answered unimplemented: the server may have changed under the page (a rollback, a
+  // proxy routing elsewhere). Hello is asked again first, and if it now says hold, the events wait.
+  const heldAfterRecheck = async (err: unknown): Promise<boolean> => {
+    if (!(err instanceof RpcError) || err.code !== GrpcCode.Unimplemented) {
+      return false
+    }
+    await gate.recheck()
+    return !gate.may()
+  }
+
   const clearTimer = () => {
     if (timer !== null) {
       clearTimeout(timer)
@@ -306,6 +334,10 @@ export const createBatchedTransport = (
       return
     }
     clearTimer()
+    // Held: the events wait in the queue, under its cap, until resume().
+    if (totalSize() === 0 || !gate.may()) {
+      return
+    }
     // One in-flight batch at a time, drawn from BOTH queues in a single request. Targeting one queue
     // per flush starved the cookieless queue for the whole duration of any continuous consented
     // stream, while `totalSize() >= maxSize` still tripped on every arriving event — degrading
@@ -358,8 +390,11 @@ export const createBatchedTransport = (
         reportDropped(res, batch)
         settle('commit')
       })
-      .catch(err => {
-        if (isPermanentError(err)) {
+      // Still `flushing` while Hello is asked again, so the batch stays locked and no other one starts.
+      .catch(async err => {
+        if (await heldAfterRecheck(err)) {
+          settle('rollback')
+        } else if (isPermanentError(err)) {
           settle('commit')
           log.error(`Permanent error, ${batch.length} events dropped (will NOT retry):`, err)
         } else {
@@ -393,6 +428,11 @@ export const createBatchedTransport = (
       return
     }
     clearTimer()
+    if (!gate.mayBeacon()) {
+      // Held: nothing goes out. To disk now, so the consented queue outlives the page.
+      storage.sync()
+      return
+    }
     if (state === 'flushing') {
       // In-flight flush owns the locked events. Best-effort beacon the
       // unlocked tail from both queues — they stay queued regardless, so
@@ -457,12 +497,13 @@ export const createBatchedTransport = (
       if (state === 'destroyed') {
         return
       }
-      if (options?.immediate) {
+      // Held, an immediate event joins the queue like any other.
+      if (options?.immediate && gate.may()) {
         try {
           const res = await inner.send(event)
           reportDropped(res, [event])
         } catch (err) {
-          if (isPermanentError(err)) {
+          if (!(await heldAfterRecheck(err)) && isPermanentError(err)) {
             log.error('Permanent error sending event, dropping:', err)
             return
           }
@@ -504,7 +545,8 @@ export const createBatchedTransport = (
       // true one. Same reasoning that keys purgeQueuedEvents' warning on `destroyed`.
       purgeCount += 1
       let beaconLoss: { readonly consented: number; readonly cookieless: number } | null = null
-      if (send && state !== 'destroyed') {
+      const held = send && !mayFarewell()
+      if (send && state !== 'destroyed' && !held) {
         const consentedTail = storage.peekUnlocked()
         const cookielessTail = cookielessStorage.peekUnlocked()
         const pending = [...consentedTail, ...cookielessTail]
@@ -539,11 +581,15 @@ export const createBatchedTransport = (
         // really do retry on the next init().
         reportBeaconLoss(beaconLoss.consented, beaconLoss.cookieless, 'during reset', consented.ok)
       }
-      return {
-        ok: consented.ok && cookieless.ok,
-        destroyed: (consented.ok ? consented.dropped : 0) + cookieless.dropped,
+      const destroyed = (consented.ok ? consented.dropped : 0) + cookieless.dropped
+      if (held && destroyed > 0) {
+        log.warn(`reset() dropped ${destroyed} held events: the server can't take them yet.`)
       }
+      return { ok: consented.ok && cookieless.ok, destroyed }
     },
+    /** Sends what waited, once Hello's answer changes. */
+    resume: () => flush(),
+    maxQueueSize,
     destroy: () => {
       state = 'destroyed'
       clearTimer()
@@ -551,6 +597,10 @@ export const createBatchedTransport = (
       cookielessStorage.dispose()
       document.removeEventListener('visibilitychange', onVisibilityChange)
       window.removeEventListener('pagehide', beaconFlush)
+      // Held: nothing goes out, and dispose() above left the consented queue on disk for the next init().
+      if (!mayFarewell()) {
+        return
+      }
 
       // An in-flight flush owns that queue's lock, so lock() returns [] and we beacon its *unlocked
       // tail* instead — never committing it, since committing under a held lock would splice that

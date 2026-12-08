@@ -1,5 +1,6 @@
 import { create } from '@bufbuild/protobuf'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { BatchOptions, SendGate } from './batch.js'
 import { BatchCreateResponseSchema, type Event, EventSchema } from './gen/sdk/events/v1/events_pb.js'
 import { log } from './logger.js'
 import { GrpcCode, RpcError } from './rpc.js'
@@ -23,8 +24,17 @@ const { createBatchedTransport: createRawBatchedTransport } = await import('./ba
 // below passed only because those stale queues happened to be empty and ours registered last.
 // Tracking every transport and destroying it in afterEach keeps that coupling out of the suite.
 const liveTransports: Array<ReturnType<typeof createRawBatchedTransport>> = []
-const createBatchedTransport = (...args: Parameters<typeof createRawBatchedTransport>) => {
-  const t = createRawBatchedTransport(...args)
+// Hello's gate, open unless a test closes it: everything before the gate tests runs as if the server
+// had answered that events may go out.
+const OPEN_GATE: SendGate = { may: () => true, mayBeacon: () => true, recheck: async () => {} }
+const createBatchedTransport = (
+  endpoint: string,
+  apiKey: string,
+  projectId: string,
+  config?: BatchOptions,
+  gate: SendGate = OPEN_GATE,
+) => {
+  const t = createRawBatchedTransport(endpoint, apiKey, projectId, gate, config)
   liveTransports.push(t)
   return t
 }
@@ -940,5 +950,196 @@ describe('batch config validation against untrusted input', () => {
 
   it('still accepts a valid config silently', () => {
     expect(warnFor({ maxSize: 5, maxWaitMs: 0, maxQueueSize: 20 })).toEqual([])
+  })
+})
+
+describe('the send gate', () => {
+  // `may` is Hello's answer for events; `beacon` is whether a last-chance send may go out (the
+  // page's first Hello still in flight, or an answer that lets events run).
+  const gateState = { may: false, beacon: false }
+  const recheck = vi.fn(async () => {})
+  const gate: SendGate = { may: () => gateState.may, mayBeacon: () => gateState.beacon, recheck }
+  const queued = (project: string) => localStorage.getItem(makeStorageKey(project, 'queue')) ?? ''
+  const sentKinds = (call: number) => (sendBatch.mock.calls[call][0] as Event[]).map(e => e.kind)
+
+  beforeEach(() => {
+    gateState.may = false
+    gateState.beacon = false
+    recheck.mockReset().mockImplementation(async () => {})
+  })
+
+  it('sends nothing while closed, then resume() sends what waited', async () => {
+    sendBatch.mockResolvedValue(okResponse(3))
+    const t = createBatchedTransport(ENDPOINT, KEY, freshProject(), { maxSize: 10, maxWaitMs: 50 }, gate)
+
+    await t.send(evt('a'))
+    await t.send(evt('b'), { immediate: true })
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(sendBatch).not.toHaveBeenCalled()
+    expect(send).not.toHaveBeenCalled()
+
+    gateState.may = true
+    t.resume()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(sendBatch).toHaveBeenCalledOnce()
+    expect(sentKinds(0)).toEqual(['a', 'b'])
+  })
+
+  it('keeps the queue cap while held: an overflow drops the oldest', async () => {
+    vi.spyOn(log, 'warn').mockImplementation(() => {})
+    sendBatch.mockResolvedValue(okResponse(3))
+    const t = createBatchedTransport(ENDPOINT, KEY, freshProject(), { maxSize: 10, maxQueueSize: 3 }, gate)
+
+    for (const kind of ['a', 'b', 'c', 'd', 'e']) {
+      await t.send(evt(kind))
+    }
+    gateState.may = true
+    t.resume()
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(sentKinds(0)).toEqual(['c', 'd', 'e'])
+  })
+
+  it('beacons on page hide while only the beacon may go out', async () => {
+    gateState.beacon = true
+    const t = createBatchedTransport(ENDPOINT, KEY, freshProject(), { maxSize: 10 }, gate)
+    await t.send(evt('page_view'))
+
+    firePagehide()
+
+    expect(beacon).toHaveBeenCalledOnce()
+    expect((beacon.mock.calls[0][0] as Event[]).map(e => e.kind)).toEqual(['page_view'])
+  })
+
+  it('on page hide while closed, writes the queue to disk and sends nothing', async () => {
+    const project = freshProject()
+    const t = createBatchedTransport(ENDPOINT, KEY, project, { maxSize: 10 }, gate)
+    await t.send(evt('page_view'))
+    expect(queued(project)).not.toContain('page_view') // not yet: the write is debounced
+
+    firePagehide()
+
+    expect(beacon).not.toHaveBeenCalled()
+    expect(queued(project)).toContain('page_view')
+  })
+
+  it('destroy() while closed sends nothing and leaves the queue on disk for the next init()', async () => {
+    const project = freshProject()
+    const t = createBatchedTransport(ENDPOINT, KEY, project, { maxSize: 10 }, gate)
+    await t.send(evt('page_view'))
+
+    t.destroy()
+
+    expect(beacon).not.toHaveBeenCalled()
+    expect(queued(project)).toContain('page_view')
+  })
+
+  it('destroy() beacons while only the beacon may go out', async () => {
+    gateState.beacon = true
+    const t = createBatchedTransport(ENDPOINT, KEY, freshProject(), { maxSize: 10 }, gate)
+    await t.send(evt('page_view'))
+
+    t.destroy()
+
+    expect(beacon).toHaveBeenCalledOnce()
+  })
+
+  it('reset() while closed purges without a farewell and warns how many it dropped', async () => {
+    const warn = vi.spyOn(log, 'warn').mockImplementation(() => {})
+    const project = freshProject()
+    const t = createBatchedTransport(ENDPOINT, KEY, project, { maxSize: 10 }, gate)
+    for (const kind of ['a', 'b', 'c']) {
+      await t.send(evt(kind))
+    }
+
+    const result = t.purgeQueue({ send: true })
+
+    expect(beacon).not.toHaveBeenCalled()
+    expect(result).toEqual({ ok: true, destroyed: 3 })
+    expect(queued(project)).toBe('')
+    expect(warn).toHaveBeenCalledWith("reset() dropped 3 held events: the server can't take them yet.")
+  })
+
+  it('reset() sends its farewell while only the beacon may go out', async () => {
+    gateState.beacon = true
+    const t = createBatchedTransport(ENDPOINT, KEY, freshProject(), { maxSize: 10 }, gate)
+    await t.send(evt('a'))
+
+    t.purgeQueue({ send: true })
+
+    expect(beacon).toHaveBeenCalledOnce()
+  })
+
+  it('keeps a batch answered unimplemented locked while Hello is asked again, then holds it', async () => {
+    gateState.may = true
+    let answer: () => void = () => {}
+    recheck.mockImplementation(
+      () =>
+        new Promise<void>(resolve => {
+          answer = () => {
+            gateState.may = false
+            resolve()
+          }
+        }),
+    )
+    sendBatch.mockRejectedValueOnce(new RpcError('not found', GrpcCode.Unimplemented))
+    const t = createBatchedTransport(ENDPOINT, KEY, freshProject(), { maxSize: 2, maxWaitMs: 50 }, gate)
+    await t.send(evt('a'))
+    await t.send(evt('b'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(recheck).toHaveBeenCalledOnce()
+
+    await t.send(evt('c'))
+    await t.send(evt('d'))
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(sendBatch).toHaveBeenCalledOnce() // still locked: no second batch while Hello is asked
+
+    answer()
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(sendBatch).toHaveBeenCalledOnce()
+
+    gateState.may = true
+    sendBatch.mockResolvedValue(okResponse(2))
+    t.resume()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(sentKinds(1)).toEqual(['a', 'b'])
+  })
+
+  it('drops a batch answered unimplemented as today when Hello still says events may run', async () => {
+    const error = vi.spyOn(log, 'error').mockImplementation(() => {})
+    gateState.may = true
+    sendBatch.mockRejectedValueOnce(new RpcError('not found', GrpcCode.Unimplemented))
+    const t = createBatchedTransport(ENDPOINT, KEY, freshProject(), { maxSize: 2, maxWaitMs: 50 }, gate)
+    await t.send(evt('a'))
+    await t.send(evt('b'))
+    await vi.advanceTimersByTimeAsync(1000)
+
+    expect(recheck).toHaveBeenCalledOnce()
+    expect(sendBatch).toHaveBeenCalledOnce()
+    expect(error).toHaveBeenCalledWith(expect.stringContaining('2 events dropped'), expect.any(RpcError))
+  })
+
+  it('holds an immediate event answered unimplemented when Hello now says hold', async () => {
+    gateState.may = true
+    recheck.mockImplementation(async () => {
+      gateState.may = false
+    })
+    send.mockRejectedValueOnce(new RpcError('not found', GrpcCode.Unimplemented))
+    const t = createBatchedTransport(ENDPOINT, KEY, freshProject(), { maxSize: 10, maxWaitMs: 50 }, gate)
+
+    await t.send(evt('app_close'), { immediate: true })
+    gateState.may = true
+    sendBatch.mockResolvedValue(okResponse(1))
+    t.resume()
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(sentKinds(0)).toEqual(['app_close'])
+  })
+
+  it('reports the validated queue cap', () => {
+    vi.spyOn(log, 'warn').mockImplementation(() => {})
+
+    expect(createBatchedTransport(ENDPOINT, KEY, freshProject()).maxQueueSize).toBe(1000)
+    expect(createBatchedTransport(ENDPOINT, KEY, freshProject(), { maxQueueSize: 2.7 }).maxQueueSize).toBe(2)
   })
 })
