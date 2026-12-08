@@ -5,7 +5,7 @@ const DEFAULT_TIMEOUT_MS = 5000
 
 /**
  * Timeout for one-shot RPCs (`identify`, push `subscribe`), which unlike batched events are never
- * retried — aborting a cold-started backend at the 5s batch default would lose them permanently.
+ * retried: aborting a cold-started backend at the 5s batch default would lose them permanently.
  */
 export const ONE_SHOT_TIMEOUT_MS = 15000
 
@@ -60,7 +60,8 @@ const CONNECT_CODE_TO_NUMBER: Record<string, GrpcCode> = {
  * `cause`. Replaces `@connectrpc/connect`'s `ConnectError`.
  *
  * Deliberately not every failure: a 2xx body that isn't protobuf and a `toBinary` bug surface raw,
- * so `batch.ts` (non-`RpcError` → permanent) drops them instead of retrying the same bad call.
+ * so `batch.ts`, which takes any non-`RpcError` as permanent, drops them instead of retrying the same bad
+ * call.
  */
 export class RpcError extends Error {
   readonly code: GrpcCode
@@ -76,7 +77,7 @@ export class RpcError extends Error {
   }
 }
 
-// Fallback when the error body isn't Connect JSON — a proxy/CDN/WAF page. Classifying by status
+// Fallback when the error body isn't Connect JSON, such as a proxy/CDN/WAF page. Classifying by status
 // *class* keeps 4xx permanent; collapsing them to unknown(2) made batch.ts retry forever.
 const codeFromHttpStatus = (status: number): GrpcCode => {
   switch (status) {
@@ -120,7 +121,35 @@ export const connectHeaders = (apiKey: string): Record<string, string> => ({
 })
 
 /**
- * A unary RPC over the Connect protocol with the binary codec — hand-rolled `fetch` replacing
+ * Runs one request under a timeout and turns every transport failure into an {@link RpcError}. A
+ * timeout aborts the signal (deadline_exceeded) and a network-level rejection throws TypeError
+ * (unavailable); both are transient, so the caller keeps its work and retries. The original rides as
+ * `cause` so CORS/DNS/mixed-content drops are not all logged alike. Anything else repeats identically
+ * on every retry, so it surfaces raw and batch.ts drops it rather than loop every ~5s forever.
+ */
+const request = async <T>(timeoutMs: number, run: (signal: AbortSignal) => Promise<T>): Promise<T> => {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  try {
+    return await run(controller.signal)
+  } catch (err) {
+    if (err instanceof RpcError) {
+      throw err
+    }
+    if (controller.signal.aborted) {
+      throw new RpcError('RPC timed out', GrpcCode.DeadlineExceeded, err)
+    }
+    if (err instanceof TypeError) {
+      throw new RpcError('network request failed', GrpcCode.Unavailable, err)
+    }
+    throw err
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/**
+ * A unary RPC over the Connect protocol with the binary codec: hand-rolled `fetch` replacing
  * `@connectrpc/connect-web` to shrink the bundle, on the same wire format `transport.beacon` uses.
  *
  * Throws an {@link RpcError} for server rejections, network drops and timeouts, or the raw error for
@@ -134,18 +163,11 @@ export const unaryCall = async <I extends DescMessage, O extends DescMessage>(
   timeoutMs: number = DEFAULT_TIMEOUT_MS,
 ): Promise<MessageShape<O>> => {
   const url = `${endpoint.replace(/\/+$/, '')}/${method.parent.typeName}/${method.name}`
-  // Serialized outside the try: a toBinary failure is permanent, and catching it below would
+  // Serialized outside the request: a toBinary failure is permanent, and wrapping it there would
   // mislabel it a network drop.
   const body = toBinary(method.input, message)
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), timeoutMs)
-  try {
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: connectHeaders(apiKey),
-      body,
-      signal: controller.signal,
-    })
+  return request(timeoutMs, async signal => {
+    const res = await fetch(url, { method: 'POST', headers: connectHeaders(apiKey), body, signal })
     if (!res.ok) {
       throw await errorFromResponse(res, method.name)
     }
@@ -156,23 +178,37 @@ export const unaryCall = async <I extends DescMessage, O extends DescMessage>(
       throw new Error(`RPC ${method.name}: expected a protobuf response but got content-type "${contentType}"`)
     }
     return fromBinary(method.output, new Uint8Array(await res.arrayBuffer()))
-  } catch (err) {
-    if (err instanceof RpcError) {
-      throw err
-    }
-    // A timeout aborts the controller; a network-level rejection throws TypeError. Both are
-    // transient, so the batch layer keeps the events queued. The original rides as `cause` so
-    // CORS/DNS/mixed-content drops are not all logged alike.
-    if (controller.signal.aborted) {
-      throw new RpcError('RPC timed out', GrpcCode.DeadlineExceeded, err)
-    }
-    if (err instanceof TypeError) {
-      throw new RpcError('network request failed', GrpcCode.Unavailable, err)
-    }
-    // Anything else repeats identically on every retry, so surface it raw and let batch.ts drop it
-    // rather than loop every ~5s forever. This is the edge @connectrpc/connect-web classified for us.
-    throw err
-  } finally {
-    clearTimeout(timer)
+  })
+}
+
+/**
+ * A unary RPC marked NO_SIDE_EFFECTS, called as a Connect GET with the JSON codec. With no headers,
+ * no body and no credentials it is a CORS simple request: no preflight, and the answer can come from
+ * the HTTP cache unless `fresh` asks the server again. A procedure that needs a key gets it in the
+ * `api_key` query parameter, as the sendBeacon fallback does.
+ *
+ * Fails as {@link unaryCall} does: an {@link RpcError} for a rejection (a 404 reads as
+ * unimplemented), a timeout or a network drop, and a plain Error for a 2xx that isn't JSON.
+ */
+export const getJson = (
+  endpoint: string,
+  procedure: string,
+  message: unknown,
+  init: { readonly fresh?: boolean; readonly apiKey?: string } = {},
+): Promise<unknown> => {
+  let url = `${endpoint.replace(/\/+$/, '')}/${procedure}?connect=v1&encoding=json&message=${encodeURIComponent(JSON.stringify(message))}`
+  if (init.apiKey) {
+    url += `&api_key=${encodeURIComponent(init.apiKey)}`
   }
+  return request(DEFAULT_TIMEOUT_MS, async signal => {
+    const res = await fetch(url, { credentials: 'omit', cache: init.fresh ? 'no-cache' : 'default', signal })
+    if (!res.ok) {
+      throw await errorFromResponse(res, procedure)
+    }
+    const contentType = res.headers.get('content-type') ?? ''
+    if (!contentType.includes('json')) {
+      throw new Error(`RPC ${procedure}: expected a JSON response but got content-type "${contentType}"`)
+    }
+    return res.json()
+  })
 }
