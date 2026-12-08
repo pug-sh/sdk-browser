@@ -232,6 +232,10 @@ export const createBatchedTransport = (
   // Bumped by every purgeQueue(), so a late beacon failure can tell whether the queues were emptied
   // on purpose (consent withdrawn, logout) since its events left them.
   let purgeCount = 0
+  // Set when a re-ask brings no fresh answer: the kept batch, and everything queued behind it, waits
+  // for Hello's next settled ask, whose resume() is the only wake. No flush and no timer sends it
+  // meanwhile; a page hide still beacons it, and a purge leaves nothing to wait for.
+  let parked = false
 
   /**
    * Reports a failed `sendBeacon` at the level each queue's outcome warrants: `beacon()` returns
@@ -306,7 +310,7 @@ export const createBatchedTransport = (
   // proxy routing elsewhere), so Hello is asked again before anything is dropped. A fresh answer that
   // holds makes the events wait ('hold'). With no fresh answer (the re-ask failed, or destroy() came
   // first), the last answer is the one the unimplemented just contradicted and decides nothing: the
-  // events are kept and go again like a transient failure's ('keep'). Only a fresh answer that lets
+  // events are kept and wait for Hello's next settled ask ('keep'). Only a fresh answer that lets
   // events run leaves the error to its usual handling (undefined).
   const afterUnimplemented = async (err: unknown): Promise<'hold' | 'keep' | undefined> => {
     if (!(err instanceof RpcError) || err.code !== GrpcCode.Unimplemented) {
@@ -326,7 +330,7 @@ export const createBatchedTransport = (
   }
 
   const scheduleFlush = () => {
-    if (timer !== null || state === 'destroyed') {
+    if (timer !== null || parked || state === 'destroyed') {
       return
     }
     timer = setTimeout(() => {
@@ -340,8 +344,8 @@ export const createBatchedTransport = (
       return
     }
     clearTimer()
-    // Held: the events wait in the queue, under its cap, until resume().
-    if (totalSize() === 0 || !gate.may()) {
+    // Held or parked: the events wait in the queue, under its cap, until resume().
+    if (totalSize() === 0 || parked || !gate.may()) {
       return
     }
     // One in-flight batch at a time, drawn from BOTH queues in a single request. Targeting one queue
@@ -378,6 +382,7 @@ export const createBatchedTransport = (
     }
 
     state = 'flushing'
+    const purgeCountAtSend = purgeCount
 
     // Only a queue that contributed holds a lock; committing or rolling back the other would act on
     // a lock it does not own. Mirrors the guarded form in destroy().
@@ -401,11 +406,20 @@ export const createBatchedTransport = (
         const recheck = await afterUnimplemented(err)
         if (recheck === 'hold') {
           settle('rollback')
+        } else if (recheck === 'keep' && purgeCount === purgeCountAtSend) {
+          // Back at the head of the queue, it waits for the settle after the one that answered its
+          // re-ask, which came first: so it goes again on Hello's failure backoff, never at once.
+          settle('rollback')
+          parked = true
+          log.warn(
+            'The server answered unimplemented and Hello could not be asked again; the batch is kept and goes again once Hello next settles:',
+            err,
+          )
         } else if (recheck === undefined && isPermanentError(err)) {
           settle('commit')
           log.error(`Permanent error, ${batch.length} events dropped (will NOT retry):`, err)
         } else {
-          // A transient error, or an unimplemented that Hello could not be asked about again.
+          // A transient error, or a kept batch whose queues were purged while Hello was asked again.
           settle('rollback')
           // "will retry" is only true if the events are still queued. A purgeQueue() that landed
           // while this batch was in flight empties the buffer under it, so the rollback restores
@@ -505,8 +519,8 @@ export const createBatchedTransport = (
       if (state === 'destroyed') {
         return
       }
-      // Held, an immediate event joins the queue like any other.
-      if (options?.immediate && gate.may()) {
+      // Held or parked, an immediate event joins the queue like any other.
+      if (options?.immediate && !parked && gate.may()) {
         const purgeCountAtSend = purgeCount
         try {
           const res = await inner.send(event)
@@ -524,6 +538,10 @@ export const createBatchedTransport = (
           if (recheck === undefined && isPermanentError(err)) {
             log.error('Permanent error sending event, dropping:', err)
             return
+          }
+          // Kept with no fresh answer, it parks the queue it joins, as a kept batch does.
+          if (recheck === 'keep') {
+            parked = true
           }
           storageFor(event).push(event)
           scheduleFlush()
@@ -562,6 +580,8 @@ export const createBatchedTransport = (
       // removed" one line above purge()'s own "may be sent on a later visit", and the second is the
       // true one. Same reasoning that keys purgeQueuedEvents' warning on `destroyed`.
       purgeCount += 1
+      // A parked batch goes with the queues, so what comes next has nothing to wait behind.
+      parked = false
       let beaconLoss: { readonly consented: number; readonly cookieless: number } | null = null
       const held = send && !mayFarewell()
       if (send && state !== 'destroyed' && !held) {
@@ -605,8 +625,11 @@ export const createBatchedTransport = (
       }
       return { ok: consented.ok && cookieless.ok, destroyed }
     },
-    /** Sends what waited, once Hello's answer changes. */
-    resume: () => flush(),
+    /** Sends what waited, a parked batch first, once Hello's ask settles, answered or not. */
+    resume: () => {
+      parked = false
+      flush()
+    },
     maxQueueSize,
     destroy: () => {
       state = 'destroyed'

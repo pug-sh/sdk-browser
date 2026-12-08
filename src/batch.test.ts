@@ -1,8 +1,10 @@
 import { create } from '@bufbuild/protobuf'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { BatchOptions, SendGate } from './batch.js'
 import { BatchCreateResponseSchema, type Event, EventSchema } from './gen/sdk/events/v1/events_pb.js'
+import { createHello } from './hello.js'
 import { log } from './logger.js'
+import { REQUIRES } from './protocol.generated.js'
 import { GrpcCode, RpcError } from './rpc.js'
 import { makeStorageKey } from './utils.js'
 
@@ -1120,9 +1122,72 @@ describe('the send gate', () => {
     expect(error).toHaveBeenCalledWith(expect.stringContaining('2 events dropped'), expect.any(RpcError))
   })
 
+  // A real Hello, wired to the transport as init() wires them: the gate reads its answer, and every
+  // ask that settles, answered or failed, calls resume().
+  const withHello = (config: BatchOptions) => {
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+    const random = vi.spyOn(Math, 'random').mockReturnValue(0.5) // Hello's backoff with no jitter
+    const hello = createHello(ENDPOINT, () => 1000)
+    const t = createBatchedTransport(ENDPOINT, KEY, freshProject(), config, {
+      may: () => hello.may('sdk.events.v1'),
+      mayBeacon: () => hello.mayBeacon('sdk.events.v1'),
+      recheck: () => hello.recheck(),
+    })
+    hello.onChange(() => t.resume())
+    onTestFinished(() => {
+      hello.destroy()
+      random.mockRestore()
+      vi.unstubAllGlobals()
+    })
+    return { fetchMock, hello, t }
+  }
+  // Hello's answer from a server that serves every package this release requires.
+  const served = () => ({
+    ok: true,
+    status: 200,
+    headers: new Headers({ 'content-type': 'application/json' }),
+    json: async () => ({
+      packages: Object.entries(REQUIRES).map(([name, minor]) => ({ name, minor, status: 'STATUS_SERVED' })),
+    }),
+  })
+  const KEPT =
+    'The server answered unimplemented and Hello could not be asked again; the batch is kept and goes again once Hello next settles:'
+  const HOUR = 3_600_000
+
   it('a batch answered unimplemented whose re-ask fails is kept', async () => {
     const error = vi.spyOn(log, 'error').mockImplementation(() => {})
     const warn = vi.spyOn(log, 'warn').mockImplementation(() => {})
+    const { fetchMock, hello, t } = withHello({ maxSize: 1, maxWaitMs: 50 })
+    fetchMock.mockResolvedValueOnce(served()).mockRejectedValue(new TypeError('Failed to fetch'))
+    await hello.ready()
+    const start = Date.now()
+    const sentAt: number[] = []
+    sendBatch.mockImplementation(async () => {
+      sentAt.push(Date.now() - start)
+      throw new RpcError('not found', GrpcCode.Unimplemented)
+    })
+
+    await t.send(evt('a'))
+    await vi.advanceTimersByTimeAsync(105_000)
+
+    // No fresh answer: the last one is what the unimplemented contradicted, so nothing is dropped. The
+    // batch goes again each time Hello settles, on its failure backoff, never at once. Each round counts
+    // two failed asks, the scheduled one and the immediate re-ask, so the gaps grow fourfold: 5 s, 20 s, 80 s.
+    expect(sentAt).toEqual([0, 5_000, 25_000, 105_000])
+    expect(sendBatch.mock.calls.map(([batch]) => (batch as Event[]).map(e => e.kind))).toEqual([
+      ['a'],
+      ['a'],
+      ['a'],
+      ['a'],
+    ])
+    expect(error).not.toHaveBeenCalled()
+    expect(warn).toHaveBeenCalledWith(KEPT, expect.any(RpcError))
+    expect(warn).not.toHaveBeenCalledWith('Transient error sending batch, will retry:', expect.anything())
+  })
+
+  it('a batch whose re-ask brings no fresh answer waits for Hello to settle', async () => {
+    vi.spyOn(log, 'warn').mockImplementation(() => {})
     gateState.may = true
     recheck.mockImplementation(async () => false)
     sendBatch.mockRejectedValueOnce(new RpcError('not found', GrpcCode.Unimplemented))
@@ -1131,17 +1196,95 @@ describe('the send gate', () => {
     await t.send(evt('b'))
     await vi.advanceTimersByTimeAsync(0)
 
-    // No fresh answer: the last one is what the unimplemented contradicted, so nothing is dropped, and
-    // the batch goes again the way a transient failure does, on the flush timer, never at once.
-    expect(recheck).toHaveBeenCalledOnce()
+    // Neither newer events, enough of them to fill a batch, an immediate one nor the flush timer wake it.
+    await t.send(evt('c'))
+    await t.send(evt('d'))
+    await t.send(evt('e'), { immediate: true })
+    await vi.advanceTimersByTimeAsync(HOUR)
     expect(sendBatch).toHaveBeenCalledOnce()
-    expect(error).not.toHaveBeenCalled()
-    expect(warn).toHaveBeenCalledWith('Transient error sending batch, will retry:', expect.any(RpcError))
+    expect(send).not.toHaveBeenCalled()
+
+    // Only Hello's next settle does, and the kept batch goes first, ahead of the newer events.
+    sendBatch.mockResolvedValue(okResponse(2))
+    t.resume()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(sentKinds(1)).toEqual(['a', 'b'])
+    await vi.advanceTimersByTimeAsync(100)
+    expect(sentKinds(2)).toEqual(['c', 'd'])
+    expect(sentKinds(3)).toEqual(['e'])
+  })
+
+  it('an immediate event whose re-ask brings no fresh answer waits with the queue', async () => {
+    gateState.may = true
+    recheck.mockImplementation(async () => false)
+    send.mockRejectedValueOnce(new RpcError('not found', GrpcCode.Unimplemented))
+    const t = createBatchedTransport(ENDPOINT, KEY, freshProject(), { maxSize: 10, maxWaitMs: 50 }, gate)
+
+    await t.send(evt('app_close'), { immediate: true })
+    await t.send(evt('a'))
+    await vi.advanceTimersByTimeAsync(HOUR)
+    expect(sendBatch).not.toHaveBeenCalled()
 
     sendBatch.mockResolvedValue(okResponse(2))
+    t.resume()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(sentKinds(0)).toEqual(['app_close', 'a'])
+  })
+
+  it('a page hide still beacons a parked batch', async () => {
+    vi.spyOn(log, 'warn').mockImplementation(() => {})
+    gateState.may = true
+    gateState.beacon = true
+    recheck.mockImplementation(async () => false)
+    sendBatch.mockRejectedValueOnce(new RpcError('not found', GrpcCode.Unimplemented))
+    const t = createBatchedTransport(ENDPOINT, KEY, freshProject(), { maxSize: 2, maxWaitMs: 50 }, gate)
+    await t.send(evt('a'))
+    await t.send(evt('b'))
+    await vi.advanceTimersByTimeAsync(0)
+
+    firePagehide()
+
+    expect(beacon).toHaveBeenCalledOnce()
+    expect((beacon.mock.calls[0][0] as Event[]).map(e => e.kind)).toEqual(['a', 'b'])
+  })
+
+  it('a purge lets go of a parked batch', async () => {
+    vi.spyOn(log, 'warn').mockImplementation(() => {})
+    gateState.may = true
+    recheck.mockImplementation(async () => false)
+    sendBatch.mockRejectedValueOnce(new RpcError('not found', GrpcCode.Unimplemented))
+    const t = createBatchedTransport(ENDPOINT, KEY, freshProject(), { maxSize: 2, maxWaitMs: 50 }, gate)
+    await t.send(evt('a'))
+    await t.send(evt('b'))
+    await vi.advanceTimersByTimeAsync(0)
+
+    t.purgeQueue({ send: false })
+    sendBatch.mockResolvedValue(okResponse(1))
+    await t.send(evt('c'))
     await vi.advanceTimersByTimeAsync(50)
-    expect(sendBatch).toHaveBeenCalledTimes(2)
-    expect(sentKinds(1)).toEqual(['a', 'b'])
+
+    // Nothing is left waiting: the next event goes on the flush timer.
+    expect(sentKinds(1)).toEqual(['c'])
+  })
+
+  it('a batch purged during its re-ask leaves nothing parked', async () => {
+    vi.spyOn(log, 'warn').mockImplementation(() => {})
+    gateState.may = true
+    recheck.mockImplementation(async () => {
+      t.purgeQueue({ send: false })
+      return false
+    })
+    sendBatch.mockRejectedValueOnce(new RpcError('not found', GrpcCode.Unimplemented))
+    const t = createBatchedTransport(ENDPOINT, KEY, freshProject(), { maxSize: 2, maxWaitMs: 50 }, gate)
+    await t.send(evt('a'))
+    await t.send(evt('b'))
+    await vi.advanceTimersByTimeAsync(0)
+
+    sendBatch.mockResolvedValue(okResponse(1))
+    await t.send(evt('c'))
+    await vi.advanceTimersByTimeAsync(50)
+
+    expect(sentKinds(1)).toEqual(['c'])
   })
 
   it('holds an immediate event answered unimplemented when Hello now says hold', async () => {
