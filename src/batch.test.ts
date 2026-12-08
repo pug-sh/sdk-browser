@@ -1136,6 +1136,30 @@ describe('the send gate', () => {
     expect(sentKinds(0)).toEqual(['app_close'])
   })
 
+  // The queues were purged (consent withdrawn, logout) while Hello was asked again: the event must
+  // not return to the device, as with a page-hide beacon that failed after a purge.
+  it('drops an immediate event held after unimplemented when the queues were purged in flight', async () => {
+    const warn = vi.spyOn(log, 'warn').mockImplementation(() => {})
+    const project = freshProject()
+    gateState.may = true
+    recheck.mockImplementation(async () => {
+      t.purgeQueue({ send: false })
+      gateState.may = false
+    })
+    send.mockRejectedValueOnce(new RpcError('not found', GrpcCode.Unimplemented))
+    sendBatch.mockResolvedValue(okResponse(1))
+    const t = createBatchedTransport(ENDPOINT, KEY, project, { maxSize: 10, maxWaitMs: 50 }, gate)
+
+    await t.send(evt('app_close'), { immediate: true })
+    gateState.may = true
+    t.resume()
+    await vi.advanceTimersByTimeAsync(2000)
+
+    expect(sendBatch).not.toHaveBeenCalled()
+    expect(queued(project)).not.toContain('app_close')
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('the queues were purged while it was in flight'))
+  })
+
   it('reports the validated queue cap', () => {
     vi.spyOn(log, 'warn').mockImplementation(() => {})
 

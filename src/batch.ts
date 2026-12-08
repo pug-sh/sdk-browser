@@ -499,11 +499,21 @@ export const createBatchedTransport = (
       }
       // Held, an immediate event joins the queue like any other.
       if (options?.immediate && gate.may()) {
+        const purgeCountAtSend = purgeCount
         try {
           const res = await inner.send(event)
           reportDropped(res, [event])
         } catch (err) {
-          if (!(await heldAfterRecheck(err)) && isPermanentError(err)) {
+          const held = await heldAfterRecheck(err)
+          // Purged while in flight (consent withdrawn, logout): the event must not return to the
+          // device, as in requeueRejectedBeacon.
+          if (held && purgeCount !== purgeCountAtSend) {
+            log.warn(
+              'An event held after the server answered unimplemented was dropped: the queues were purged while it was in flight.',
+            )
+            return
+          }
+          if (!held && isPermanentError(err)) {
             log.error('Permanent error sending event, dropping:', err)
             return
           }
