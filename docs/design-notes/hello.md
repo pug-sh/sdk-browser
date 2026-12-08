@@ -75,8 +75,9 @@ The server can change under a page: a rollback, or a proxy routing elsewhere. Ev
 a batch answered `unimplemented` for good. Now the batch stays locked while `Hello` is asked again,
 and only a fresh answer decides: if it holds, the batch rolls back and waits; if events may still run,
 it is dropped as before. A re-ask that fails, or that `destroy()` overtakes, brings no fresh answer,
-and the last one is what the `unimplemented` just contradicted, so the batch is kept and goes again
-the way a transient failure's does, on the flush timer, never at once. Keeping costs one more try;
+and the last one is what the `unimplemented` just contradicted, so the batch is kept. It rides
+`maxWaitMs` like any transient failure, and each retry's re-ask with it: never at once, and with no
+growing backoff, which the browser has for no failure. Keeping costs one more try;
 dropping would lose the events for good. Everything else goes on running on the last answer, as
 after any failed refresh. An immediate event and `identify()` follow the same rule; a kept
 `identify()` goes again once `Hello` next settles. A held or kept immediate event whose queues were
