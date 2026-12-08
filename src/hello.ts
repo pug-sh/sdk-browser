@@ -85,7 +85,7 @@ export const createHello = (endpoint: string, queueCap: () => number): Hello => 
     const entry = answer.get(pkg)
     const need = `${sdk} needs minor ${REQUIRES[pkg]} or later. ${keep}`
     if (!entry) {
-      return hold(`this server doesn't serve ${pkg}, and ${need}`)
+      return hold(`this server doesn't serve ${pkg} yet, and ${need}`)
     }
     switch (entry.status) {
       case 'STATUS_SERVED':

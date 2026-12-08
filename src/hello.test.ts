@@ -130,7 +130,7 @@ describe('the decision', () => {
 
     expect(hello.may(EVENTS)).toBe(false)
     expect(errorSpy).toHaveBeenCalledExactlyOnceWith(
-      `holding events: this server doesn't serve sdk.events.v1, and sdk-browser ${SDK_VERSION} needs minor 4 or later. ${KEEP_EVENTS} https://compat.pugs.dev/#sdk-browser`,
+      `holding events: this server doesn't serve sdk.events.v1 yet, and sdk-browser ${SDK_VERSION} needs minor 4 or later. ${KEEP_EVENTS} https://compat.pugs.dev/#sdk-browser`,
     )
   })
 
@@ -139,7 +139,7 @@ describe('the decision', () => {
 
     expect(hello.may(PROFILES)).toBe(false)
     expect(errorSpy).toHaveBeenCalledExactlyOnceWith(
-      `holding identify: this server doesn't serve sdk.profiles.v1, and sdk-browser ${SDK_VERSION} needs minor 1 or later. ${KEEP_IDENTIFY} https://compat.pugs.dev/#sdk-browser`,
+      `holding identify: this server doesn't serve sdk.profiles.v1 yet, and sdk-browser ${SDK_VERSION} needs minor 1 or later. ${KEEP_IDENTIFY} https://compat.pugs.dev/#sdk-browser`,
     )
   })
 
