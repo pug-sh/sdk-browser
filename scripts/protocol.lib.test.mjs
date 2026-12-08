@@ -41,6 +41,15 @@ describe('resolveProtocol', () => {
     )
   })
 
+  it.each([
+    ['no minor', { name: 'sdk.events.v1', status: 'STATUS_SERVED' }],
+    ['minor 0', { name: 'sdk.events.v1', minor: 0, status: 'STATUS_SERVED' }],
+  ])('throws when the table gives a package %s, since every package starts at minor 1', (found, entry) => {
+    expect(() => resolveProtocol([entry], { format: 1, requires: { 'sdk.events.v1': 1 } })).toThrow(
+      `sdk.events.v1 has ${found} in`,
+    )
+  })
+
   it('throws on a format other than 1', () => {
     expect(() => resolveProtocol(table, { format: 2, requires: {} })).toThrow(/format 2/)
   })

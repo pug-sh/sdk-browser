@@ -24,6 +24,12 @@ export function resolveProtocol(table, protocol) {
       if (entry.status === 'STATUS_REMOVED') {
         throw new Error(`${name} is removed in ${TABLE_FILE}: stop using it, then drop it from protocol.json`)
       }
+      // Every package starts at minor 1, and buf's JSON image leaves a zero minor out, so anything
+      // else is a broken table. Copied through, it would reach REQUIRES as undefined.
+      if (!Number.isInteger(entry.minor) || entry.minor < 1) {
+        const found = entry.minor === undefined ? 'no minor' : `minor ${entry.minor}`
+        throw new Error(`${name} has ${found} in ${TABLE_FILE}; every package starts at minor 1`)
+      }
       minors[name] = entry.minor
     }
     return minors
