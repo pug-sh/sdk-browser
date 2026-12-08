@@ -15,7 +15,8 @@ Guidance for Claude Code (claude.ai/code) working in this repository.
 Pug Web SDK (`pug-web`) is a browser-side analytics/event-tracking library in TypeScript. It
 auto-captures page views, clicks, scrolls, form interactions and frustration signals (rage clicks,
 dead clicks), then sends them through a hand-rolled `fetch` transport speaking the Connect protocol
-(binary protobuf) to a backend via `BatchCreate` RPCs.
+(binary protobuf) to a backend via `BatchCreate` RPCs. Nothing is sent before the server's `Hello`
+says which packages it serves (`src/hello.ts`).
 
 The Connect runtime (`@connectrpc/*`) and client-side protobuf validation (`@bufbuild/protovalidate`)
 were deliberately removed to shrink the published bundle. Only `@bufbuild/protobuf` (proto
@@ -41,9 +42,10 @@ bun run test:watch     # Run tests in watch mode
 
 **Dead-code gate:** `bun run knip` runs in CI and is expected to stay at zero findings. Biome's
 linter is disabled, so knip is the only thing catching an export nothing imports or a file nothing
-reaches. Its config (`knip.jsonc`) carries the entry points tooling cannot infer — `src/cdn.ts` and the
-two Makefile-run `scripts/*.mjs` — and an `ignoreDependencies` entry for `@biomejs/biome`, which is
-real but invisible to it (knip does not resolve binaries invoked through `bun`). The
+reaches. Its config (`knip.jsonc`) carries the entry points tooling cannot infer (`src/cdn.ts` and the
+three Makefile-run `scripts/*.mjs`), an `ignoreDependencies` entry for `@biomejs/biome`, which is
+real but invisible to it (knip does not resolve binaries invoked through `bun`), and an
+`ignoreBinaries` entry for `make` and `buf`, which scripts run. The
 scripts are listed one by one on purpose: a glob would mark the library modules under `scripts/`
 as entries and exempt their exports. `--treat-config-hints-as-errors` fails CI on a stale ignore.
 Prefer deleting dead code over widening the ignores.
@@ -64,6 +66,11 @@ Re-add once [oven-sh/bun#34623](https://github.com/oven-sh/bun/pull/34623) lands
 ## Test Layout
 
 Specs live alongside source as `src/*.test.ts` (Vitest, jsdom).
+
+`vitest.setup.ts` installs an in-memory Storage and a `fetch` that fails like an offline browser. A
+real `init()` asks the default endpoint's `Hello`, which is the hosted server, so a suite running the
+real SDK stubs `fetch` itself with `vi.stubGlobal`; `vi.unstubAllGlobals()` brings the offline one
+back.
 
 **Shared helpers** — `src/*.test-utils.ts`:
 
@@ -205,9 +212,17 @@ is not granted.
 
 ### `src/batch.ts` + `src/queue-storage.ts` → [design note](docs/design-notes/batch.md)
 
-`createBatchedTransport(endpoint, apiKey, projectId, partialConfig?)`.
+`createBatchedTransport(endpoint, apiKey, projectId, gate, partialConfig?)`.
 
 **Invariants:**
+
+- **Every send path asks `gate`** (`SendGate`: Hello's answer for `sdk.events.v1`). A flush returns
+  before locking while held, and an immediate event joins the queue. Page hide, `destroy()` and
+  `reset()`'s farewell ask `mayBeacon()`; `mayFarewell` is the one line that puts the last two in the
+  first-`Hello` window. Held, page hide syncs the consented queue to disk and sends nothing,
+  `destroy()` leaves it there, and `reset()` purges and warns. `resume()` sends what waited.
+- A batch or immediate event answered `unimplemented` waits on `gate.recheck()`; it is held if the
+  answer now holds, and dropped as a permanent error otherwise.
 
 - **Two queues:** cookieless events route to a memory-only queue; persisting them would itself be
   device storage.
@@ -223,6 +238,25 @@ is not granted.
 
 Queue storages share a two-phase lock/commit/rollback protocol. `lock(n)` reserves, `commit()` removes,
 `rollback()` unreserves; one lock at a time.
+
+### `src/hello.ts`: asking the server first ([design note](docs/design-notes/hello.md))
+
+`createHello(endpoint, queueCap)` asks `public.protocol.v1.ProtocolService/Hello` (`getJson`: no key,
+`credentials: 'omit'`) which packages the server serves, and checks the answer against `REQUIRES`
+(`src/protocol.generated.ts`).
+
+**Invariants:**
+
+- Built in `init()` after the automation bail and started unless `dryRun` or consent is `'denied'`;
+  `setTrackingConsent` starts it on the transition into tracking. `may()` never starts it.
+- `mayBeacon()` before any answer is true only while the first ask is in flight: never after a
+  failure, since a server older than `Hello` looks unreachable from a browser.
+- `identify()` waits for the first answer, then re-checks the instance, consent and the identity
+  epoch (bumped by `reset()` and by consent leaving `'granted'`). A held identify is the latest call
+  only; `reset()`, consent leaving `'granted'` and `destroy()` drop it.
+- `destroy()` ends the transport before `Hello`, so the farewell beacon reads a live answer.
+- A status this release doesn't know holds. A hold is `log.error`, once per text and only for an
+  operation that asked; its end is `log.info`.
 
 ### `src/track.ts` — event creation → [design note](docs/design-notes/track.md)
 
@@ -298,6 +332,10 @@ unary client on `fetch`, replacing `@connectrpc/connect-web` to shrink the bundl
 `content-type: application/proto`, `connect-protocol-version: 1`, `x-api-key`. 5s default timeout via
 `AbortController`.
 
+`getJson(endpoint, procedure, message, { fresh?, apiKey? })` is the Connect GET with the JSON codec,
+for `Hello`: no headers, `credentials: 'omit'`, and `cache: 'no-cache'` when `fresh`. It shares
+`unaryCall`'s timeout and `RpcError` mapping; a 2xx that is not JSON throws a plain `Error`.
+
 `RpcError` (exported) carries a **numeric** gRPC status code — rejections use the Connect JSON error
 body; drops and timeouts surface as `unavailable` / `deadline_exceeded` so the batch layer retries.
 Deliberately **not** every failure: a 2xx non-protobuf body and a `toBinary` bug surface raw, which
@@ -326,11 +364,11 @@ the page-hide flush requeues on it unless a purge ran since →
 
 ### `src/logger.ts`
 
-`log.warn`/`log.error` always write; `log.debug` is gated by a module-level flag, off by default, set
+`log.info`, `log.warn` and `log.error` always write; `log.debug` is gated by a module-level flag, off by default, set
 by `init({ debug })` via `setDebugLogging` and reset by `destroy()`.
 
-The gate matters because the SDK runs inside a host application's console. **`warn`/`error` stay
-ungated** — they report things an integrator must see without first knowing a flag exists — so the flag
+The gate matters because the SDK runs inside a host application's console. **`info`, `warn` and
+`error` stay ungated**: they report things an integrator must see without first knowing a flag exists — so the flag
 can only widen what is visible, never narrow it. The `debug` option governs the *consent-denied*,
 *dryRun* and *automation-suppressed* drops, **not** every drop; the pre-init drop is `log.warn` and
 therefore unreachable by a flag `init()` sets.
@@ -362,8 +400,13 @@ Protobuf types are **vendored**, not consumed from a Buf Schema Registry npm pac
 - `make sync-protos` — `buf export buf.build/pugsh/pug:$(PROTO_COMMIT)` (read-only, **pinned**) into
   `proto/`, allowlisted so backend-only trees are never synced. Needs BSR network access; nothing else
   in the build does. Bump deliberately: `make proto-latest`, update `PROTO_COMMIT`, re-run, review.
-- `make protos` — `buf generate` into `src/gen/`, then `scripts/strip-validate-deps.mjs`, then
-  `make typed-events`. Offline.
+- `make protos`: `buf generate` into `src/gen/` (leaving out `proto/public`: `Hello` speaks JSON and
+  needs no message types), then `scripts/strip-validate-deps.mjs`, then `scripts/gen-protocol.mjs`,
+  then `make typed-events`. Offline.
+- `scripts/gen-protocol.mjs`: `protocol.json` names the packages this SDK needs; the script copies
+  each one's minor from `proto/public/protocol/v1/table.proto` into `protocol.json` and
+  `src/protocol.generated.ts`'s `REQUIRES`. Never set a minor by hand. A package missing from the
+  table, or removed in it, fails `make protos`, and `make check-codegen` diffs both outputs.
 - `make typed-events` — regenerates `src/well-known-events.generated.ts` (type-only). Introspects a
   throwaway compile of `src/gen` because node cannot import the `.ts` source directly.
 
@@ -412,6 +455,9 @@ Both artifacts are drift-guarded by `make check-codegen`, CI, and `well-known-ev
 - **`track()` must never throw.** Centralized try/catch, transport errors caught via `.catch()`.
   Trackers call it from monkey-patched `history.pushState`/`replaceState`, so an exception would break
   the host application. Callers may rely on this.
+- **No send goes around `Hello`.** Every send path in `batch.ts` asks `SendGate`, and `identify()`
+  asks `hello.may('sdk.profiles.v1')`. The one exception is the beacon while the page's first
+  `Hello` is in flight.
 - **`identify()` must never throw.** Same guarantee — invalid input, pre-`init()` calls, denied
   consent, `dryRun` and RPC failures are logged and the promise resolves without sending.
 
