@@ -65,12 +65,17 @@ whatever became of the newer call: one that goes out replaces a kept call too, a
 `unimplemented` is kept only if no newer identify has been made since. Each call takes a number when
 made, so two calls answered through one failed re-ask keep the newer.
 
-`identify()` waits for the first answer, within the request's 5 s timeout, rather than holding at
-once, or every page's first identify would be held for a round trip. After each wait it checks that
-nothing replaced the world it was called in: the same instance, consent still `'granted'`, and the
-same identity epoch. `reset()` and consent leaving `'granted'` bump the epoch. Without it, an identify
-made before a logout could land after it and link the next user's anonymous id to the outgoing user.
-`reset()`, consent leaving `'granted'` and `destroy()` also drop the held identify.
+`identify()` waits for the first answer, within the request's 5 s timeout, rather than holding at once,
+or every page's first identify would be held for a round trip. After each wait, the server's answer
+included, it checks that nothing replaced the world it was called in: the same instance, consent still
+`'granted'`, and the same identity epoch. `reset()` and consent leaving `'granted'` bump the epoch.
+Without it, an identify made before a logout could go out after it and link the next user's anonymous
+id to the outgoing user, or land after it and mark the next user's events with the outgoing user's id.
+A call that lands after a later one isn't applied either, so an older call never undoes a newer one;
+one that lands first is applied, since the newer one may yet fail or be kept, as on Android. A kept
+call goes again with its own number, past the same checks, rather than through `identify()`, which
+would number it anew: superseded while it was kept, it could then land after the newer call and undo
+it. `reset()`, consent leaving `'granted'` and `destroy()` also drop the held identify.
 
 ## `unimplemented` from a data call
 

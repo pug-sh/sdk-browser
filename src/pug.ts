@@ -195,10 +195,11 @@ export type {
   TrackingConsentConfig,
 }
 
-/** An identify() call Hello is holding (spec 9.3). */
-interface HeldIdentify {
+/** One identify() call, from when it is made until it lands: what it sends, and its number. */
+interface PendingIdentify {
   readonly externalId: string
   readonly traits: Record<string, JsonValue> | undefined
+  readonly call: number
 }
 
 interface PugState {
@@ -210,9 +211,11 @@ interface PugState {
   readonly autoCapture: AutoCaptureController
   readonly trackingConsent: TrackingConsentController
   /** The latest identify() Hello is holding. A newer call replaces it; it is sent when the hold ends. */
-  heldIdentify: HeldIdentify | null
-  /** Counts identify() calls, so that only the latest is ever kept for later. */
+  heldIdentify: PendingIdentify | null
+  /** Numbers identify() calls: only the latest is kept, and none undoes a later one that landed first. */
   identifyCalls: number
+  /** The number of the identify() call applied last; an earlier call that lands after it is not applied. */
+  appliedIdentifyCall: number
   /**
    * Bumped by reset() and by consent leaving granted. An identify() compares it after waiting for
    * Hello, so a call made for one identity never lands on the identity that replaced it.
@@ -260,7 +263,7 @@ const onHelloChange = (current: PugState): void => {
   const held = current.heldIdentify
   if (held && current.hello.may('sdk.profiles.v1')) {
     current.heldIdentify = null
-    void identify(held.externalId, held.traits)
+    void sendIdentify(current, held)
   }
 }
 
@@ -466,6 +469,7 @@ export const init = (projectId: string, options: InitOptions) => {
     trackingConsent,
     heldIdentify: null,
     identifyCalls: 0,
+    appliedIdentifyCall: 0,
     identityEpoch: 0,
   }
   const created = state
@@ -876,11 +880,26 @@ export const identify = async (externalId: string, traits?: Record<string, JsonV
       return
     }
 
-    // Nothing goes out until Hello says identifies may run (spec 9.3). The first answer is awaited,
-    // within Hello's own deadline; while Hello holds, the latest call waits in memory and goes out
-    // when the hold ends. After each wait, what ran meanwhile is checked again.
-    const current = state
-    const call = ++current.identifyCalls
+    await sendIdentify(state, { externalId, traits, call: ++state.identifyCalls })
+  } catch (err) {
+    // Don't interpolate externalId: it is frequently PII (email, account id).
+    log.error('Unexpected error in identify():', err)
+  }
+}
+
+/**
+ * Sends one identify() call once Hello says identifies may run (spec 9.3), and never throws. The first
+ * answer is awaited, within Hello's own deadline; while Hello holds, the latest call waits in memory and
+ * goes out when the hold ends. After each wait, the server's answer included, what ran meanwhile is
+ * checked again, and a call that lands is applied unless a later one landed first, as on Android.
+ *
+ * identify() calls it after its own checks, and onHelloChange calls it again for a kept call. Not through
+ * identify(): its checks would pass again unchanged, since consent leaving 'granted' drops a kept call,
+ * but it would number the call anew, so a call superseded while it was kept could land after the newer
+ * one and undo it. The consent, identity and gate checks here are the ones a re-send must meet again.
+ */
+const sendIdentify = async (current: PugState, identify: PendingIdentify): Promise<void> => {
+  try {
     const epoch = current.identityEpoch
     const stillCurrent = () =>
       state === current && current.identityEpoch === epoch && current.trackingConsent.isGranted()
@@ -890,7 +909,7 @@ export const identify = async (externalId: string, traits?: Record<string, JsonV
       return
     }
     if (!current.hello.may('sdk.profiles.v1')) {
-      current.heldIdentify = { externalId, traits }
+      current.heldIdentify = identify
       return
     }
     // The latest call stands: going out, it replaces one kept earlier.
@@ -907,8 +926,8 @@ export const identify = async (externalId: string, traits?: Record<string, JsonV
     }
 
     const req = create(IdentifyRequestSchema, {
-      externalId,
-      traits,
+      externalId: identify.externalId,
+      traits: identify.traits,
       ...(firstIdentify && { anonymousId: getAnonymousId() }),
       ...(deviceId && { deviceId }),
     })
@@ -921,7 +940,15 @@ export const identify = async (externalId: string, traits?: Record<string, JsonV
         req,
         ONE_SHOT_TIMEOUT_MS,
       )
-      markIdentified(externalId)
+      if (!stillCurrent()) {
+        log.debug('identify() was not applied: reset(), destroy() or a consent change ran while it was in flight.')
+      } else if (identify.call < current.appliedIdentifyCall) {
+        log.debug('identify() was not applied: a later identify() landed first.')
+      } else {
+        // Applied even when a newer call is still out: that one may yet fail or be kept.
+        markIdentified(identify.externalId)
+        current.appliedIdentifyCall = identify.call
+      }
     } catch (err) {
       // Answered unimplemented: the server may have changed under the page. Hello is asked again,
       // and if it now holds, so does this call, unless a newer identify() was called meanwhile, sent
@@ -930,8 +957,8 @@ export const identify = async (externalId: string, traits?: Record<string, JsonV
       if (err instanceof RpcError && err.code === GrpcCode.Unimplemented) {
         const fresh = await current.hello.recheck()
         if (stillCurrent() && (!fresh || !current.hello.may('sdk.profiles.v1'))) {
-          if (call === current.identifyCalls) {
-            current.heldIdentify = { externalId, traits }
+          if (identify.call === current.identifyCalls) {
+            current.heldIdentify = identify
           } else {
             log.debug('identify() dropped: a later identify() was called while the server was asked again.')
           }

@@ -741,6 +741,72 @@ describe('identify', () => {
     expect(helloSpies.recheck).not.toHaveBeenCalled()
   })
 
+  it('an identify() that lands after a newer one is not applied', async () => {
+    let landOlder = () => {}
+    unaryCallSpy.mockImplementationOnce(
+      () =>
+        new Promise<object>(resolve => {
+          landOlder = () => resolve({})
+        }),
+    )
+    const { identify, init } = await importPug()
+    init('project-id', { apiKey: 'api-key', autoCapture: false, trackingConsent: 'granted' })
+
+    const older = identify('user-1')
+    await new Promise(resolve => setTimeout(resolve, 0))
+    await identify('user-2')
+    landOlder()
+    await older
+
+    // Whichever lands last, the latest call says who the user is.
+    expect(markIdentified).toHaveBeenCalledOnce()
+    expect(markIdentified).toHaveBeenCalledWith('user-2')
+  })
+
+  it('an identify() that lands after a newer one failed is applied', async () => {
+    let landOlder = () => {}
+    unaryCallSpy
+      .mockImplementationOnce(
+        () =>
+          new Promise<object>(resolve => {
+            landOlder = () => resolve({})
+          }),
+      )
+      .mockImplementationOnce(() => Promise.reject(new Error('rpc down')))
+    const { identify, init } = await importPug()
+    init('project-id', { apiKey: 'api-key', autoCapture: false, trackingConsent: 'granted' })
+
+    const older = identify('user-1')
+    await new Promise(resolve => setTimeout(resolve, 0))
+    await identify('user-2')
+    landOlder()
+    await older
+
+    // The server took the older call and never the newer one, so the older one stands.
+    expect(markIdentified).toHaveBeenCalledOnce()
+    expect(markIdentified).toHaveBeenCalledWith('user-1')
+  })
+
+  it('an identify() that lands after reset() is not applied', async () => {
+    let land = () => {}
+    unaryCallSpy.mockImplementationOnce(
+      () =>
+        new Promise<object>(resolve => {
+          land = () => resolve({})
+        }),
+    )
+    const { identify, init, reset } = await importPug()
+    init('project-id', { apiKey: 'api-key', autoCapture: false, trackingConsent: 'granted' })
+
+    const call = identify('user-1')
+    await new Promise(resolve => setTimeout(resolve, 0))
+    reset()
+    land()
+    await call
+
+    expect(markIdentified).not.toHaveBeenCalled()
+  })
+
   it('does not leak the externalId (PII) into logs when identify throws unexpectedly', async () => {
     const PII = 'user@example.com'
     // Force the outer catch: getAnonymousId (called while building the request on first identify)
@@ -1127,6 +1193,24 @@ describe('Hello', () => {
     await settle()
     expect(unaryCallSpy).toHaveBeenCalledTimes(2)
     expect(markIdentified).toHaveBeenLastCalledWith('user-2')
+  })
+
+  it('a kept identify() sent again when Hello settles gives way to a newer call made just before', async () => {
+    const err = await unimplemented()
+    unaryCallSpy.mockImplementationOnce(() => Promise.reject(err))
+    helloSpies.recheck.mockImplementationOnce(async () => false)
+    const { identify, init } = await importPug()
+    init('project-id', GRANTED)
+    await identify('user-1')
+
+    // The newer call is still on its way out when Hello settles and sends the kept one again.
+    const newer = identify('user-2')
+    helloChanged()
+    await newer
+    await settle()
+
+    expect(markIdentified).toHaveBeenCalledOnce()
+    expect(markIdentified).toHaveBeenCalledWith('user-2')
   })
 
   it('logs an identify() answered unimplemented as before when Hello still says it may run', async () => {
