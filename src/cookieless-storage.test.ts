@@ -8,7 +8,7 @@ import { GrpcCode, RpcError } from './rpc.js'
 import { persisted, storedValue } from './storage-envelope.test-utils.js'
 import { makeStorageKey } from './utils.js'
 
-// Only the wire is mocked — everything between track() and the transport
+// Only the wire is mocked: everything between track() and the transport
 // (consent, session, profile, persistence, batching) is real, so this suite
 // catches ANY code path that writes to the device in cookieless mode.
 const { sendBatch, send, beacon, acceptAll } = vi.hoisted(() => {
@@ -41,8 +41,8 @@ const { rotate } = await import('./session.js')
  * The write/remove sentinel isStorageAvailable() uses to probe localStorage. It is a capability
  * probe, not data: written and removed synchronously, never carrying a value about the user, and
  * exactly analogous to the cookie layer's `max-age=3` probe. Excluded from the write assertions
- * below on that basis — by shape rather than exact name, since the key carries a per-call nonce
- * (a fixed key let concurrent tabs clobber each other's probe) — so anything else the SDK writes
+ * below on that basis, by shape rather than exact name, since the key carries a per-call nonce
+ * (a fixed key let concurrent tabs clobber each other's probe), so anything else the SDK writes
  * still fails.
  */
 const PROBE_KEY_PREFIX = makeStorageKey('_', 'probe').replace(/__$/, '_')
@@ -51,10 +51,10 @@ const PROBE_KEY_PREFIX = makeStorageKey('_', 'probe').replace(/__$/, '_')
  * Records every localStorage mutation as it happens.
  *
  * Inspecting `localStorage` at the end of a test is not enough: the batch queue removes its key once
- * the buffer drains (commit → persist → removeItem on empty), so a queue that persisted cookieless
+ * the buffer drains (commit, then persist, then removeItem on empty), so a queue that persisted cookieless
  * payloads and then tidied up looks identical to one that never wrote. Replacing `storageFor` with
- * `() => storage` — routing every cookieless event straight to the persisted queue, the exact
- * regression this feature prevents — left the end-state assertions passing.
+ * `() => storage` (routing every cookieless event straight to the persisted queue, the exact
+ * regression this feature prevents) left the end-state assertions passing.
  *
  * Spying on the *instance* is load-bearing: in this jsdom environment a
  * `vi.spyOn(Storage.prototype, 'setItem')` never fires, so a prototype-level version of this helper
@@ -63,7 +63,7 @@ const PROBE_KEY_PREFIX = makeStorageKey('_', 'probe').replace(/__$/, '_')
 const recordDeviceWrites = () => {
   const writes: string[] = []
   const removals: string[] = []
-  // The raw `document.cookie` assignment strings, for assertions about *attributes* — jsdom's
+  // The raw `document.cookie` assignment strings, for assertions about *attributes*: jsdom's
   // read-back strips them, so `domain=` is otherwise unobservable. Same exclusions as `writes`.
   const cookieWrites: string[] = []
   const realSet = localStorage.setItem.bind(localStorage)
@@ -129,7 +129,7 @@ afterEach(() => {
 describe('cookieless storage silence', () => {
   // The default seed, not a configured one: an install that never mentions consent must still not
   // store an identifier before the user has answered. This is the whole point of defaulting to
-  // 'cookieless' — flipping it back to 'granted' fails here.
+  // 'cookieless'; flipping it back to 'granted' fails here.
   it('an install that configures no consent at all writes nothing to the device', async () => {
     vi.useFakeTimers()
     const { writes } = recordDeviceWrites()
@@ -141,7 +141,7 @@ describe('cookieless storage silence', () => {
     expect(writes).toEqual([])
     expect(storedKeys()).toEqual([])
     expect(document.cookie).toBe('')
-    // Auto-capture still runs, so the events are real — silence is not achieved by tracking nothing.
+    // Auto-capture still runs, so the events are real: silence is not achieved by tracking nothing.
     expect(sentEvents().length).toBeGreaterThan(0)
   })
 
@@ -165,7 +165,7 @@ describe('cookieless storage silence', () => {
   // meaningful alongside proof that the events actually left.
   it('cookieless events still flow while nothing is stored', async () => {
     vi.useFakeTimers()
-    // autoCapture off so the count is exactly the manual tracks below — otherwise the controller's
+    // autoCapture off so the count is exactly the manual tracks below; otherwise the controller's
     // own page_view (listeners run in cookieless: they gate on isTracking, not isGranted) is in here.
     init('proj-flow', { apiKey: 'k', trackingConsent: 'cookieless', autoCapture: false })
     track('page_view')
@@ -178,12 +178,12 @@ describe('cookieless storage silence', () => {
     expect(sent.every(e => e.sessionId === '' && e.distinctId === '')).toBe(true)
   })
 
-  // C2: the purge on leaving 'granted' removed the session key but left the tab registry — still
-  // holding the tabId → timestamp pair written while consent was granted — and left the pagehide
+  // C2: the purge on leaving 'granted' removed the session key but left the tab registry (still
+  // holding the tabId and timestamp written while consent was granted) and left the pagehide
   // reaper attached, so the SDK wrote to the device *again* on the way out, while advertising that
   // it stores nothing. configureSession's isGranted check guards creation only, and consent became
   // runtime-mutable when setTrackingConsent shipped.
-  it('granted → cookieless purges identity and stays silent through pagehide', async () => {
+  it('granted to cookieless purges identity and stays silent through pagehide', async () => {
     vi.useFakeTimers()
     init('proj-transition', { apiKey: 'k', trackingConsent: 'granted' })
     track('page_view')
@@ -218,7 +218,7 @@ describe('cookieless storage silence', () => {
 
   // I1: "stores nothing on the device" is absolute in the docs, but the README's own recommended
   // banner recipe persists the consent record. That exception is deliberate and legally defensible
-  // (a strictly-necessary record of the user's refusal) — pinned here so it stays deliberate, and
+  // (a strictly-necessary record of the user's refusal). It is pinned here so it stays deliberate, and
   // so the docs and the code cannot drift apart silently.
   it('the documented persist:true recipe stores the consent record and nothing else', async () => {
     vi.useFakeTimers()
@@ -228,7 +228,7 @@ describe('cookieless storage silence', () => {
     init('proj-persist', { apiKey: 'k', trackingConsent: { initial: 'cookieless', persist: true } })
     track('page_view')
     await vi.advanceTimersByTimeAsync(10_000)
-    // The first-run seed is never persisted — only an explicit set() is.
+    // The first-run seed is never persisted; only an explicit set() is.
     expect(writes).toEqual([])
 
     setTrackingConsent('cookieless')
@@ -250,7 +250,7 @@ describe('cookieless storage silence', () => {
     destroy()
 
     // The user rejects analytics cookies, and that choice is recorded. Identity is written here
-    // directly rather than via setTrackingConsent, so this tests init()'s purge specifically — the
+    // directly rather than via setTrackingConsent, so this tests init()'s purge specifically: the
     // state a returning visitor lands in when an earlier purge was incomplete or the identity
     // predates the consent config.
     localStorage.setItem(makeStorageKey(p, 'consent'), persisted('cookieless'))
@@ -265,7 +265,7 @@ describe('cookieless storage silence', () => {
   })
 
   // The purge must not depend on THIS page having armed the registry. When consent resolves
-  // non-granted at init(), armTabRegistry() returns before setting tabsStorage/tabsKey/tabId — so a
+  // non-granted at init(), armTabRegistry() returns before setting tabsStorage/tabsKey/tabId, so a
   // purge keyed on those handles silently does nothing in exactly the state that runs the purge,
   // and reports success. A prior tab killed without pagehide leaves the key behind for this to find.
   it('purges a tab registry this page never armed', () => {
@@ -293,7 +293,7 @@ describe('cookieless storage silence', () => {
   // merely on persist:true. Nothing is written to the consent key until an explicit set(), so a
   // site adding `{ initial: 'denied', persist: true }` to an existing deployment would otherwise
   // find an empty key on every returning visitor's first load, fall back to the seed, and delete
-  // identity those users never asked to have deleted — once, for the entire user base, on deploy day.
+  // identity those users never asked to have deleted, once, for the entire user base, on deploy day.
   it('does not purge identity for a seed the user never chose', async () => {
     vi.useFakeTimers()
     const p = 'proj-seed'
@@ -304,15 +304,15 @@ describe('cookieless storage silence', () => {
     expect(profile).not.toBeNull()
     destroy()
 
-    // No consent value was ever recorded — only the integrator's new default.
+    // No consent value was ever recorded, only the integrator's new default.
     expect(localStorage.getItem(makeStorageKey(p, 'consent'))).toBeNull()
     init(p, { apiKey: 'k', trackingConsent: { initial: 'denied', persist: true } })
 
     expect(localStorage.getItem(makeStorageKey(p, 'profile'))).toBe(profile)
   })
 
-  // The batch queue is device storage too, and it serializes sessionId + distinctId on every event
-  // — after identify(), distinctId IS the externalId. It was never wired into the consent teardown,
+  // The batch queue is device storage too, and it serializes sessionId + distinctId on every event.
+  // After identify(), distinctId IS the externalId. It was never wired into the consent teardown,
   // so a withdrawal left identified payloads on the device and beaconed them on a later visit.
   //
   // Buffering requires a transiently-failing send: on the happy path the queue drains and removes
@@ -346,11 +346,11 @@ describe('cookieless storage silence', () => {
   })
 
   // The queue drop is scoped to transitions that actually reduce consent. A re-assert of an
-  // unchanged non-granted state — a CMP restating its state on every load, or optOutTracking()
-  // under onReject: 'cookieless' from an already-cookieless session — used to purge the cookieless
+  // unchanged non-granted state (a CMP restating its state on every load, or optOutTracking()
+  // under onReject: 'cookieless' from an already-cookieless session) used to purge the cookieless
   // queue unsent: identity-free events, destroyed for no privacy gain, and under the cookieless
   // default the first casualty was the pre-banner page_view of every mid-page session. The tell was
-  // the asymmetry: a granted→granted re-assert preserved its queue while cookieless→cookieless
+  // the asymmetry: a granted to granted re-assert preserved its queue while cookieless to cookieless
   // destroyed one.
   it('keeps the cookieless queue across a consent re-assert that changes nothing', () => {
     vi.useFakeTimers()
@@ -359,7 +359,7 @@ describe('cookieless storage silence', () => {
 
     expect(setTrackingConsent('cookieless')).toBe(true) // same state, changes nothing
 
-    destroy() // drains the queues via beacon — the event must still be there to drain
+    destroy() // drains the queues via beacon; the event must still be there to drain
     const delivered = [...beacon.mock.calls, ...sendBatch.mock.calls].flatMap(
       call => (call as unknown as [unknown[]])[0] ?? [],
     )
@@ -368,7 +368,7 @@ describe('cookieless storage silence', () => {
 
   it('still drops the cookieless queue unsent when consent is withdrawn to denied', () => {
     // The second clause of the drop predicate: landing on 'denied' must always purge, because a
-    // kept cookieless queue would be beaconed by the next pagehide — transmitting after a full
+    // kept cookieless queue would be beaconed by the next pagehide, transmitting after a full
     // reject, which is worse than the loss the re-assert fix prevents.
     vi.useFakeTimers()
     init('proj-reassert-deny', { apiKey: 'k', autoCapture: false, batch: { maxSize: 100, maxWaitMs: 60_000 } })
@@ -412,7 +412,7 @@ describe('cookieless storage silence', () => {
     const p = 'proj-queue-reload'
     await bufferOneConsentedEvent(p)
     optOutTracking()
-    // A failing beacon keeps destroy() from draining the queue itself — otherwise this passes
+    // A failing beacon keeps destroy() from draining the queue itself; otherwise this passes
     // whether or not the purge ran, which is the same vacuity that hid the bug.
     beacon.mockReturnValue(false)
     destroy()
@@ -426,14 +426,14 @@ describe('cookieless storage silence', () => {
     expect(beacon.mock.calls.flatMap(c => (c as unknown as [unknown[]])[0] ?? [])).toEqual([])
   })
 
-  // R2-C1: the queue purge was folded into purgePersistedIdentity(), inheriting isAuthoritative() —
+  // R2-C1: the queue purge was folded into purgePersistedIdentity(), inheriting isAuthoritative(),
   // a gate whose reasoning is about *identity* (don't purge on a pre-banner seed, or you mint a new
   // identity every load / wipe a whole user base on deploy day). It does not transfer: the queue is
   // an outbound buffer, not an identifier anything reads back, so purging it can never mint one.
   //
-  // `persist` defaults to false, so isAuthoritative() is false for any config that omits it — a bare
+  // `persist` defaults to false, so isAuthoritative() is false for any config that omits it (a bare
   // `'denied'`/`'cookieless'` string, or the `{ initial, persist: false }` form in
-  // examples/cdn/index.html — leaving a prior consented visit's queue on the device, to be beaconed
+  // examples/cdn/index.html), leaving a prior consented visit's queue on the device, to be beaconed
   // on the next pagehide while consent reads 'denied'.
   const leaveQueueOnDevice = async (p: string) => {
     await bufferOneConsentedEvent(p)
@@ -462,7 +462,7 @@ describe('cookieless storage silence', () => {
     warnSpy.mockRestore()
   })
 
-  // The leftover queue leaves the device unsent — purgeQueue({ send: false })'s documented contract
+  // The leftover queue leaves the device unsent: purgeQueue({ send: false })'s documented contract
   // for every consent-driven purge (`send: true` is reset()-only, a logout where consent is
   // unchanged): a device whose consent is not 'granted' must neither hold nor transmit identified
   // payloads. What must not happen is the pre-fix behaviour: the queue surviving on the device and
@@ -477,7 +477,7 @@ describe('cookieless storage silence', () => {
     expect(afterInit).toBe(0) // consent says no: the payloads leave the device unsent
     expect(localStorage.getItem(makeStorageKey(p, 'queue'))).toBeNull()
 
-    // Every subsequent navigation must carry nothing — pre-fix, each one re-sent the whole queue.
+    // Every subsequent navigation must carry nothing; pre-fix, each one re-sent the whole queue.
     beacon.mockClear()
     sendBatch.mockClear()
     window.dispatchEvent(new Event('pagehide'))
@@ -493,7 +493,7 @@ describe('cookieless storage silence', () => {
     // Several events, deliberately: a single leftover drains to empty and persist() calls
     // removeItem, so nothing is recorded and the assertion passes whether or not the bug is
     // present. A remainder after the first commit is what makes flush() re-persist identity-
-    // bearing payloads (settle('commit') -> persist -> setItem) while consent reads 'cookieless'.
+    // bearing payloads (settle('commit'), then persist, then setItem) while consent reads 'cookieless'.
     sendBatch.mockRejectedValue(new RpcError('down', GrpcCode.Unavailable))
     init(p, { apiKey: 'k', trackingConsent: 'granted', autoCapture: false, batch: { maxWaitMs: 100 } })
     for (const amount of [1, 2, 3, 4, 5]) {
@@ -506,7 +506,7 @@ describe('cookieless storage silence', () => {
     beacon.mockReturnValue(true)
     beacon.mockClear()
 
-    // Sends succeed now, so the queue drains in batches — each commit leaving a remainder.
+    // Sends succeed now, so the queue drains in batches, each commit leaving a remainder.
     sendBatch.mockImplementation(acceptAll)
     const { writes } = recordDeviceWrites()
     init(p, { apiKey: 'k', trackingConsent: 'cookieless', autoCapture: false, batch: { maxSize: 2, maxWaitMs: 50 } })
@@ -517,7 +517,7 @@ describe('cookieless storage silence', () => {
   })
 
   // R2-I4: rotate() and resetIdentity() are public API (barrel + CDN STUB_METHODS), so they are
-  // reachable while cookieless or denied — where writing a fresh session or device id plants exactly
+  // reachable while cookieless or denied, where writing a fresh session or device id plants exactly
   // the identifier those states promise not to store. Both gates deleted cleanly with the suite
   // green: session.test.ts never passes the isGranted argument at all, and the tests that do reach
   // the real gate (through init(), here) never called reset() or rotate().
@@ -577,9 +577,9 @@ describe('cookieless storage silence', () => {
 })
 
 describe('tab registry re-arm guard', () => {
-  // armTabRegistry()'s `if (tabId) return` guard exists solely for a re-grant after a grant. G->G is
+  // armTabRegistry()'s `if (tabId) return` guard exists solely for a re-grant after a grant. That case is
   // covered in pug.test.ts, but that file mocks ./session.js wholesale so it never reaches the real
-  // function — deleting the guard left the whole suite green. This exercises the real module.
+  // function; deleting the guard left the whole suite green. This exercises the real module.
   it('does not add a second tab entry when consent is granted twice', async () => {
     vi.useFakeTimers()
     const p = 'proj-rearm'
@@ -589,16 +589,17 @@ describe('tab registry re-arm guard', () => {
     optInTracking()
     expect(Object.keys(JSON.parse(localStorage.getItem(tabsKey) ?? '{}'))).toHaveLength(1)
 
-    optInTracking() // granted -> granted: the guard's only purpose
+    optInTracking() // granted again: the guard's only purpose
     expect(Object.keys(JSON.parse(localStorage.getItem(tabsKey) ?? '{}'))).toHaveLength(1)
   })
 
   // The mirror of "keeps the cookieless queue across a consent re-assert that changes nothing".
   // That case pinned the cookieless half; the granted half lived only in its comment, and a
-  // regression making granted->granted run the identity purge + queue drop was invisible to the
-  // entire suite before this test. CMPs re-fire their callback on every page load, so it would
-  // fragment identity and destroy the queued events of every returning consented visitor, silently.
-  it('keeps identity and the queued events across a granted -> granted re-assert', async () => {
+  // regression making a granted to granted re-assert run the identity purge + queue drop was
+  // invisible to the entire suite before this test. CMPs re-fire their callback on every page
+  // load, so it would fragment identity and destroy the queued events of every returning consented
+  // visitor, silently.
+  it('keeps identity and the queued events across a granted to granted re-assert', async () => {
     vi.useFakeTimers()
     const p = 'proj-reassert-granted'
     sendBatch.mockRejectedValue(new RpcError('down', GrpcCode.Unavailable))
@@ -620,7 +621,7 @@ describe('tab registry re-arm guard', () => {
 })
 
 describe('cookie-layer consent gate', () => {
-  // reconcileTwin() promotes a lone host-only cookie onto the registrable domain — the one identity
+  // reconcileTwin() promotes a lone host-only cookie onto the registrable domain: the one identity
   // *write* that happens on the read path, and the one the consent gates missed: configureProfile
   // reads external_id unconditionally (only its refresh write was gated), so a denied or cookieless
   // init widened an identify()ed email to every sibling subdomain, and a non-authoritative seed
@@ -630,7 +631,7 @@ describe('cookie-layer consent gate', () => {
     document.cookie = `${encodeURIComponent(key)}=${encodeURIComponent(persisted(value))}; path=/; SameSite=Lax; secure; max-age=86400`
   }
 
-  /** The writes that widen a cookie to the registrable domain — the ones the gate must prevent. */
+  /** The writes that widen a cookie to the registrable domain: the ones the gate must prevent. */
   const sharedWrites = (cookieWrites: string[]): string[] => cookieWrites.filter(w => w.includes('domain='))
 
   it('does not promote a host-only identity twin while consent is not granted', () => {
@@ -644,8 +645,8 @@ describe('cookie-layer consent gate', () => {
   })
 
   // The control: without it the assertion above also passes for a layer that never promotes at
-  // all. It cannot distinguish the promotion from configureProfile's refresh write, though — both
-  // land the value with domain= — so the wiring test below pins the gate through the restore write
+  // all. It cannot distinguish the promotion from configureProfile's refresh write, though: both
+  // land the value with domain=, so the wiring test below pins the gate through the restore write
   // instead.
   it('still promotes it once consent is granted (control)', () => {
     const p = 'proj-twin-granted'
@@ -661,9 +662,9 @@ describe('cookie-layer consent gate', () => {
 
   // The deferred gate is wired to the live controller by one assignment in init()
   // (`consentRef = trackingConsent`); severed, it reads not-granted forever and the twin goes back
-  // host-only even under granted consent. The control above cannot see that — configureProfile's
+  // host-only even under granted consent. The control above cannot see that: configureProfile's
   // gated refresh write also lands the value with domain=, and it takes the *directly passed*
-  // predicate, not the deferred gate — so the host-only restore write, which exists only on the
+  // predicate, not the deferred gate. So the host-only restore write, which exists only on the
   // not-granted arm, is what distinguishes severed from wired.
   it('does not restore the twin host-only under granted consent (deferred-gate wiring)', () => {
     const p = 'proj-twin-wiring'
@@ -677,7 +678,7 @@ describe('cookie-layer consent gate', () => {
   })
 
   // The gate covers the promotion only. Expiring a stale twin is a *deletion*, and configureProfile
-  // reads external_id once and latches it for the page — so if the gate skipped that too, a stale
+  // reads external_id once and latches it for the page, so if the gate skipped that too, a stale
   // twin would win the read and become the distinctId after a mid-page grant.
   it('still expires a stale twin shadowing the shared cookie while consent is not granted', () => {
     const p = 'proj-twin-shadow'

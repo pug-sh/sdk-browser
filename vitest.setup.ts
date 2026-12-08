@@ -47,7 +47,7 @@ const createMemoryStorage = (): Storage => {
 }
 
 const installStorage = (prop: 'localStorage' | 'sessionStorage'): void => {
-  // Install unconditionally rather than reading the existing global first —
+  // Install unconditionally rather than reading the existing global first:
   // reading `globalThis.localStorage` would trip Node's experimental-localStorage
   // warning. vitest's jsdom exposes no Storage here, so there is nothing real to
   // preserve. defineProperty replaces any descriptor without invoking its getter.

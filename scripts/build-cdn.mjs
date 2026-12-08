@@ -1,12 +1,12 @@
 // Builds the CDN IIFE bundle from src/cdn.ts into dist/cdn/pug.min.js plus a sourcemap with the
 // sources inlined (src/ is not shipped, so the map is the readable form of the bundle). It lives
-// under dist/cdn/ because tsc emits dist/pug.js from src/pug.ts — a root-level bundle would
+// under dist/cdn/ because tsc emits dist/pug.js from src/pug.ts; a root-level bundle would
 // overwrite that module and break the ESM package. Runs under bun as part of `bun run build`,
 // including via prepublishOnly, so `npm publish` needs bun on PATH. Prints the bundle's raw
 // and gzip sizes plus its SRI hash, and fails the build when gzip exceeds the size budget so a
 // dependency regression cannot ship silently; raising the budget is a deliberate, reviewable
 // change to the constant below. Also writes a pug.min.js.LEGAL.txt sidecar attributing every
-// bundled runtime dependency (Apache-2.0 §4 attribution), shipped via the package `files` allowlist.
+// bundled runtime dependency (Apache-2.0 section 4 attribution), shipped via the package `files` allowlist.
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { gzipSync } from 'node:zlib'
 import { build } from 'esbuild'
@@ -20,7 +20,7 @@ const { name, version, homepage, dependencies } = JSON.parse(readFileSync('packa
 await build({
   entryPoints: ['src/cdn.ts'],
   bundle: true,
-  format: 'iife', // no globalName — src/cdn.ts installs window.pug itself
+  format: 'iife', // no globalName: src/cdn.ts installs window.pug itself
   platform: 'browser',
   target: ['es2020'], // matches tsconfig
   legalComments: 'linked', // extract bundled deps' license notices to pug.min.js.LEGAL.txt (Apache-2.0 attribution)

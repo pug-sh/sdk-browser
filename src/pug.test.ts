@@ -124,7 +124,7 @@ vi.mock('./events/frustration.js', () => ({
 }))
 
 // onConsentGranted was missing here while pug.ts imports and calls it. Vitest throws on access to an
-// undefined mock export, and that call sits inside a try/catch that only warns — so every
+// undefined mock export, and that call sits inside a try/catch that only warns, so every
 // optInTracking() in this file threw, warned, and passed anyway. Ten tests were green while the
 // grant-time side effect failed on every run. Same trap CLAUDE.md documents for setDebugLogging.
 vi.mock('./session.js', () => ({
@@ -301,7 +301,7 @@ describe('init autoCapture', () => {
 
   // The allowlist misread as a denylist: "everything except dead clicks" actually captures nothing.
   // AutoCaptureSelection types its values `true` so TS callers cannot write this, but JS callers and
-  // the CDN's data-options JSON still can — and losing all capture must not be a silent debug line.
+  // the CDN's data-options JSON still can, and losing all capture must not be a silent debug line.
   it('warns that a selection enabling nothing disables all capture', async () => {
     const { init } = await importPug()
 
@@ -546,7 +546,7 @@ describe('tracking consent', () => {
   // Regression: getTrackingConsent() used to answer 'denied' before init(), which is indistinguishable
   // from a real opt-out. A consent banner gated on it would re-prompt a user who had already opted in,
   // because the persisted choice is not read from storage until init() runs.
-  it('reports undefined — not denied — before init even when a granted choice is persisted', async () => {
+  it('reports undefined, not denied, before init even when a granted choice is persisted', async () => {
     localStorage.setItem(makeStorageKey('project-id', 'consent'), persisted('granted'))
     const { getTrackingConsent, init } = await importPug()
 
@@ -565,7 +565,7 @@ describe('tracking consent', () => {
     expect(logSpies.warn).toHaveBeenCalledWith(expect.stringContaining('isConsentPending() called before init()'))
 
     init('project-id', { apiKey: 'api-key', autoCapture: false })
-    // Seeded 'cookieless' — events flow, nothing is stored, and the user has not chosen yet.
+    // Seeded 'cookieless': events flow, nothing is stored, and the user has not chosen yet.
     expect(getTrackingConsent()).toBe('cookieless')
     expect(isConsentPending()).toBe(true)
 
@@ -1147,7 +1147,7 @@ describe('endpoint and device-read hygiene', () => {
   it('warns and keeps the default list when redactUrlParams mixes in non-strings', async () => {
     // ['email', 42] out of data-options JSON: without the per-element check this fell through to
     // configureUrlRedaction, whose String(p) coercion silently turned "reject the malformed list"
-    // into "redact a param named 42" — with the default list gone.
+    // into "redact a param named 42", with the default list gone.
     const { init } = await importPug()
     init('project-id', { apiKey: 'api-key', autoCapture: false, redactUrlParams: ['email', 42] as never })
     expect(logSpies.warn).toHaveBeenCalledWith(
@@ -1179,7 +1179,7 @@ describe('endpoint and device-read hygiene', () => {
   })
 
   it('warns and keeps the default list when redactUrlParams is empty', async () => {
-    // An empty list matches nothing, so it silently disables redaction exactly like `false` — and
+    // An empty list matches nothing, so it silently disables redaction exactly like `false`, and
     // `userList.filter(...)` coming up empty is how you reach it without meaning to.
     const { init } = await importPug()
     init('project-id', { apiKey: 'api-key', autoCapture: false, redactUrlParams: [] })
@@ -1237,7 +1237,7 @@ describe('beforeSend wiring', () => {
     expect(event.autoProperties.$url.value.value).toBe('REDACTED')
   })
 
-  // A dropped event must not reach the transport at all — not queued, not beaconed later.
+  // A dropped event must not reach the transport at all: not queued, not beaconed later.
   it('never hands a dropped event to the transport', async () => {
     const { init, track } = await importPug()
 
@@ -1287,7 +1287,7 @@ describe('crossSubdomainTracking wiring', () => {
 
     const store = capturedStore()
     expect(vi.mocked(configureProfile)).toHaveBeenCalledWith('project-id', store, expect.any(Function))
-    // The default is now off (per the threat model — cross-subdomain must be an explicit opt-in):
+    // The default is now off (per the threat model: cross-subdomain must be an explicit opt-in):
     // no cookie layer, so writes go to localStorage only, never document.cookie.
     store.setItem('__pug_wiring_probe__', 'v')
     expect(document.cookie).not.toContain('__pug_wiring_probe__')
@@ -1340,7 +1340,7 @@ describe('crossSubdomainTracking wiring', () => {
 
     init('project-id', { apiKey: 'api-key', autoCapture: false, crossSubdomainTracking: { domain: 'example.com' } })
 
-    // localhost is not covered by example.com — the layer warns and falls back to host-only,
+    // localhost is not covered by example.com, so the layer warns and falls back to host-only,
     // proving the option reached the cookie layer intact.
     expect(logSpies.warn).toHaveBeenCalledWith(
       'crossSubdomainTracking domain "example.com" is not usable on "localhost"; using a host-only cookie instead.',
@@ -1400,14 +1400,14 @@ describe('cookieless mode', () => {
     expect(logSpies.error).toHaveBeenCalledWith(expect.stringContaining(`reserved "${prefix}"`))
   })
 
-  it('setTrackingConsent granted->cookieless purges identity; ->granted mints nothing eagerly', async () => {
+  it('setTrackingConsent granted to cookieless purges identity; back to granted mints nothing eagerly', async () => {
     const { init, setTrackingConsent } = await importPug()
     init('proj', { apiKey: 'k', trackingConsent: 'granted' })
     setTrackingConsent('cookieless')
     expect(vi.mocked(clearProfile)).toHaveBeenCalled()
     expect(vi.mocked(clearSession)).toHaveBeenCalled()
     setTrackingConsent('granted')
-    // Fresh identity is lazy — nothing resolves until the next event.
+    // Fresh identity is lazy: nothing resolves until the next event.
     expect(vi.mocked(resolveDistinctId)).not.toHaveBeenCalled()
   })
 
@@ -1418,7 +1418,7 @@ describe('cookieless mode', () => {
     expect(getTrackingConsent()).toBe('cookieless')
   })
 
-  it('denied -> cookieless starts listeners (reconcile turns capture on)', async () => {
+  it('denied to cookieless starts listeners (reconcile turns capture on)', async () => {
     const { init, setTrackingConsent } = await importPug()
     init('proj', { apiKey: 'k', trackingConsent: 'denied', autoCapture: true })
     expect(trackerSpies.pageView).not.toHaveBeenCalled()
@@ -1431,7 +1431,7 @@ describe('cookieless mode', () => {
     // transport enqueues synchronously. Two eras of the same protection: originally the purge ran
     // on every non-granted resolve, so it had to run *before* apply() or it destroyed exactly that
     // event. The drop predicate now scopes the purge to consent reductions (leaving granted, or
-    // landing on denied) — and no reduction arms a tracker, so on this transition the purge must
+    // landing on denied), and no reduction arms a tracker, so on this transition the purge must
     // not run at all, which protects the same event more strongly than ordering did.
     const { init, setTrackingConsent } = await importPug()
     init('proj', { apiKey: 'k', trackingConsent: 'denied', autoCapture: true })
@@ -1485,9 +1485,9 @@ describe('respectGpc wiring', () => {
 
   it('reports at error level when the init-time identity purge does not land', async () => {
     // init() returns void, so this log is the only signal anywhere that an authoritative purge
-    // failed — a later optInTracking() would resume the pre-existing identity while
+    // failed: a later optInTracking() would resume the pre-existing identity while
     // getTrackingConsent() reports the new state as though it fully applied. A refactor calling
-    // purgePersistedIdentity() bare (dropping the `if (!…)`) leaves every other test green.
+    // purgePersistedIdentity() bare (dropping the `if (!...)`) leaves every other test green.
     withGpc(true)
     vi.mocked(clearProfile).mockReturnValueOnce(false)
     const { init } = await importPug()
@@ -1537,7 +1537,7 @@ describe('consent teardown contract', () => {
     transportSpies.purgeQueue.mockClear()
 
     reset()
-    // Consent is unchanged, so events collected while signed in were agreed to — the asymmetry the
+    // Consent is unchanged, so events collected while signed in were agreed to: the asymmetry the
     // flag exists for.
     expect(transportSpies.purgeQueue).toHaveBeenCalledWith({ send: true })
   })
@@ -1553,7 +1553,7 @@ describe('consent teardown contract', () => {
 
   it('warns, not debugs, when that purge actually destroyed events', async () => {
     // The page that queued them said "will retry" at warn level; this is where that breaks. Keyed
-    // on the count so the no-op purge — the overwhelming majority of loads — stays silent, which
+    // on the count so the no-op purge (the overwhelming majority of loads) stays silent, which
     // the test above pins from the other side.
     transportSpies.purgeQueue.mockReturnValueOnce({ ok: true, destroyed: 3 })
     const { init } = await importPug()
@@ -1565,8 +1565,8 @@ describe('consent teardown contract', () => {
   })
 
   it('does not claim destruction when the purge left the persisted key behind', async () => {
-    // A purge whose key survived destroyed nothing — those events hydrate and send on the next
-    // init() — so a "dropped, unsent" warning would contradict, at a lower level, the error purge()
+    // A purge whose key survived destroyed nothing: those events hydrate and send on the next
+    // init(), so a "dropped, unsent" warning would contradict, at a lower level, the error purge()
     // logs saying they may still be sent.
     transportSpies.purgeQueue.mockReturnValueOnce({ ok: false, destroyed: 0 })
     const { init } = await importPug()
@@ -1576,7 +1576,7 @@ describe('consent teardown contract', () => {
   })
 
   it('still reports cookieless events destroyed by a purge that failed on the consented queue', async () => {
-    // ok is structurally the localStorage queue's answer alone — the memory-only cookieless queue
+    // ok is structurally the localStorage queue's answer alone: the memory-only cookieless queue
     // hardcodes true. Gating the report on it silenced the one loss that is permanent.
     transportSpies.purgeQueue.mockReturnValueOnce({ ok: false, destroyed: 2 })
     const { init } = await importPug()
@@ -1613,14 +1613,14 @@ describe('consent teardown contract', () => {
     init('proj', { apiKey: 'k', trackingConsent: 'granted' })
     vi.mocked(clearProfile).mockReturnValueOnce(false)
 
-    // reset() is the logout path — the one place an integrator most needs to know a cross-subdomain
+    // reset() is the logout path: the one place an integrator most needs to know a cross-subdomain
     // identity cookie survived, since the next user of that browser inherits it.
     expect(reset()).toBe(false)
   })
 
-  // C->D was the one transition where isTracking() goes true->false FROM cookieless, so listeners
-  // must tear down. It shared code with G->D, but nothing exercised it.
-  it('cookieless -> denied tears listeners down', async () => {
+  // Cookieless to denied was the one transition where isTracking() turns false FROM cookieless, so
+  // listeners must tear down. It shared code with granted to denied, but nothing exercised it.
+  it('cookieless to denied tears listeners down', async () => {
     const { init, setTrackingConsent } = await importPug()
     init('proj', { apiKey: 'k', trackingConsent: 'cookieless', autoCapture: true })
     expect(trackerSpies.pageView).toHaveBeenCalled()
@@ -1629,7 +1629,7 @@ describe('consent teardown contract', () => {
     expect(cleanupSpies.pageView).toHaveBeenCalled()
   })
 
-  it('denied -> denied is idempotent and still reports success', async () => {
+  it('denied to denied is idempotent and still reports success', async () => {
     const { init, optOutTracking } = await importPug()
     init('proj', { apiKey: 'k', trackingConsent: 'denied', autoCapture: true })
 
@@ -1661,7 +1661,7 @@ describe('consent teardown contract', () => {
 
 describe('teardown failures surface in the returned boolean', () => {
   // These booleans exist so a withdrawal that did not fully land is detectable rather than
-  // console-only — but every teardown leg was mocked as vi.fn(() => true), so the failure arm was
+  // console-only, but every teardown leg was mocked as vi.fn(() => true), so the failure arm was
   // unreachable and forcing any of them to always-true left the suite green.
   it('reports false when the profile could not be cleared', async () => {
     const { init, optOutTracking } = await importPug()
@@ -1687,7 +1687,7 @@ describe('teardown failures surface in the returned boolean', () => {
     expect(optOutTracking()).toBe(false)
   })
 
-  // resetIdentity() logs an error and returns on a failed persist — it never throws — so reset()'s
+  // resetIdentity() logs an error and returns on a failed persist (it never throws), so reset()'s
   // try/catch could not see it and returned true while the previous user's session and device id
   // were still on the device. That is verbatim the case README promises the boolean covers.
   it('reset() reports false when the identity could not be reset', async () => {
@@ -1709,8 +1709,8 @@ describe('teardown failures surface in the returned boolean', () => {
 // The three gated factories throw a TypeError at the head on a non-function gate, deliberately, to
 // fail loud for untyped callers. What makes that loud rather than fatal is init()'s handling, and
 // nothing pinned it: every guard test calls its factory directly, so neither the routing nor the
-// containment was covered. Reverting reportInitFailure to a single log.warn — the exact state the
-// split was added to fix — left the whole suite green.
+// containment was covered. Reverting reportInitFailure to a single log.warn (the exact state the
+// split was added to fix) left the whole suite green.
 describe('init() handling of a throwing gated factory', () => {
   it('survives the throw instead of taking the host application down with it', async () => {
     const { init } = await importPug()
@@ -1751,7 +1751,7 @@ describe('init() handling of a throwing gated factory', () => {
 
 describe('the identity-retained warning on a non-authoritative init', () => {
   // The non-authoritative branch explains itself at log.debug because it is a no-op on every default
-  // install — which is also why that message can never reach the case it exists for, debug being off
+  // install, which is also why that message can never reach the case it exists for, debug being off
   // by default. This warn is the entire fix: a returning visitor whose previous identify() left an
   // externalId keeps it under a state the integrator spelled as non-granted. Deleting the whole
   // `if (isIdentified())` block left all 736 tests green.

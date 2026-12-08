@@ -71,7 +71,7 @@ export interface InitOptions {
   readonly batch?: BatchOptions | undefined
   readonly dryRun?: boolean | undefined
   /**
-   * Send nothing at all from browsers driven by automation — WebDriver/CDP (Playwright, Puppeteer,
+   * Send nothing at all from browsers driven by automation: WebDriver/CDP (Playwright, Puppeteer,
    * Selenium) and headless Chrome builds. **Off by default:** automation is tracked like any other
    * traffic, matching the rest of the platform, which tags bot traffic server-side rather than
    * dropping it.
@@ -81,7 +81,7 @@ export interface InitOptions {
    *
    * On a match `init()` warns once and returns, leaving the API inert: every method does nothing and
    * logs to `console.debug`, the consent setters return `false`, and stored identity is left alone.
-   * `isConsentPending()` still reports `true` — suppression is not an answer to a banner.
+   * `isConsentPending()` still reports `true`; suppression is not an answer to a banner.
    */
   readonly excludeAutomatedBrowsers?: boolean | undefined
   /**
@@ -102,7 +102,7 @@ export interface InitOptions {
   /**
    * The consent state to start from, or a `TrackingConsentConfig` (`initial`, `onReject`,
    * `persist`, `respectGpc`). **Defaults to `'cookieless'`**: events flow, but no identifier is
-   * written to the device until the user actually answers — pass `'granted'` to opt into full
+   * written to the device until the user actually answers; pass `'granted'` to opt into full
    * identity from the first event, or `'denied'` to capture nothing at all. A bare string is a
    * per-load seed; use the config form with `persist: true` to record the user's choice across
    * reloads.
@@ -113,24 +113,24 @@ export interface InitOptions {
    * of the same site via a first-party cookie on the registrable domain (e.g. `.example.com`).
    *
    * **Off by default.** Cross-subdomain identity trades browser-enforced same-origin isolation for
-   * the weaker same-site trust model, so it must be a conscious opt-in per integrator — see
+   * the weaker same-site trust model, so it must be a conscious opt-in per integrator; see
    * `docs/cross-domain-tracking-threat-model.md` in the backend `pug` repo.
    *
-   * - `false` (default) — origin-scoped `localStorage` only; no shared cookie.
-   * - `true` — discover the widest settable domain (eTLD+1) with a write-probe. Degrades to a
+   * - `false` (default): origin-scoped `localStorage` only; no shared cookie.
+   * - `true`: discover the widest settable domain (eTLD+1) with a write-probe. Degrades to a
    *   host-only cookie on localhost and IP hosts, and to `localStorage` when cookies are blocked.
    *   Cookies set from an HTTPS page carry `Secure`, so identity is shared only among HTTPS
-   *   subdomains — an HTTP subdomain cannot read them. ⚠️ On a custom multi-tenant registrable
+   *   subdomains: an HTTP subdomain cannot read them. **Caution:** on a custom multi-tenant registrable
    *   domain that is not on the Public Suffix List (e.g. `tenant-a.myplatform.com` and
    *   `tenant-b.myplatform.com` run as separate customers), the probe returns the shared
    *   `myplatform.com`, letting sibling tenants read and overwrite each other's identity. Prefer
    *   an explicit `{ domain }` in that topology.
-   * - `{ domain }` — pin an explicit cookie domain (falls back to a host-only cookie with a warning
+   * - `{ domain }`: pin an explicit cookie domain (falls back to a host-only cookie with a warning
    *   when the browser rejects it or it does not cover the current host).
    *
    * Cookie lifetime comes from the top-level `maxAgeDays`, which bounds every storage mode.
    *
-   * With cross-subdomain sessions, the "rotate when all tabs closed" heuristic is disabled — sessions
+   * With cross-subdomain sessions, the "rotate when all tabs closed" heuristic is disabled; sessions
    * end by idle/max timeout only, since tab liveness is unknowable across subdomains.
    */
   readonly crossSubdomainTracking?: CrossSubdomainConfig | undefined
@@ -138,8 +138,8 @@ export interface InitOptions {
    * How long the SDK's stored identifiers are kept, in days. Default 365; pass 390 for CNIL's
    * 13 months.
    *
-   * The deadline is absolute — stamped when a value is first written, never extended by later
-   * writes — so a returning visitor's identifiers age out on schedule rather than being renewed on
+   * The deadline is absolute (stamped when a value is first written, never extended by later
+   * writes), so a returning visitor's identifiers age out on schedule rather than being renewed on
    * every visit. It covers the anonymous ID, any `identify()`ed external ID, session state and the
    * persisted consent choice, in both `localStorage` and cross-subdomain cookie modes. When the
    * consent record lapses, `isConsentPending()` is true again and your banner is shown afresh.
@@ -148,11 +148,11 @@ export interface InitOptions {
    * window on the next write, so tightening retention reaches the population that matters.
    *
    * Not covered: the outbound event queue and the tab-liveness registry, which stay on raw
-   * `localStorage`. Neither is a path identity survives a withdrawal on — the registry is cleared by
+   * `localStorage`. Neither is a path identity survives a withdrawal on: the registry is cleared by
    * every consent teardown, and the queue by every teardown that *reduces* consent (leaving
-   * `'granted'`, or landing on `'denied'`); it survives only a transition that does neither — a
+   * `'granted'`, or landing on `'denied'`); it survives only a transition that does neither: a
    * re-assert of an unchanged cookieless state (identity-free events by construction), or a
-   * `'denied'` → `'cookieless'` thaw, where the entry to `'denied'` already emptied it. `reset()`
+   * `'denied'` to `'cookieless'` thaw, where the entry to `'denied'` already emptied it. `reset()`
    * additionally sends-and-drops the queue but leaves the registry, which holds per-tab timestamps
    * and no identifiers (and whose stale entries are pruned by their own idle timeout). A queue that
    * cannot reach the network is bounded by `batch.maxQueueSize`, not by this deadline.
@@ -161,12 +161,12 @@ export interface InitOptions {
   /**
    * Query and fragment params whose values are replaced with `redacted` in `$url`, `$referrer` and a
    * form's `action`. Defaults to a built-in list of credentials and direct identifiers (`token`,
-   * `access_token`, `code`, `email`, `password`, …) plus any param ending in `_token`, which covers
+   * `access_token`, `code`, `email`, `password`, ...) plus any param ending in `_token`, which covers
    * framework reset-link names like `reset_password_token`. Pass an array to replace that list
-   * (matched case-insensitively by exact name — the `_token` suffix rule rides the default list and
+   * (matched case-insensitively by exact name; the `_token` suffix rule rides the default list and
    * never a replacement), or
    * `false` to disable redaction and capture URLs verbatim. An empty array warns and keeps the
-   * default list — it would otherwise disable redaction exactly like `false`, but silently.
+   * default list; it would otherwise disable redaction exactly like `false`, but silently.
    *
    * Applied before `beforeSend`, so a hook can still mask more.
    */
@@ -180,7 +180,7 @@ export interface InitOptions {
    * Runs synchronously on every event, so keep it cheap. Fails closed: a throw, a malformed return
    * or a non-function value drops the event (or every event) rather than sending it unredacted.
    * `$projectId`/`$platform`/`$sdkVersion` are re-asserted afterwards; `sessionId`/`distinctId` are
-   * not exposed. Unavailable on the one-tag install — `data-options` is JSON, which holds no
+   * not exposed. Unavailable on the one-tag install: `data-options` is JSON, which holds no
    * functions.
    */
   readonly beforeSend?: BeforeSendFn | undefined
@@ -281,7 +281,7 @@ const resolveRedactUrlParams = (params: unknown): readonly string[] | false | un
     log.warn('redactUrlParams must be an array of strings or `false`; using the default redaction list.')
     return undefined
   }
-  // An empty list matches nothing, so it disables redaction exactly like `false` but silently —
+  // An empty list matches nothing, so it disables redaction exactly like `false` but silently,
   // and `userList.filter(...)` coming up empty reaches it without anyone meaning to.
   if (params.length === 0) {
     log.warn(
@@ -293,7 +293,7 @@ const resolveRedactUrlParams = (params: unknown): readonly string[] | false | un
 }
 
 // Untrusted: one-tag installs feed these from JSON, where `"dryRun": "false"` is truthy and so
-// silently enables what it names. Warn rather than coerce — coercing would move existing behavior.
+// silently enables what it names. Warn rather than coerce: coercing would move existing behavior.
 const warnOnNonBoolean = (options: InitOptions, key: 'debug' | 'dryRun' | 'excludeAutomatedBrowsers'): void => {
   const value = options[key]
   if (value !== undefined && typeof value !== 'boolean') {
@@ -316,7 +316,7 @@ const warmUserAgentData = (isTracking: TrackingGate): void => {
 }
 
 // Events carry URLs, referrers and identifiers; over http they cross the network in the clear.
-// A warning, not a refusal — a self-hosted collector on localhost is a legitimate dev setup.
+// A warning, not a refusal: a self-hosted collector on localhost is a legitimate dev setup.
 const warnOnInsecureEndpoint = (endpoint: string): void => {
   try {
     const { protocol, hostname } = new URL(endpoint)
@@ -330,7 +330,7 @@ const warnOnInsecureEndpoint = (endpoint: string): void => {
 }
 
 /**
- * Reports a failed `init()` phase without letting it escape — `init()` must not throw into a host
+ * Reports a failed `init()` phase without letting it escape: `init()` must not throw into a host
  * application, and the SDK still runs (degraded) with the phase skipped.
  *
  * A `TypeError` here is one of the three consent-gate head guards firing: an SDK wiring fault, not a
@@ -385,7 +385,7 @@ export const init = (projectId: string, options: InitOptions) => {
   }
   const redactUrlParams = resolveRedactUrlParams(options.redactUrlParams)
 
-  // Ahead of every listener, storage write and network call — the server can only tag automation,
+  // Ahead of every listener, storage write and network call: the server can only tag automation,
   // and a tagged event is still metered. Warn, not debug: whoever debugs the silence didn't set it.
   if (options.excludeAutomatedBrowsers === true && isAutomatedBrowser()) {
     setAutomationSuppressed(true)
@@ -396,7 +396,7 @@ export const init = (projectId: string, options: InitOptions) => {
   }
 
   // Late-bound: the controller needs the store, the store needs the cookie layer. Until the
-  // assignment below the gate reads as *not granted* — see deferredGrantedGate for why that
+  // assignment below the gate reads as *not granted*; see deferredGrantedGate for why that
   // fail-closed window is sound whatever runs inside it, and costless today: the one store access
   // in it is the consent-record read, whose own ungated restore re-write lands the value on the
   // shared domain that the suppressed twin promotion would have.
@@ -407,7 +407,7 @@ export const init = (projectId: string, options: InitOptions) => {
   try {
     // The cookie probes (availability + domain discovery) run before consent is read: the consent
     // record itself may ride the shared cookie, so the layer cannot wait on the answer. They are
-    // capability checks — random names, max-age ≤ 3s, deleted on the spot — never identifiers.
+    // capability checks (random names, max-age ≤ 3s, deleted on the spot), never identifiers.
     store = createPersistentStore(
       createCookieLayer(options.crossSubdomainTracking ?? false, cookieGate),
       options.maxAgeDays,
@@ -416,7 +416,7 @@ export const init = (projectId: string, options: InitOptions) => {
     reportInitFailure('initialize persistence', err)
   }
 
-  // Before configureProfile, so its init-time expiry refresh can be gated on consent — no identity
+  // Before configureProfile, so its init-time expiry refresh can be gated on consent: no identity
   // cookie write while denied (threat model constraint #6, in the backend `pug` repo).
   const trackingConsent = createTrackingConsent(projectId, options.trackingConsent, store)
   consentRef = trackingConsent
@@ -483,7 +483,7 @@ export const init = (projectId: string, options: InitOptions) => {
   }
 
   // Entering a non-granted state via config must leave the device as setTrackingConsent() would.
-  // Gated on isAuthoritative() so it only fires for the user's own recorded choice — without
+  // Gated on isAuthoritative() so it only fires for the user's own recorded choice: without
   // persistence the value is a per-load placeholder, and purging on that mints a new identity every
   // load. @see docs/design-notes/pug.md#non-granted-init
   if (!state.trackingConsent.isGranted()) {
@@ -500,7 +500,7 @@ export const init = (projectId: string, options: InitOptions) => {
       // The queue goes either way, unlike identity: it is an outbound buffer, not an identifier a
       // later grant could resolve.
       const queueDropped = purgeQueuedEvents({ send: false }).ok
-      // Identity is deliberately skipped — see isAuthoritative() — and saying so is what tells an
+      // Identity is deliberately skipped (see isAuthoritative()), and saying so is what tells an
       // integrator passing a bare 'cookieless'/'denied' that the documented purge did not run. The
       // phrase is conditioned on the result: unconditional, it contradicted the queue's own error.
       log.debug(
@@ -510,7 +510,7 @@ export const init = (projectId: string, options: InitOptions) => {
             : 'the queued-events purge did not fully land (see the error above)'
         }, and stored identity was left in place. Use trackingConsent.persist to record the choice.`,
       )
-      // Debug above, because this branch is a no-op on every default install — which is also why it
+      // Debug above, because this branch is a no-op on every default install, which is also why it
       // could never reach the case it exists for. isIdentified() separates the two: a true here
       // means a durable, routinely email-shaped identifier is being kept under a state the
       // integrator spelled as non-granted, so it warns.
@@ -536,14 +536,14 @@ export const setAutoCapture = (autoCapture: AutoCaptureConfig): void => {
   state.autoCapture.setDesired(autoCapture)
   // isTracking, not isGranted: the controller attaches listeners whenever events flow, which
   // includes cookieless. Keying this on full consent printed "activate after opt-in" in cookieless
-  // mode, where they had already activated — the exact conflation the predicate split prevents.
+  // mode, where they had already activated, the exact conflation the predicate split prevents.
   if (!state.trackingConsent.isTracking()) {
     log.debug('setAutoCapture() stored selection; listeners activate after opt-in.')
   }
 }
 
 /**
- * Drops the queued events off the device. `send: false` on every consent teardown — beaconing after
+ * Drops the queued events off the device. `send: false` on every consent teardown: beaconing after
  * a withdrawal is a fresh transmission of the data just refused; `reset()` sends first.
  *
  * Split from the identity purge because the queue is an outbound buffer, not an identifier anything
@@ -557,11 +557,11 @@ const purgeQueuedEvents = ({ send }: { send: boolean }): PurgeResult => {
     return { ok: false, destroyed: 0 }
   }
   try {
-    // No message for `ok: false` or a dropped beacon — the queue's own purge() and reportBeaconLoss
+    // No message for `ok: false` or a dropped beacon: the queue's own purge() and reportBeaconLoss
     // each report at their site with the cause in hand; anything here would guess at both.
     const result = state.transport.purgeQueue({ send })
     // Keyed on `destroyed`, not a buffer count, so a purge that left the persisted key behind claims
-    // no destruction — and on `!send`, since reset() beacons them out first.
+    // no destruction, and on `!send`, since reset() beacons them out first.
     // @see docs/design-notes/pug.md#purge-reporting
     if (!send && result.destroyed > 0) {
       log.warn(
@@ -576,7 +576,7 @@ const purgeQueuedEvents = ({ send }: { send: boolean }): PurgeResult => {
 }
 
 /**
- * Drops every persisted identifier: anonymous ID, external ID, session, and the tab registry —
+ * Drops every persisted identifier: anonymous ID, external ID, session, and the tab registry,
  * including the shared cookie in cross-subdomain mode, so the purge propagates to sibling
  * subdomains. Returns false when any removal could not be confirmed, which in cross-subdomain
  * mode means an identity cookie survived on the registrable domain and will resurface.
@@ -607,19 +607,19 @@ const purgePersistedIdentity = ({ dropQueue }: { dropQueue: boolean }): boolean 
 }
 
 /**
- * Sets the tracking consent state — the general form of optInTracking()/optOutTracking(),
+ * Sets the tracking consent state, the general form of optInTracking()/optOutTracking(),
  * covering the third state: 'cookieless' keeps events flowing with a server-derived,
  * daily-rotating anonymous identity and writes no identifiers to the device.
  *
  * Leaving 'granted' purges persisted identity (profile + session + tab registry, including the
- * cross-subdomain cookie) — no identifier may linger for a user who withdrew consent.
+ * cross-subdomain cookie); no identifier may linger for a user who withdrew consent.
  * Granting later mints a fresh identity lazily on the next event; pre-consent events
  * stay permanently anonymous (no retroactive linking).
  *
  * Returns **false** when the change did not fully take effect: called before `init()`, an invalid
  * state (consent then fails closed to `'denied'`), a choice that could not be persisted, or an
  * identifier that could not be removed. After `init()` a valid state is always applied in memory, so
- * `false` means "applied, not fully durable" rather than "ignored" — only the pre-`init()` case and
+ * `false` means "applied, not fully durable" rather than "ignored"; only the pre-`init()` case and
  * an `excludeAutomatedBrowsers` bail are genuinely ignored, the first of which a banner racing
  * initialization is most likely to hit. A failed
  * tab-registry re-arm on entering `'granted'` warns without failing the call: it is neither
@@ -637,10 +637,10 @@ export const setTrackingConsent = (consent: TrackingConsent): boolean => {
   // Consent side effects run before apply(), matching init(). The order is defense in depth: the
   // drop predicate below never purges on a transition that arms a tracker, but if that invariant
   // ever loosens, purging after apply() would destroy the newly-armed tracker's synchronous
-  // page_view — the first event of every mid-page cookieless session — unsent.
+  // page_view (the first event of every mid-page cookieless session) unsent.
   if (resolved === 'granted') {
     // Re-arm the tab-liveness registry configureSession() skipped while consent withheld it.
-    // Without this the "all tabs closed → rotate" heuristic stays dead for the page's life — and
+    // Without this the "rotate when all tabs closed" heuristic stays dead for the page's life, and
     // under the README's consent-first flow it would never arm at all.
     try {
       onConsentGranted()
@@ -650,16 +650,16 @@ export const setTrackingConsent = (consent: TrackingConsent): boolean => {
   } else {
     // identify() runs only while granted.
     dropPendingIdentify(state)
-    // Identity removals run on every non-granted resolve — required when leaving 'granted', and
+    // Identity removals run on every non-granted resolve: required when leaving 'granted', and
     // from another non-granted state a no-op in end state, though not free: they still issue
     // removals and may log on an unconfirmed one. The queue drop is scoped tighter, to transitions
     // that actually reduce consent: leaving 'granted' (the consented queue holds identified
     // payloads the user just withdrew consent for), or landing on 'denied' (a kept cookieless
-    // queue would be beaconed by the next pagehide — transmission after a full reject). A
-    // re-assert of an unchanged non-granted state — a CMP restating its state on every load —
+    // queue would be beaconed by the next pagehide, transmission after a full reject). A
+    // re-assert of an unchanged non-granted state (a CMP restating its state on every load)
     // keeps the cookieless queue: those events are identity-free by construction, and purging
     // them destroyed the pre-banner page_view of every mid-page cookieless session for no
-    // privacy gain, while a granted→granted re-assert kept its queue untouched.
+    // privacy gain, while a granted to granted re-assert kept its queue untouched.
     const dropQueue = resolved === 'denied' || wasGranted
     ok = purgePersistedIdentity({ dropQueue }) && ok
   }
@@ -685,7 +685,7 @@ export const optInTracking = (): boolean => {
 }
 
 /**
- * Applies the rejection state: `'denied'`, or `trackingConsent.onReject` when configured — pass
+ * Applies the rejection state: `'denied'`, or `trackingConsent.onReject` when configured. Pass
  * `onReject: 'cookieless'` and the banner's reject branch keeps identity-free traffic counts without
  * naming the state itself. Either way persisted identity is torn down (see setTrackingConsent);
  * consent stays persisted so the rejection survives reloads.
@@ -699,7 +699,7 @@ export const optOutTracking = (): boolean => {
 }
 
 /**
- * Whether events are being tracked right now — true for granted **and** cookieless; use
+ * Whether events are being tracked right now: true for granted **and** cookieless; use
  * `getTrackingConsent()` to distinguish them. Reflects consent only, independent of `dryRun`.
  * `false` before `init()` is accurate rather than a placeholder: nothing is being tracked yet.
  */
@@ -712,7 +712,7 @@ export const isTrackingEnabled = (): boolean => {
 }
 
 /**
- * The consent state the SDK is acting on, or `undefined` before `init()` — a persisted choice is only
+ * The consent state the SDK is acting on, or `undefined` before `init()`: a persisted choice is only
  * read from storage during `init()`, so before then there is genuinely no answer. `undefined` rather
  * than `'denied'`, which a banner would read as a real opt-out and re-prompt someone who opted in.
  */
@@ -728,7 +728,7 @@ export const getTrackingConsent = (): TrackingConsent | undefined => {
 }
 
 /**
- * Whether the user has yet to make a choice — the banner gate. `getTrackingConsent()` cannot answer
+ * Whether the user has yet to make a choice: the banner gate. `getTrackingConsent()` cannot answer
  * this: before any answer it reports the `initial` seed, so a seeded state and a chosen one read
  * identically. `true` before `init()`, since nothing has been read from storage yet.
  */
@@ -780,11 +780,11 @@ export const destroy = () => {
 /**
  * Clears the current user's identity for a logout or account switch: a fresh session and device ID,
  * queued events beaconed once and then dropped off the device (consent is unchanged here, so they
- * were agreed to at collection time), and the stored profile removed — the next person on a shared
+ * were agreed to at collection time), and the stored profile removed; the next person on a shared
  * device must not inherit any of it. Not a consent change; that is optOutTracking()/
  * setTrackingConsent().
  *
- * Returns **false** when an identifier or queue key could not be verifiably removed — with
+ * Returns **false** when an identifier or queue key could not be verifiably removed: with
  * `crossSubdomainTracking` that means an identity cookie survived on the registrable domain. A
  * dropped farewell beacon logs at its own site but does not fail the reset: this boolean answers
  * for the device, and beacons fail routinely under content blockers.
@@ -808,7 +808,7 @@ export const reset = (): boolean => {
     ok = false
   }
   // After identify() the queued events' distinctId is the outgoing user's externalId, so on a shared
-  // device the next person must not inherit them. Sent once first — consent is unchanged here, so
+  // device the next person must not inherit them. Sent once first: consent is unchanged here, so
   // they were agreed to at collection time.
   ok = purgeQueuedEvents({ send: true }).ok && ok
   try {
@@ -821,7 +821,7 @@ export const reset = (): boolean => {
 }
 
 /**
- * Never throws — invalid input, calls before init(), denied consent, dryRun, and RPC failures are
+ * Never throws: invalid input, calls before init(), denied consent, dryRun, and RPC failures are
  * logged and the promise resolves without sending. Callers may await it without their own try/catch.
  * On first identify, includes anonymousId (for profile merge) and, if available, deviceId (for push device linking).
  */
@@ -851,7 +851,7 @@ export const identify = async (externalId: string, traits?: Record<string, JsonV
     if (!state.trackingConsent.isGranted()) {
       if (state.trackingConsent.getConsent() === 'cookieless') {
         // Warn, not debug: isTrackingEnabled() is true in cookieless, so the obvious pre-flight
-        // check takes the branch, resolves cleanly and identifies nobody — and a debug-gated message
+        // check takes the branch, resolves cleanly and identifies nobody, and a debug-gated message
         // is invisible to exactly the integrator debugging that. Once per init(), since a cookieless
         // site may call identify() on every page.
         if (!cookielessIdentifyWarned) {
@@ -952,7 +952,7 @@ export const track: TrackFn = (kind: string, props?: Record<string, unknown>, op
     // An allow-list, not a deny-check: written the other way an unhandled state fell through to the
     // full-identity arm, so a fourth state meaning "more restrictive than granted" would silently
     // get full tracking plus persisted identifiers. Here it drops, and `unreachable` makes widening
-    // TrackingConsent a compile error at this dispatch — the one place that must decide.
+    // TrackingConsent a compile error at this dispatch, the one place that must decide.
     //
     // The cookieless arm never touches the identity modules, so their lazy-create/refresh paths
     // cannot write anything. Scoped to track(): init() and setTrackingConsent() do reach them.

@@ -7,7 +7,7 @@ import { GrpcCode, RpcError } from './rpc.js'
 import { makeStorageKey } from './utils.js'
 
 // A controllable stand-in for the inner RPC transport so we can drive batch.ts's flush routing
-// (permanent → drop, transient → retain+retry) directly, without a real fetch. vi.hoisted lets
+// (permanent: drop, transient: retain+retry) directly, without a real fetch. vi.hoisted lets
 // the vi.mock factory (which is hoisted above imports) reference these mocks.
 const { sendBatch, send, beacon } = vi.hoisted(() => ({
   sendBatch: vi.fn(),
@@ -20,7 +20,7 @@ const { createBatchedTransport: createRawBatchedTransport } = await import('./ba
 
 // Every transport registers `pagehide`/`visibilitychange` listeners in its constructor and only
 // removes them in destroy(). Tests that never destroyed theirs left those listeners live, so a
-// later `dispatchEvent('pagehide')` fired every previous test's beaconFlush too — the beacon test
+// later `dispatchEvent('pagehide')` fired every previous test's beaconFlush too: the beacon test
 // below passed only because those stale queues happened to be empty and ours registered last.
 // Tracking every transport and destroying it in afterEach keeps that coupling out of the suite.
 const liveTransports: Array<ReturnType<typeof createRawBatchedTransport>> = []
@@ -49,7 +49,7 @@ const okResponse = (accepted: number) => create(BatchCreateResponseSchema, { acc
 const freshProject = () => `proj-${projectCounter++}`
 
 // `Event` in this module is the protobuf message type (type-only import, erased at runtime), so a
-// bare `new Event('pagehide')` calls a shadowed identifier with no runtime value — it works only via
+// bare `new Event('pagehide')` calls a shadowed identifier with no runtime value; it works only via
 // that erasure, and CodeQL reads it as invoking undefined. `window.Event` names the DOM constructor.
 const firePagehide = () => window.dispatchEvent(new window.Event('pagehide'))
 
@@ -74,7 +74,7 @@ describe('createBatchedTransport flush routing', () => {
 
     const t = createBatchedTransport(ENDPOINT, KEY, freshProject(), { maxSize: 2, maxWaitMs: 50 })
     await t.send(evt('a'))
-    await t.send(evt('b')) // size hits maxSize → flush()
+    await t.send(evt('b')) // size hits maxSize, which calls flush()
     await vi.advanceTimersByTimeAsync(0) // settle the flush promise chain
 
     expect(sendBatch).toHaveBeenCalledTimes(1)
@@ -101,7 +101,7 @@ describe('createBatchedTransport flush routing', () => {
 
   it('retains the batch on a transient RpcError and resends the same events on the next flush', async () => {
     sendBatch
-      .mockRejectedValueOnce(new RpcError('unavailable', GrpcCode.Unavailable)) // code 14 → rollback
+      .mockRejectedValueOnce(new RpcError('unavailable', GrpcCode.Unavailable)) // code 14 means rollback
       .mockResolvedValueOnce(okResponse(1)) // retry succeeds
 
     const t = createBatchedTransport(ENDPOINT, KEY, freshProject(), { maxSize: 1, maxWaitMs: 50 })
@@ -220,7 +220,7 @@ describe('cookieless queue routing', () => {
     const project = freshProject()
     const t = createBatchedTransport(ENDPOINT, KEY, project, { maxSize: 10, maxWaitMs: 50 })
     // Transient failure keeps the event queued past the localStorage queue's 1s
-    // debounced persist — a single-queue implementation would write it to disk here.
+    // debounced persist; a single-queue implementation would write it to disk here.
     sendBatch.mockRejectedValue(new RpcError('down', GrpcCode.Unavailable))
     await t.send(cookielessEvt('c1'))
     await vi.advanceTimersByTimeAsync(3000)
@@ -254,7 +254,7 @@ describe('cookieless queue routing', () => {
   })
 
   // I4: `target = storage.size > 0 ? storage : cookielessStorage` meant a continuous consented
-  // stream always selected the consented queue, so cookieless events waited for a gap in traffic —
+  // stream always selected the consented queue, so cookieless events waited for a gap in traffic,
   // while `totalSize() >= maxSize` counted the stalled cookieless backlog and tripped the flush
   // threshold on every arriving event, degrading consented traffic to one request per event.
   it('drains cookieless events even under a continuous consented stream', async () => {
@@ -264,7 +264,7 @@ describe('cookieless queue routing', () => {
     for (let i = 0; i < 9; i++) {
       await t.send(cookielessEvt(`c${i}`))
     }
-    // A consented event every 2s for 24s — never a pause long enough for the old code to switch.
+    // A consented event every 2s for 24s: never a pause long enough for the old code to switch.
     for (let i = 0; i < 12; i++) {
       await t.send(consentedEvt(`a${i}`))
       await vi.advanceTimersByTimeAsync(2000)
@@ -292,7 +292,7 @@ describe('cookieless queue routing', () => {
   })
 
   // I6: identical failure (beacon returns false, which happens whenever sendBeacon is absent or
-  // blocked — not only on payload rejection), but destroy() is the terminal path: the cookieless
+  // blocked, not only on payload rejection), but destroy() is the terminal path: the cookieless
   // queue is memory-only and dies with the transport, so its events are irrecoverable. That was
   // the one path with permanent loss and the one path with no logging at all.
   it('destroy() reports beacon failure, distinguishing recoverable from permanent loss', async () => {
@@ -315,7 +315,7 @@ describe('cookieless loss reporting and flush fairness', () => {
 
   // destroy() already splits these two levels; beaconFlush is the path that actually runs on every
   // real navigation and reported both as "they remain queued for next flush". For the memory-only
-  // cookieless queue there is no next flush — it dies with the page, so the message said the
+  // cookieless queue there is no next flush: it dies with the page, so the message said the
   // opposite of what happened. beacon() returns false whenever sendBeacon is absent or blocked,
   // which is routine with analytics-blocking extensions rather than exotic.
   it('reports a failed page-hide beacon of cookieless events as permanent loss', async () => {
@@ -361,7 +361,7 @@ describe('cookieless loss reporting and flush fairness', () => {
   // was lock(0) on every flush whenever the consented backlog was >= maxSize. Measured before the
   // fix: 204 send attempts, none carrying a cookieless event.
   // maxSize is swept, not fixed at 3: the reservation `Math.max(1, maxSize - min(pending, ceil(n/2)))`
-  // floors the consented budget at 1, which at maxSize:1 IS the whole budget — so cookieless got
+  // floors the consented budget at 1, which at maxSize:1 IS the whole budget, so cookieless got
   // lock(0) on every flush forever. maxSize:1 is legal (validated with min 1) and is the natural
   // choice for per-event delivery. A single fixed maxSize could never have caught it.
   it.each([1, 2, 3, 10])(
@@ -384,7 +384,7 @@ describe('cookieless loss reporting and flush fairness', () => {
 
   // Same starvation, reached through the config instead of the reserve arithmetic: a fractional
   // maxSize makes `lock(maxSize - consented.length)` reserve 0.5 events, which slice() returns as []
-  // while `locked` stays 0.5 — and settle() releases only the queues that contributed, so every
+  // while `locked` stays 0.5, and settle() releases only the queues that contributed, so every
   // later lock() short-circuits on `locked > 0`. Measured at maxSize 1.5 before the fix: 18 send
   // attempts, not one carrying a cookieless event, for the life of the page.
   it('does not strand the cookieless queue on a fractional maxSize', async () => {
@@ -403,10 +403,10 @@ describe('cookieless loss reporting and flush fairness', () => {
   })
 
   // purgeQueue()'s boolean answers one question: did the queues leave the device? The farewell
-  // beacon (send: true is reset()-only — a logout; consent teardowns pass false) reports its own
+  // beacon (send: true is reset()-only, i.e. a logout; consent teardowns pass false) reports its own
   // loss through reportBeaconLoss but must not flip the return: beacons fail routinely under
   // analytics blockers, so folding delivery in made reset() "fail" on blocker-equipped browsers
-  // whose devices were verifiably clean — and the README's recipe shows that false to the user as
+  // whose devices were verifiably clean, and the README's recipe shows that false to the user as
   // "your data may remain".
   it('reports a blocked beacon during reset() without failing the storage purge', async () => {
     const errSpy = vi.spyOn(log, 'error').mockImplementation(() => {})
@@ -416,14 +416,14 @@ describe('cookieless loss reporting and flush fairness', () => {
     beacon.mockReturnValue(false)
 
     expect(t.purgeQueue({ send: true }).ok).toBe(true)
-    // The cookieless queue is memory-only, so its loss is permanent — error, not warn.
+    // The cookieless queue is memory-only, so its loss is permanent: error, not warn.
     expect(errSpy).toHaveBeenCalledWith(expect.stringContaining('cookieless'))
     errSpy.mockRestore()
   })
 
   it('does not claim the destroyed queue will retry when the reset beacon is blocked', async () => {
     // reportBeaconLoss's consented arm says "remain in the persisted queue and will retry on next
-    // init()" — true for the page-hide and destroy() phases, where the events roll back and sync()
+    // init()", which is true for the page-hide and destroy() phases, where the events roll back and sync()
     // puts them on disk. During reset() the very next statement is storage.purge(), which removes
     // the key: nothing remains and nothing retries. An integrator debugging lost logout events was
     // told the opposite of what happened by the one message that exists to be truthful about it.
@@ -445,8 +445,8 @@ describe('cookieless loss reporting and flush fairness', () => {
   it('does not claim a terminal drop when the persisted purge did not land', async () => {
     // The inverse of the case above, and why the farewell report has to run *after* the purge rather
     // than before it: announced first, it asserted an outcome only the purge knows. With a blocked
-    // beacon *and* a surviving key, the console carried "dropped unsent — the queue is removed" one
-    // line above purge()'s own "may be sent on a later visit", and the second is the true one — the
+    // beacon *and* a surviving key, the console carried "dropped unsent ... the queue is removed" one
+    // line above purge()'s own "may be sent on a later visit", and the second is the true one: the
     // events really do hydrate and send on the next init(). Claiming destruction is the wrong
     // direction for a privacy-relevant message: it says data is gone while it is still on the device.
     const errSpy = vi.spyOn(log, 'error').mockImplementation(() => {})
@@ -469,7 +469,7 @@ describe('cookieless loss reporting and flush fairness', () => {
 
   it('puts the debounced tail on disk before purging, so "will retry" is true when it prints', async () => {
     // The case above debounces the key to disk by hand before failing the removal. Without that
-    // step the freshest events — the click that triggered the navigation — exist only in the
+    // step the freshest events (the click that triggered the navigation) exist only in the
     // buffer, and purge() clears the buffer and cancels the pending persist. The warning still
     // said they "remain in the persisted queue and will retry on next init()", which was false for
     // exactly those events: they were destroyed, and `destroyed` counts 0 for a surviving key, so
@@ -484,7 +484,7 @@ describe('cookieless loss reporting and flush fairness', () => {
     const t = createBatchedTransport(ENDPOINT, KEY, project, { maxSize: 99, maxWaitMs: 99_999 })
     await t.send(evt('older'))
     await vi.advanceTimersByTimeAsync(1100) // on disk, so the failed removal below leaves a key
-    await t.send(evt('navigation-click')) // memory only — the 1s debounce has not fired
+    await t.send(evt('navigation-click')) // memory only: the 1s debounce has not fired
     expect(localStorage.getItem(key)).not.toContain('navigation-click')
     beacon.mockReturnValue(false)
     const warnSpy = vi.spyOn(log, 'warn').mockImplementation(() => {})
@@ -525,7 +525,7 @@ describe('cookieless loss reporting and flush fairness', () => {
   it('persists the debounced tail before reporting a blocked beacon during an in-flight flush', async () => {
     // beaconFlush's in-flight branch: the flush owns the locked batch, so only the unlocked tail
     // is beaconed. When that beacon is blocked, sync() must flush the queue's 1s persist debounce
-    // first — the tail is younger than the debounce, so without the sync "remain in the persisted
+    // first: the tail is younger than the debounce, so without the sync "remain in the persisted
     // queue" was false for exactly the click that triggered the navigation.
     let resolveFlush: (v: unknown) => void = () => {}
     sendBatch.mockImplementation(() => new Promise(resolve => (resolveFlush = resolve)))
@@ -533,8 +533,8 @@ describe('cookieless loss reporting and flush fairness', () => {
     const queueKey = `__pug_${p}_queue__`
     const t = createBatchedTransport(ENDPOINT, KEY, p, { maxSize: 1, maxWaitMs: 60_000 })
 
-    await t.send(evt('a')) // maxSize 1 → flush() → in flight, lock held on 'a'
-    await t.send(evt('b')) // the tail: buffered, persist debounced — memory-only right now
+    await t.send(evt('a')) // maxSize 1 starts a flush: in flight, lock held on 'a'
+    await t.send(evt('b')) // the tail: buffered, persist debounced; memory-only right now
     expect(localStorage.getItem(queueKey) ?? '').not.toContain('"b"')
 
     beacon.mockReturnValue(false)
@@ -561,8 +561,8 @@ describe('cookieless loss reporting and flush fairness', () => {
   })
 
   // `destroyed` counts each queue's whole buffer, in-flight locked batch included: a consent
-  // teardown arriving mid-flush is the highest-loss case — the locked batch can be the entire
-  // queue — and counting `size` (which excludes locked events) made the caller's "Dropped N queued
+  // teardown arriving mid-flush is the highest-loss case (the locked batch can be the entire
+  // queue), and counting `size` (which excludes locked events) made the caller's "Dropped N queued
   // event(s)" warning silent exactly there. Every other purge test here runs with no lock held, so
   // only this one distinguishes buffer.length from size.
   it('counts the in-flight locked batch in destroyed', async () => {
@@ -570,7 +570,7 @@ describe('cookieless loss reporting and flush fairness', () => {
     sendBatch.mockImplementation(() => new Promise(resolve => (resolveFlush = resolve)))
     const t = createBatchedTransport(ENDPOINT, KEY, freshProject(), { maxSize: 2, maxWaitMs: 60_000 })
     await t.send(evt('a'))
-    await t.send(evt('b')) // hits maxSize → flush() → both events locked, request in flight
+    await t.send(evt('b')) // hits maxSize and flushes: both events locked, request in flight
     await vi.advanceTimersByTimeAsync(0)
     expect(sendBatch).toHaveBeenCalledTimes(1)
 
@@ -578,8 +578,8 @@ describe('cookieless loss reporting and flush fairness', () => {
     resolveFlush(okResponse(2)) // settle the in-flight request; its commit lands on an empty buffer
   })
 
-  // `ok` is structurally the localStorage queue's answer alone — the memory-only cookieless queue
-  // hardcodes true — so `destroyed` has to be counted per queue: the surviving consented key
+  // `ok` is structurally the localStorage queue's answer alone (the memory-only cookieless queue
+  // hardcodes true), so `destroyed` has to be counted per queue: the surviving consented key
   // destroyed nothing, while the cookieless events are gone for good. Summing both buffers instead
   // (and gating the caller's report on `ok`) got it backwards in both directions at once.
   it('counts only the queues whose removal landed as destroyed', async () => {
@@ -598,7 +598,7 @@ describe('cookieless loss reporting and flush fairness', () => {
   })
 
   it('reports a throwing queue removal at error level with the consequence', async () => {
-    // Same outcome as the silent no-op — the key survives on the device — so the same level and the
+    // Same outcome as the silent no-op (the key survives on the device), so the same level and the
     // same consequence sentence. At warn, the one description of what the failure *means* vanished
     // the moment pug.ts stopped adding its own error.
     const errSpy = vi.spyOn(log, 'error').mockImplementation(() => {})
@@ -628,7 +628,7 @@ describe('cookieless loss reporting and flush fairness', () => {
     expect(beacon).not.toHaveBeenCalled()
   })
 
-  // R2-S18: the !isStorageAvailable() arm of reportBeaconLoss was dead to the suite — making it
+  // R2-S18: the !isStorageAvailable() arm of reportBeaconLoss was dead to the suite: making it
   // unreachable left 421/421 green. Without localStorage the consented queue is memory-backed too,
   // so "will retry on next init()" is false and the loss is permanent.
   it('escalates consented beacon loss to an error when localStorage is unavailable', async () => {
@@ -654,7 +654,7 @@ describe('cookieless loss reporting and flush fairness', () => {
 
   it('persists the fresh tail when the page-hide beacon fails', async () => {
     // Events younger than the 1s persist debounce exist only in memory, and the debounce timer dies
-    // with the page — so with the beacon blocked, reportBeaconLoss promised they "remain in the
+    // with the page, so with the beacon blocked, reportBeaconLoss promised they "remain in the
     // persisted queue" while they were about to vanish. The failure path must flush them to disk.
     const warnSpy = vi.spyOn(log, 'warn').mockImplementation(() => {})
     const project = freshProject()
@@ -749,7 +749,7 @@ describe('a beacon that fails after the browser accepted it', () => {
 
 describe('rollback messaging after a concurrent purge', () => {
   // If a flush is in flight when purgeQueue() runs, purge() empties the buffer and the in-flight
-  // transient .catch then rolls back onto nothing — while logging "will retry". Nothing will retry;
+  // transient .catch then rolls back onto nothing, while logging "will retry". Nothing will retry;
   // those events are gone. The message actively misdescribed the outcome.
   it('does not claim a retry when the queue was purged mid-flight', async () => {
     const warnSpy = vi.spyOn(log, 'warn').mockImplementation(() => {})
@@ -762,7 +762,7 @@ describe('rollback messaging after a concurrent purge', () => {
     )
 
     const t = createBatchedTransport(ENDPOINT, KEY, freshProject(), { maxSize: 1, maxWaitMs: 50 })
-    await t.send(evt('a')) // hits maxSize -> flush() -> in flight
+    await t.send(evt('a')) // hits maxSize and flushes: in flight
     await vi.advanceTimersByTimeAsync(0)
 
     t.purgeQueue({ send: false }) // empties the buffer under the in-flight batch
@@ -788,7 +788,7 @@ describe('batch config validation against untrusted input', () => {
   }
 
   // The other half of the KNOWN_CONSENT_KEYS pattern. BATCH_RULES made a fourth knob a compile
-  // error until it had a rule, but nothing looked at the keys actually *supplied* — so every shape
+  // error until it had a rule, but nothing looked at the keys actually *supplied*, so every shape
   // below reached `partialConfig?.[name]`, yielded undefined, read as "not supplied" and took the
   // default in silence. `data-options` JSON is where a casing typo happens and it is exactly where
   // no compiler is watching.
@@ -809,7 +809,7 @@ describe('batch config validation against untrusted input', () => {
 
   it('stays silent for the shapes that legitimately configure nothing', () => {
     // null/undefined are the documented "no batch options" case, and an empty object embeds no
-    // misconception — the same reasoning that keeps `{}` silent in resolveAutoCapture.
+    // misconception: the same reasoning that keeps `{}` silent in resolveAutoCapture.
     expect(warnFor(undefined)).toEqual([])
     expect(warnFor(null)).toEqual([])
     expect(warnFor({})).toEqual([])
@@ -827,14 +827,14 @@ describe('batch config validation against untrusted input', () => {
     warn.mockRestore()
     void t.send(evt('a'))
     void t.send(evt('b'))
-    // maxSize: 2 was honored despite the unknown sibling — a flush went out at the second event.
+    // maxSize: 2 was honored despite the unknown sibling: a flush went out at the second event.
     expect(sendBatch).toHaveBeenCalledTimes(1)
     t.destroy()
   })
 
   it('rejects Infinity, which JSON.parse yields for 1e999', () => {
     // Infinity >= 1 is true, so this passed: `buffer.length >= maxQueueSize` never fires and the
-    // persisted queue grows until QuotaExceededError — maxAgeDays does not bound the queue either.
+    // persisted queue grows until QuotaExceededError; maxAgeDays does not bound the queue either.
     expect(warnFor({ maxQueueSize: Number.POSITIVE_INFINITY }).join()).toContain('maxQueueSize')
     // And on maxSize it disables size-triggered flushing outright.
     expect(warnFor({ maxSize: Number.POSITIVE_INFINITY }).join()).toContain('maxSize')
@@ -845,7 +845,7 @@ describe('batch config validation against untrusted input', () => {
   })
 
   it('rejects null, which passes a bare >= check', () => {
-    // `null >= 0` is true, and setTimeout(fn, null) fires immediately — batching becomes one
+    // `null >= 0` is true, and setTimeout(fn, null) fires immediately: batching becomes one
     // request per event.
     expect(warnFor({ maxWaitMs: null }).join()).toContain('maxWaitMs')
     // Still distinguishable from the Infinity case above, which is what makes either report useful.
@@ -856,7 +856,7 @@ describe('batch config validation against untrusted input', () => {
     // The counts index arrays: lock()/slice()/splice() truncate a fraction, so maxSize 1.5 reserves
     // half an event and strands a queue (pinned behaviorally above).
     expect(warnFor({ maxSize: 1.5 }).join()).toContain('maxSize')
-    // "using 1." — truncation, not the "using 10." a default-replacement arm would print; the
+    // "using 1." means truncation, not the "using 10." a default-replacement arm would print; the
     // message is the only place the two are distinguishable for maxSize (for maxQueueSize the
     // eviction test below pins the behavior too).
     expect(warnFor({ maxSize: 1.5 }).join()).toContain('using 1.')
@@ -868,14 +868,14 @@ describe('batch config validation against untrusted input', () => {
   it('treats an explicit undefined member as absent, silently', () => {
     // The config-builder spelling BatchOptions exists for: `{ maxSize: cfg.maxSize }` with the
     // option unset. validated() reads per member with an explicit === undefined check, so this
-    // must mean "default, no warning" — a spread-then-validate revert would warn about the exact
+    // must mean "default, no warning": a spread-then-validate revert would warn about the exact
     // spelling the type deliberately admits (pinned compile-side in init-options.test-d.ts).
     expect(warnFor({ maxSize: undefined, maxWaitMs: undefined, maxQueueSize: undefined })).toEqual([])
   })
 
   // Rounded down, not replaced by the default: for the one knob bounding how much
   // sessionId/distinctId-bearing data sits in localStorage, falling back to 1000 would answer a
-  // fractional bound (1.5 → 1) by widening it 1000x — the opposite of what rejecting bad input is
+  // fractional bound (1.5 to 1) by widening it 1000x, the opposite of what rejecting bad input is
   // for.
   it('keeps a fractional maxQueueSize as a bound rather than widening it to the default', async () => {
     const warn = vi.spyOn(log, 'warn').mockImplementation(() => {})
@@ -903,7 +903,7 @@ describe('batch config validation against untrusted input', () => {
   })
 
   // The warnings above prove the validator *spoke*; these prove it *acted*. A warn-but-accept
-  // implementation — log the message, then use the invalid value anyway — passed every message-only
+  // implementation (log the message, then use the invalid value anyway) passed every message-only
   // case while shipping exactly the stalls and floods the messages describe.
   it('applies the default after rejecting an invalid maxSize, size-triggering at 10', async () => {
     const warn = vi.spyOn(log, 'warn').mockImplementation(() => {})
@@ -930,7 +930,7 @@ describe('batch config validation against untrusted input', () => {
       await t.send(evt(`e${i}`))
     }
     // Accepted, maxSize 0 trips the size threshold on every send but lock(0) hands flush an empty
-    // batch — nothing ever sends.
+    // batch: nothing ever sends.
     expect(sendBatch).toHaveBeenCalledTimes(1)
     warn.mockRestore()
   })
@@ -940,7 +940,7 @@ describe('batch config validation against untrusted input', () => {
     sendBatch.mockResolvedValue(okResponse(1))
     const t = createBatchedTransport(ENDPOINT, KEY, freshProject(), { maxSize: 99, maxWaitMs: null as never })
     await t.send(evt('a'))
-    // Accepted, setTimeout(fn, null) fires immediately — one request per event.
+    // Accepted, setTimeout(fn, null) fires immediately: one request per event.
     await vi.advanceTimersByTimeAsync(4999)
     expect(sendBatch).not.toHaveBeenCalled()
     await vi.advanceTimersByTimeAsync(2)
