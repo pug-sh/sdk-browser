@@ -84,11 +84,12 @@ answered its own re-ask came first, so it waits for the one after. Only that set
 it, so it goes again on `Hello`'s failure backoff, never at once, rather than every `maxWaitMs`, which
 never grows: with a 50 ms `maxWaitMs`, the old rule sent a kept batch, and asked `Hello` again, 20
 times a second. Events that arrive meanwhile wait behind it, an immediate one too; a page hide still
-beacons them all, and a purge lets go of them. While consent is denied `Hello` is paused and asks nothing, so
-a kept cookieless batch waits for the next page hide or for tracking to resume. Keeping costs one more
-try; dropping would lose the events for good. Everything else goes on running on the last answer, as
-after any failed refresh. An immediate event and `identify()` follow the same rule; a kept
-`identify()` goes again once `Hello` next settles. A held or kept immediate event whose queues were
+beacons them all, and a purge lets go of them. Entering `'denied'` is such a purge: it empties both
+queues, and the park with them, before it pauses `Hello`, and nothing is queued while denied, so no
+kept batch ever waits on a `Hello` that can't ask. Keeping costs one more try; dropping would lose the
+events for good. Everything else goes on running on the last answer, as after any failed refresh. An
+immediate event and `identify()` follow the same rule; a kept `identify()` goes again once `Hello`
+next settles. A held or kept immediate event whose queues were
 purged in flight (consent withdrawn, logout) is dropped instead, as `requeueRejectedBeacon` does for a
 failed page-hide beacon.
 
