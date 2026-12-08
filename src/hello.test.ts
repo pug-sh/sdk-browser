@@ -389,6 +389,84 @@ describe('timing', () => {
   })
 })
 
+describe('pause()', () => {
+  it('stops the hold rechecks until start(), which asks again at once past the cache', async () => {
+    const hello = await answered(answer(served(EVENTS, 3), served(PROFILES, 1)))
+    fetchMock.mockResolvedValue(allServed())
+
+    hello.pause()
+    await vi.advanceTimersByTimeAsync(60 * 60_000)
+    expect(fetchMock).toHaveBeenCalledOnce()
+
+    hello.start()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(asked(1).init.cache).toBe('no-cache')
+    expect(hello.may(EVENTS)).toBe(true)
+  })
+
+  it('start() after pause() brings the hold rechecks back', async () => {
+    const holding = () => answer(served(EVENTS, 3), served(PROFILES, 1))
+    const hello = await answered(holding())
+    fetchMock.mockResolvedValue(holding())
+
+    hello.pause()
+    hello.start()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(300_000)
+
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+  })
+
+  it('stops the failure retries', async () => {
+    fetchMock.mockRejectedValue(offline())
+    const hello = create()
+    await hello.ready()
+
+    hello.pause()
+    await vi.advanceTimersByTimeAsync(60 * 60_000)
+
+    expect(fetchMock).toHaveBeenCalledOnce()
+  })
+
+  it('schedules nothing after an ask that was in flight when it paused', async () => {
+    let deliver: (response: unknown) => void = () => {}
+    fetchMock.mockReturnValueOnce(
+      new Promise(resolve => {
+        deliver = resolve
+      }),
+    )
+    const hello = create()
+    hello.start()
+
+    hello.pause()
+    deliver(answer(served(EVENTS, 3), served(PROFILES, 1)))
+    await vi.advanceTimersByTimeAsync(60 * 60_000)
+
+    expect(fetchMock).toHaveBeenCalledOnce()
+  })
+
+  it('keeps may() from re-asking an hour-old answer', async () => {
+    const hello = await answered(allServed())
+
+    hello.pause()
+    await vi.advanceTimersByTimeAsync(60 * 60_000)
+
+    expect(hello.may(EVENTS)).toBe(true)
+    expect(fetchMock).toHaveBeenCalledOnce()
+  })
+
+  it('makes recheck() ask nothing', async () => {
+    const hello = await answered(allServed())
+
+    hello.pause()
+    await hello.recheck()
+
+    expect(fetchMock).toHaveBeenCalledOnce()
+  })
+})
+
 describe('destroy()', () => {
   it('stops the timers', async () => {
     const hello = await answered(answer(served(EVENTS, 3), served(PROFILES, 1)))

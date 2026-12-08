@@ -248,7 +248,9 @@ Queue storages share a two-phase lock/commit/rollback protocol. `lock(n)` reserv
 **Invariants:**
 
 - Built in `init()` after the automation bail and started unless `dryRun` or consent is `'denied'`;
-  `setTrackingConsent` starts it on the transition into tracking. `may()` never starts it.
+  `setTrackingConsent` starts it on the transition into tracking and pauses it on the move into
+  `'denied'` (`pause()` stops its timers and asks; `start()` then asks again at once). `may()` never
+  starts it.
 - `mayBeacon()` before any answer is true only while the first ask is in flight: never after a
   failure, since a server older than `Hello` looks unreachable from a browser.
 - `identify()` waits for the first answer, then re-checks the instance, consent and the identity

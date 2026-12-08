@@ -101,4 +101,6 @@ for an SDK upgrade.
   go with the page. `destroy()` ends the transport before `Hello`, so its farewell beacon reads a live
   answer.
 - `Hello` is a network call, so it follows consent like the device reads: not asked while consent is
-  denied, on a dry run, or after the automation bail, and asked on the transition into tracking.
+  denied, on a dry run, or after the automation bail. A move into `'denied'` pauses it, timers
+  included; an ask already in flight still lands, but schedules nothing. The move back into
+  tracking asks again at once, past the cache, since the server may have changed meanwhile.

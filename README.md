@@ -558,7 +558,7 @@ At `init()` the SDK asks the server which API versions it serves: one small `Hel
 
   Once the server catches up, an info line says so (`the server now serves sdk.events.v1 minor 1; sending held events.`) and everything held goes out.
 
-While the page's first `Hello` is still in flight, a page that closes sends its events as it always has; once `Hello` has answered or failed, closing follows the answer. A server that can't be reached is asked again after 5 seconds, then less often, up to every 5 minutes, and from the third failure in a row the console says so. While holding, the SDK asks again every 5 minutes. Otherwise it refreshes the answer on the first send after an hour, and whenever the server answers a send with `unimplemented`.
+While the page's first `Hello` is still in flight, a page that closes sends its events as it always has; once `Hello` has answered or failed, closing follows the answer. A server that can't be reached is asked again after 5 seconds, then less often, up to every 5 minutes, and from the third failure in a row the console says so. While holding, the SDK asks again every 5 minutes. Nothing asks while consent is `'denied'`. Otherwise it refreshes the answer on the first send after an hour, and whenever the server answers a send with `unimplemented`.
 
 **Self-hosted:** upgrade your pug server, and its workers with it, to a release that serves `Hello` before moving to sdk-browser 0.2.0 or later. Route `/public.protocol.v1.ProtocolService/` to the server like the other API paths: a proxy that answers 404 there makes a current server look older than `Hello`, and the SDK holds everything. To check, this should answer with JSON listing the server's packages:
 

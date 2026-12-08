@@ -670,6 +670,9 @@ export const setTrackingConsent = (consent: TrackingConsent): boolean => {
   if (!wasTracking) {
     warmUserAgentData(state.trackingConsent.isTracking)
     startHello(state)
+  } else if (!state.trackingConsent.isTracking()) {
+    // Hello is a network call too, so nothing asks it while consent is denied.
+    state.hello.pause()
   }
   log.debug(`Tracking consent set to "${resolved}".`)
   return ok

@@ -17,8 +17,10 @@ type Entry = { readonly name: string; readonly minor?: number; readonly status?:
  * minor. A package the answer doesn't let run is held: kept, not sent, and logged once.
  */
 export interface Hello {
-  /** Sends the first ask, through the HTTP cache. Idempotent. */
+  /** Sends the first ask, through the HTTP cache, or after `pause()` asks again past it. Idempotent. */
   start(): void
+  /** Stops asking, timers included, until `start()`. An ask already in flight still lands. */
+  pause(): void
   /** Whether the answer lets `pkg` run. Re-asks in the background once the answer is an hour old. */
   may(pkg: Pkg): boolean
   /** `may(pkg)`, or with no answer yet, whether the page's first ask is still in flight. */
@@ -49,6 +51,7 @@ export const createHello = (endpoint: string, queueCap: () => number): Hello => 
   let inFlight: Promise<void> | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
   let started = false
+  let paused = false
   let destroyed = false
   let settleFirst = (): void => {}
   const first = new Promise<void>(resolve => {
@@ -123,6 +126,9 @@ export const createHello = (endpoint: string, queueCap: () => number): Hello => 
   }
 
   const schedule = (ms: number): void => {
+    if (paused) {
+      return
+    }
     timer = setTimeout(() => {
       timer = undefined
       void ask(true)
@@ -185,9 +191,15 @@ export const createHello = (endpoint: string, queueCap: () => number): Hello => 
 
   return {
     start: () => {
-      if (!started && !destroyed) {
-        void ask(false)
+      if (!destroyed && (!started || (paused && !inFlight))) {
+        void ask(started)
       }
+      paused = false
+    },
+    pause: () => {
+      paused = true
+      clearTimeout(timer)
+      timer = undefined
     },
     may: pkg => {
       if (destroyed) {
@@ -195,7 +207,7 @@ export const createHello = (endpoint: string, queueCap: () => number): Hello => 
       }
       asked.add(pkg)
       // Timers sleep in a background tab, so the hourly re-ask rides on the next send instead.
-      if (answer !== undefined && !inFlight && timer === undefined && Date.now() - answeredAt >= HOUR) {
+      if (answer !== undefined && !paused && !inFlight && timer === undefined && Date.now() - answeredAt >= HOUR) {
         void ask(true)
       }
       return report(pkg)
@@ -206,7 +218,7 @@ export const createHello = (endpoint: string, queueCap: () => number): Hello => 
       this.start()
       return first
     },
-    recheck: () => (destroyed ? Promise.resolve() : (inFlight ?? ask(true))),
+    recheck: () => (destroyed || paused ? Promise.resolve() : (inFlight ?? ask(true))),
     onChange: fn => {
       listeners.push(fn)
     },

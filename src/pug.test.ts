@@ -71,6 +71,7 @@ const helloSpies = {
   mayBeacon: vi.fn((pkg: string) => helloAnswer[pkg] ?? false),
   ready: vi.fn(() => firstHello),
   recheck: vi.fn(() => Promise.resolve()),
+  pause: vi.fn(),
   onChange: vi.fn((fn: () => void) => {
     helloListeners.push(fn)
   }),
@@ -795,6 +796,23 @@ describe('Hello', () => {
     expect(helloSpies.start).not.toHaveBeenCalled()
 
     optInTracking()
+    expect(helloSpies.start).toHaveBeenCalledOnce()
+  })
+
+  it('pauses Hello when consent moves to denied, and starts it again when tracking resumes', async () => {
+    const { init, optInTracking, setTrackingConsent } = await importPug()
+
+    init('project-id', { apiKey: 'api-key', autoCapture: false, trackingConsent: 'cookieless' })
+    helloSpies.start.mockClear()
+    optInTracking()
+    expect(helloSpies.pause).not.toHaveBeenCalled()
+
+    setTrackingConsent('denied')
+    setTrackingConsent('denied')
+    expect(helloSpies.pause).toHaveBeenCalledOnce()
+    expect(helloSpies.start).not.toHaveBeenCalled()
+
+    setTrackingConsent('cookieless')
     expect(helloSpies.start).toHaveBeenCalledOnce()
   })
 
