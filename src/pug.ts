@@ -959,11 +959,16 @@ const sendIdentify = async (current: PugState, identify: PendingIdentify): Promi
       // Answered unimplemented: the server may have changed under the page. Hello is asked again,
       // and if it now holds, so does this call, unless a newer identify() was called meanwhile, sent
       // or kept. So it does when the re-ask brings no fresh answer, since the last one is what the
-      // unimplemented just contradicted: the call then goes again once Hello next settles.
+      // unimplemented just contradicted: the call then goes again once Hello next settles. A reset(),
+      // destroy() or consent change meanwhile drops it at debug, as Android does: an expected race.
       if (err instanceof RpcError && err.code === GrpcCode.Unimplemented) {
         const fresh = await current.hello.recheck()
-        if (stillCurrent() && (!fresh || !current.hello.may('sdk.profiles.v1'))) {
-          if (identify.call === current.identifyCalls) {
+        if (!fresh || !current.hello.may('sdk.profiles.v1')) {
+          if (!stillCurrent()) {
+            log.debug(
+              'identify() dropped: reset(), destroy() or a consent change ran while the server was asked again.',
+            )
+          } else if (identify.call === current.identifyCalls) {
             current.heldIdentify = identify
           } else {
             log.debug('identify() dropped: a later identify() was called while the server was asked again.')

@@ -1246,6 +1246,28 @@ describe('Hello', () => {
     expect(logSpies.error).toHaveBeenCalledWith('Failed to identify:', err)
     expect(markIdentified).not.toHaveBeenCalled()
   })
+
+  it('drops an identify() answered unimplemented after reset() at debug, logging no error', async () => {
+    const err = await unimplemented()
+    unaryCallSpy.mockImplementationOnce(() => Promise.reject(err))
+    const { identify, init, reset } = await importPug()
+    init('project-id', GRANTED)
+    helloSpies.recheck.mockImplementationOnce(async () => {
+      reset()
+      return false
+    })
+
+    await identify('user-1')
+
+    expect(logSpies.error).not.toHaveBeenCalled()
+    expect(logSpies.debug).toHaveBeenCalledWith(
+      'identify() dropped: reset(), destroy() or a consent change ran while the server was asked again.',
+    )
+    // Not kept for the identity reset() removed: Hello's next settle sends nothing.
+    helloChanged()
+    await settle()
+    expect(unaryCallSpy).toHaveBeenCalledOnce()
+  })
 })
 
 describe('tracking consent persistence', () => {
