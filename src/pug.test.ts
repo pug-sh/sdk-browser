@@ -1268,6 +1268,30 @@ describe('Hello', () => {
     await settle()
     expect(unaryCallSpy).toHaveBeenCalledOnce()
   })
+
+  it('an opt-out during the re-ask of an identify answered unimplemented drops it', async () => {
+    const err = await unimplemented()
+    unaryCallSpy.mockImplementationOnce(() => Promise.reject(err))
+    const { identify, init, optInTracking, optOutTracking } = await importPug()
+    init('project-id', GRANTED)
+    // Consent leaves, and comes back, while the server is asked again.
+    helloSpies.recheck.mockImplementationOnce(async () => {
+      optOutTracking()
+      optInTracking()
+      return false
+    })
+
+    await identify('user-1')
+
+    expect(logSpies.error).not.toHaveBeenCalled()
+    expect(logSpies.debug).toHaveBeenCalledWith(
+      'identify() dropped: reset(), destroy() or a consent change ran while the server was asked again.',
+    )
+    // Not kept, so Hello's next settle sends nothing, consent granted or not.
+    helloChanged()
+    await settle()
+    expect(unaryCallSpy).toHaveBeenCalledOnce()
+  })
 })
 
 describe('tracking consent persistence', () => {
