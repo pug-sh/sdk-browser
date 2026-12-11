@@ -1370,7 +1370,7 @@ describe('endpoint and device-read hygiene', () => {
     const { init } = await importPug()
     init('project-id', { apiKey: 'api-key', autoCapture: false, endpoint: 'http://collector.example.com' })
     expect(logSpies.warn).toHaveBeenCalledWith(
-      'endpoint "http://collector.example.com" is not https — events will be sent unencrypted.',
+      'endpoint "http://collector.example.com" is not https: events will be sent unencrypted.',
     )
   })
 

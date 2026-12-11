@@ -253,7 +253,7 @@ export const createBatchedTransport = (
     if (consentedCount > 0) {
       if (terminal) {
         log.error(
-          `sendBeacon failed ${phase}; ${consentedCount} events were dropped unsent — the queue is removed after its farewell beacon.`,
+          `sendBeacon failed ${phase}; ${consentedCount} events were dropped unsent. The queue is removed after its farewell beacon.`,
         )
       } else if (consentedQueuePersists) {
         // Only recoverable if there is somewhere to recover from: the consented queue fell back to
@@ -263,13 +263,13 @@ export const createBatchedTransport = (
         )
       } else {
         log.error(
-          `sendBeacon failed ${phase}; ${consentedCount} events were dropped — the queue is memory-only, so it cannot be recovered.`,
+          `sendBeacon failed ${phase}; ${consentedCount} events were dropped. The queue is memory-only, so it cannot be recovered.`,
         )
       }
     }
     if (cookielessCount > 0) {
       log.error(
-        `sendBeacon failed ${phase}; ${cookielessCount} cookieless events were dropped — the cookieless queue is memory-only and cannot be recovered.`,
+        `sendBeacon failed ${phase}; ${cookielessCount} cookieless events were dropped. The cookieless queue is memory-only and cannot be recovered.`,
       )
     }
   }

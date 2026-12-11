@@ -455,7 +455,7 @@ describe('cookieless storage silence', () => {
     init(p, { apiKey: 'k', trackingConsent: 'denied', autoCapture: false })
 
     expect(localStorage.getItem(makeStorageKey(p, 'queue'))).toBeNull()
-    // The destruction warning, with the real per-queue count: the (ok, destroyed) × send quadrants
+    // The destruction warning, with the real per-queue count: the (ok, destroyed) by send quadrants
     // are pinned against a mocked transport in pug.test.ts, so this is the one place the warning
     // rides the real queue's answer end to end.
     expect(warnSpy.mock.calls.map(c => c.join(' ')).join('\n')).toContain('Dropped 1 queued event(s)')

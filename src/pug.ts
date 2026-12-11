@@ -327,7 +327,7 @@ const warnOnInsecureEndpoint = (endpoint: string): void => {
     const { protocol, hostname } = new URL(endpoint)
     const localhost = hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]'
     if (protocol !== 'https:' && !localhost) {
-      log.warn(`endpoint "${endpoint}" is not https — events will be sent unencrypted.`)
+      log.warn(`endpoint "${endpoint}" is not https: events will be sent unencrypted.`)
     }
   } catch {
     log.warn(`endpoint "${endpoint}" is not a valid URL.`)
@@ -344,7 +344,7 @@ const warnOnInsecureEndpoint = (endpoint: string): void => {
  */
 const reportInitFailure = (what: string, err: unknown): void => {
   if (err instanceof TypeError) {
-    log.error(`Failed to ${what} — an SDK wiring error, not an environment failure:`, err)
+    log.error(`Failed to ${what}. This is an SDK wiring error, not an environment failure:`, err)
     return
   }
   log.warn(`Failed to ${what}:`, err)
@@ -395,7 +395,7 @@ export const init = (projectId: string, options: InitOptions) => {
   if (options.excludeAutomatedBrowsers === true && isAutomatedBrowser()) {
     setAutomationSuppressed(true)
     log.warn(
-      'Automated browser detected (WebDriver or headless Chrome) and excludeAutomatedBrowsers is set — this SDK instance is inert: no listeners, no storage, no events, and stored identity is left untouched. Remove excludeAutomatedBrowsers to track this traffic.',
+      'Automated browser detected (WebDriver or headless Chrome) and excludeAutomatedBrowsers is set. This SDK instance is inert: no listeners, no storage, no events, and stored identity is left untouched. Remove excludeAutomatedBrowsers to track this traffic.',
     )
     return
   }
@@ -412,7 +412,7 @@ export const init = (projectId: string, options: InitOptions) => {
   try {
     // The cookie probes (availability + domain discovery) run before consent is read: the consent
     // record itself may ride the shared cookie, so the layer cannot wait on the answer. They are
-    // capability checks (random names, max-age ≤ 3s, deleted on the spot), never identifiers.
+    // capability checks (random names, max-age at most 3s, deleted on the spot), never identifiers.
     store = createPersistentStore(
       createCookieLayer(options.crossSubdomainTracking ?? false, cookieGate),
       options.maxAgeDays,
@@ -478,11 +478,11 @@ export const init = (projectId: string, options: InitOptions) => {
   startHello(state)
 
   if (state.dryRun) {
-    log.warn('Dry run mode enabled — events will not be sent.')
+    log.warn('Dry run mode enabled: events will not be sent.')
   }
   if (state.trackingConsent.getConsent() === 'denied') {
     log.warn(
-      'Tracking consent is denied — automatic capture is off and track()/identify() are dropped until optInTracking() is called. Check isTrackingEnabled() to detect this state.',
+      'Tracking consent is denied: automatic capture is off and track()/identify() are dropped until optInTracking() is called. Check isTrackingEnabled() to detect this state.',
     )
   }
   if (state.trackingConsent.getConsent() === 'cookieless') {
@@ -511,7 +511,7 @@ export const init = (projectId: string, options: InitOptions) => {
       // integrator passing a bare 'cookieless'/'denied' that the documented purge did not run. The
       // phrase is conditioned on the result: unconditional, it contradicted the queue's own error.
       log.debug(
-        `Consent is not granted but was not restored from storage, so it is a config seed rather than a recorded choice — ${
+        `Consent is not granted but was not restored from storage, so it is a config seed rather than a recorded choice; ${
           queueDropped
             ? 'the queued-events purge landed'
             : 'the queued-events purge did not fully land (see the error above)'
@@ -572,7 +572,7 @@ const purgeQueuedEvents = ({ send }: { send: boolean }): PurgeResult => {
     // @see docs/design-notes/pug.md#purge-reporting
     if (!send && result.destroyed > 0) {
       log.warn(
-        `Dropped ${result.destroyed} queued event(s) collected under a previous consent state, unsent — they may include identified payloads, which must not be held or transmitted once consent is no longer granted.`,
+        `Dropped ${result.destroyed} queued event(s) collected under a previous consent state, unsent: they may include identified payloads, which must not be held or transmitted once consent is no longer granted.`,
       )
     }
     return result
@@ -730,7 +730,7 @@ export const getTrackingConsent = (): TrackingConsent | undefined => {
   if (!state) {
     reportNoState(
       'getTrackingConsent',
-      'getTrackingConsent() called before init(); returning undefined — a persisted choice is only read during init().',
+      'getTrackingConsent() called before init(); returning undefined: a persisted choice is only read during init().',
     )
     return undefined
   }
@@ -746,7 +746,7 @@ export const isConsentPending = (): boolean => {
   if (!state) {
     reportNoState(
       'isConsentPending',
-      'isConsentPending() called before init(); returning true — a persisted choice is only read during init().',
+      'isConsentPending() called before init(); returning true: a persisted choice is only read during init().',
     )
     return true
   }
@@ -867,7 +867,7 @@ export const identify = async (externalId: string, traits?: Record<string, JsonV
         if (!cookielessIdentifyWarned) {
           cookielessIdentifyWarned = true
           log.warn(
-            'identify() is disabled in cookieless mode and this call was dropped — grant consent to enable identity. Gate on getTrackingConsent() === "granted" rather than isTrackingEnabled(), which is true in cookieless mode.',
+            'identify() is disabled in cookieless mode and this call was dropped. Grant consent to enable identity. Gate on getTrackingConsent() === "granted" rather than isTrackingEnabled(), which is true in cookieless mode.',
           )
         }
       } else {
