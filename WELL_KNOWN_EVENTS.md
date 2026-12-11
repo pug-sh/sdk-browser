@@ -38,30 +38,30 @@ non-negative duration · `Duration` = `{ seconds, nanos }` with a `bigint` `seco
 | `mfa_enabled` | `method` string |
 | `password_reset_completed` | — |
 | `password_reset_requested` | — |
-| `signin` | — |
+| `signin` | `method` string |
 | `signout` | — |
-| `signup` | — |
+| `signup` | `method` string |
 
 ## Billing
 
 | Event | Properties |
 | --- | --- |
-| `invoice_failed` | `invoiceId`\* string · `subscriptionId` string · `amount` number >0 · `currency` string ISO-4217 · `reason` string |
-| `invoice_paid` | `invoiceId`\* string · `subscriptionId` string · `amount` number >0 · `currency` string ISO-4217 |
-| `payment_failed` | `paymentId` string · `invoiceId` string · `subscriptionId` string · `amount` number >0 · `currency` string ISO-4217 · `reason` string |
+| `invoice_failed` | `invoiceId`\* string · `subscriptionId` string · `amount` number >0 · `currency` string ISO-4217 · `reason` string · `planId` string · `planName` string |
+| `invoice_paid` | `invoiceId`\* string · `subscriptionId` string · `amount` number >0 · `currency` string ISO-4217 · `planId` string · `planName` string |
+| `payment_failed` | `paymentId` string · `invoiceId` string · `subscriptionId` string · `amount` number >0 · `currency` string ISO-4217 · `reason` string · `planId` string · `planName` string |
 | `payment_method_added` | `paymentMethodId` string · `paymentMethodType` string |
 | `payment_method_removed` | `paymentMethodId` string · `paymentMethodType` string |
-| `payment_succeeded` | `paymentId` string · `invoiceId` string · `subscriptionId` string · `amount` number >0 · `currency` string ISO-4217 |
+| `payment_succeeded` | `paymentId` string · `invoiceId` string · `subscriptionId` string · `amount` number >0 · `currency` string ISO-4217 · `planId` string · `planName` string |
 | `refund_failed` | `orderId`\* string · `refundId` string · `amount` number >0 · `currency` string ISO-4217 · `reason` string |
-| `subscription_canceled` | `subscriptionId`\* string · `planId` string · `reason` string |
-| `subscription_changed` | `subscriptionId`\* string · `previousPlanId` string · `newPlanId` string |
-| `subscription_paused` | `subscriptionId`\* string · `planId` string · `reason` string |
-| `subscription_renewed` | `subscriptionId`\* string · `planId` string · `amount` number >0 · `currency` string ISO-4217 |
-| `subscription_resumed` | `subscriptionId`\* string · `planId` string · `reason` string |
-| `subscription_started` | `subscriptionId`\* string · `planId` string · `amount` number >0 · `currency` string ISO-4217 |
-| `subscription_trial_will_end` | `subscriptionId`\* string · `planId` string · `trialId` string |
-| `trial_converted` | `trialId` string · `subscriptionId` string · `planId` string |
-| `trial_started` | `trialId` string · `planId` string |
+| `subscription_canceled` | `subscriptionId`\* string · `planId` string · `reason` string · `planName` string |
+| `subscription_changed` | `subscriptionId`\* string · `previousPlanId` string · `newPlanId` string · `previousPlanName` string · `newPlanName` string |
+| `subscription_paused` | `subscriptionId`\* string · `planId` string · `reason` string · `planName` string |
+| `subscription_renewed` | `subscriptionId`\* string · `planId` string · `amount` number >0 · `currency` string ISO-4217 · `planName` string |
+| `subscription_resumed` | `subscriptionId`\* string · `planId` string · `reason` string · `planName` string |
+| `subscription_started` | `subscriptionId`\* string · `planId` string · `amount` number >0 · `currency` string ISO-4217 · `planName` string |
+| `subscription_trial_will_end` | `subscriptionId`\* string · `planId` string · `trialId` string · `planName` string |
+| `trial_converted` | `trialId` string · `subscriptionId` string · `planId` string · `amount` number >0 · `currency` string ISO-4217 · `planName` string |
+| `trial_started` | `trialId` string · `planId` string · `planName` string |
 
 ## Chat
 
@@ -83,14 +83,14 @@ non-negative duration · `Duration` = `{ seconds, nanos }` with a `bigint` `seco
 | `chat_member_muted` | `conversationId`\* string · `memberId`\* string · `muteDuration` Duration ≥0s |
 | `chat_member_removed` | `conversationId`\* string · `memberId`\* string · `reason` string |
 | `chat_member_role_changed` | `conversationId`\* string · `memberId`\* string · `previousRole` string · `newRole`\* string |
-| `chat_message_deleted` | `conversationId`\* string · `messageId` string · `conversationType` string · `reason` string · `threadId` string |
-| `chat_message_edited` | `conversationId`\* string · `messageId` string · `conversationType` string · `threadId` string |
-| `chat_message_failed` | `conversationId`\* string · `messageId` string · `conversationType` string · `reason`\* string · `threadId` string |
-| `chat_message_pinned` | `conversationId`\* string · `messageId` string · `conversationType` string · `threadId` string |
-| `chat_message_read` | `conversationId`\* string · `messageId` string · `conversationType` string · `threadId` string |
+| `chat_message_deleted` | `conversationId`\* string · `messageId` string · `conversationType` string · `reason` string · `threadId` string · `messageType` string |
+| `chat_message_edited` | `conversationId`\* string · `messageId` string · `conversationType` string · `threadId` string · `messageType` string · `characterCount` number ≥0 |
+| `chat_message_failed` | `conversationId`\* string · `messageId` string · `conversationType` string · `reason`\* string · `threadId` string · `messageType` string |
+| `chat_message_pinned` | `conversationId`\* string · `messageId` string · `conversationType` string · `threadId` string · `messageType` string |
+| `chat_message_read` | `conversationId`\* string · `messageId` string · `conversationType` string · `threadId` string · `messageType` string |
 | `chat_message_received` | `conversationId`\* string · `messageId` string · `conversationType` string · `messageType` string · `characterCount` number ≥0 · `attachmentCount` number ≥0 · `threadId` string · `parentMessageId` string |
 | `chat_message_sent` | `conversationId`\* string · `messageId` string · `conversationType` string · `messageType` string · `characterCount` number ≥0 · `attachmentCount` number ≥0 · `threadId` string · `parentMessageId` string |
-| `chat_message_unpinned` | `conversationId`\* string · `messageId` string · `conversationType` string · `threadId` string |
+| `chat_message_unpinned` | `conversationId`\* string · `messageId` string · `conversationType` string · `threadId` string · `messageType` string |
 | `chat_reaction_added` | `conversationId`\* string · `messageId` string · `reaction`\* string · `threadId` string |
 | `chat_reaction_removed` | `conversationId`\* string · `messageId` string · `reaction`\* string · `threadId` string |
 | `chat_typing_started` | `conversationId`\* string · `conversationType` string |
@@ -102,19 +102,19 @@ non-negative duration · `Duration` = `{ seconds, nanos }` with a `bigint` `seco
 
 | Event | Properties |
 | --- | --- |
-| `add_to_cart` | `productId`\* string · `price` number >0 · `currency` string ISO-4217 · `cartId` string · `quantity` number ≥0 · `category` string · `brand` string · `sku` string |
+| `add_to_cart` | `productId`\* string · `price` number >0 · `currency` string ISO-4217 · `cartId` string · `quantity` number ≥0 · `category` string · `brand` string · `sku` string · `productName` string |
 | `cart_viewed` | `cartId` string · `itemCount` number ≥0 · `amount` number >0 · `currency` string ISO-4217 |
 | `checkout_started` | `productId` string · `amount` number >0 · `currency` string ISO-4217 · `cartId` string · `checkoutId` string · `itemCount` number ≥0 |
 | `checkout_step_completed` | `checkoutId`\* string · `step`\* string · `stepIndex` number ≥0 |
 | `coupon_applied` | `couponId`\* string · `couponCode` string · `cartId` string · `discountAmount` number >0 · `currency` string ISO-4217 |
-| `coupon_removed` | `couponId`\* string · `couponCode` string · `cartId` string · `reason` string |
+| `coupon_removed` | `couponId`\* string · `couponCode` string · `cartId` string · `reason` string · `discountAmount` number >0 · `currency` string ISO-4217 |
 | `order_refunded` | `orderId`\* string · `amount` number >0 · `currency` string ISO-4217 · `reason` string |
 | `product_list_viewed` | `listId`\* string · `listName` string · `category` string · `itemCount` number ≥0 |
 | `product_viewed` | `productId`\* string · `productName` string · `category` string · `brand` string · `sku` string · `price` number >0 · `currency` string ISO-4217 |
-| `purchase` | `productId` string · `amount` number >0 · `currency` string ISO-4217 · `orderId` string · `quantity` number ≥0 · `category` string · `brand` string · `sku` string |
-| `remove_from_cart` | `productId`\* string · `price` number >0 · `currency` string ISO-4217 · `cartId` string · `quantity` number ≥0 · `category` string · `brand` string · `sku` string |
-| `wishlist_added` | `productId`\* string · `wishlistId` string · `price` number >0 · `currency` string ISO-4217 |
-| `wishlist_removed` | `productId`\* string · `wishlistId` string |
+| `purchase` | `productId` string · `amount` number >0 · `currency` string ISO-4217 · `orderId` string · `quantity` number ≥0 · `category` string · `brand` string · `sku` string · `productName` string · `paymentMethod` string |
+| `remove_from_cart` | `productId`\* string · `price` number >0 · `currency` string ISO-4217 · `cartId` string · `quantity` number ≥0 · `category` string · `brand` string · `sku` string · `productName` string |
+| `wishlist_added` | `productId`\* string · `wishlistId` string · `price` number >0 · `currency` string ISO-4217 · `category` string · `brand` string · `productName` string |
+| `wishlist_removed` | `productId`\* string · `wishlistId` string · `price` number >0 · `currency` string ISO-4217 · `category` string · `brand` string · `productName` string |
 
 ## Discovery
 
@@ -200,7 +200,7 @@ non-negative duration · `Duration` = `{ seconds, nanos }` with a `bigint` `seco
 
 | Event | Properties |
 | --- | --- |
-| `share` | — |
+| `share` | `contentType` string · `method` string · `itemId` string |
 
 ## Support
 
