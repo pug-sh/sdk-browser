@@ -5,8 +5,8 @@ import { fileURLToPath } from 'node:url'
 import { readTable, renderGenerated, renderProtocolJson, resolveProtocol } from './protocol.lib.mjs'
 
 // `make protos` runs this after buf generate: it copies each package's minor from the vendored
-// version table into protocol.json and writes src/protocol.generated.ts, which Hello sends as
-// `requires`. The table is read through buf's JSON image, which names the custom option, so
+// version table into protocol.json and writes src/protocol.generated.ts, which CheckCompatibility gets as
+// `required_minors`. The table is read through buf's JSON image, which names the custom option, so
 // nothing parses .proto text and nothing reads descriptors at run time.
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')

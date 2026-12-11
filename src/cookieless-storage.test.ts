@@ -29,7 +29,7 @@ vi.stubGlobal('fetch', async () => ({
   status: 200,
   headers: new Headers({ 'content-type': 'application/json' }),
   json: async () => ({
-    packages: Object.entries(REQUIRES).map(([name, minor]) => ({ name, minor, status: 'STATUS_SERVED' })),
+    packages: Object.entries(REQUIRES).map(([name, minor]) => ({ name, minor, status: 'PACKAGE_STATUS_SERVED' })),
   }),
 }))
 

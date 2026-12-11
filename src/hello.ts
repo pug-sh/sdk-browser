@@ -10,10 +10,10 @@ type Pkg = keyof typeof REQUIRES
 // protocol.json gains or loses without the code following fails to compile.
 const OPS: Record<Pkg, string> = { 'sdk.events.v1': 'events', 'sdk.profiles.v1': 'identify' }
 
-type Entry = { readonly name: string; readonly minor?: number; readonly status?: string; readonly sunset?: string }
+type Entry = { readonly name: string; readonly minor?: number; readonly status?: string; readonly sunsetDate?: string }
 
 /**
- * The server's answer to Hello, asked before the first send: which packages it serves, at which
+ * The server's answer to CheckCompatibility, asked before the first send: which packages it serves, at which
  * minor. A package the answer doesn't let run is held: kept, not sent, and logged once.
  */
 export interface Hello {
@@ -36,7 +36,7 @@ export interface Hello {
 }
 
 const LINK = 'https://compat.pugs.dev/#'
-// The server answered Hello with unimplemented: it is older than Hello.
+// The server answered CheckCompatibility with unimplemented: it is older than CheckCompatibility.
 const OLDER = 'older'
 const FIVE_MINUTES = 300_000
 const HOUR = 3_600_000
@@ -80,7 +80,7 @@ export const createHello = (endpoint: string, queueCap: () => number): Hello => 
         : `They are kept (up to ${queueCap()}; cookieless ones only until the page closes)`
     } and sent once the server is upgraded. ${LINK}sdk-browser`
     if (answer === OLDER) {
-      return hold(`this server doesn't answer Hello, so it is older than ${sdk} supports. ${keep}`)
+      return hold(`this server doesn't answer CheckCompatibility, so it is older than ${sdk} supports. ${keep}`)
     }
     const entry = answer.get(pkg)
     const need = `${sdk} needs minor ${REQUIRES[pkg]} or later. ${keep}`
@@ -88,14 +88,14 @@ export const createHello = (endpoint: string, queueCap: () => number): Hello => 
       return hold(`this server doesn't serve ${pkg} yet, and ${need}`)
     }
     switch (entry.status) {
-      case 'STATUS_SERVED':
-      case 'STATUS_DEPRECATED':
+      case 'PACKAGE_STATUS_SERVED':
+      case 'PACKAGE_STATUS_DEPRECATED':
         return (entry.minor ?? 0) >= REQUIRES[pkg]
           ? { run: true, entry }
           : hold(`this server serves ${pkg} minor ${entry.minor ?? 0}, and ${need}`)
-      case 'STATUS_DISABLED':
+      case 'PACKAGE_STATUS_DISABLED':
         return hold(`this server has ${pkg} turned off. ${LINK}${pkg}`)
-      case 'STATUS_REMOVED':
+      case 'PACKAGE_STATUS_REMOVED':
         return hold(`this server no longer serves ${pkg}; upgrade sdk-browser past ${SDK_VERSION}. ${LINK}${pkg}`)
     }
     // A status newer than this release, or none: holding loses nothing, running might.
@@ -115,10 +115,10 @@ export const createHello = (endpoint: string, queueCap: () => number): Hello => 
         logged.delete(pkg)
         log.info(`the server now serves ${pkg} minor ${entry.minor}; sending held ${OPS[pkg]}.`)
       }
-      if (entry.status === 'STATUS_DEPRECATED' && !warned.has(pkg)) {
+      if (entry.status === 'PACKAGE_STATUS_DEPRECATED' && !warned.has(pkg)) {
         warned.add(pkg)
         log.warn(
-          `this server ${entry.sunset ? `will stop serving ${pkg} after ${entry.sunset}` : `has deprecated ${pkg}`}; upgrade sdk-browser. ${LINK}${pkg}`,
+          `${entry.sunsetDate ? `pug releases from ${entry.sunsetDate} may stop serving ${pkg}` : `this server has deprecated ${pkg}`}; upgrade sdk-browser. ${LINK}${pkg}`,
         )
       }
     }
@@ -145,8 +145,8 @@ export const createHello = (endpoint: string, queueCap: () => number): Hello => 
       try {
         const body = await getJson(
           endpoint,
-          'public.protocol.v1.ProtocolService/Hello',
-          { sdk: 'sdk-browser', sdkVersion: SDK_VERSION, requires: REQUIRES },
+          'public.protocol.v1.ProtocolService/CheckCompatibility',
+          { sdk: 'sdk-browser', sdkVersion: SDK_VERSION, requiredMinors: REQUIRES },
           { fresh },
         )
         // A 2xx JSON body without the packages list (a proxy's own answer) is a failure, not an answer.
@@ -183,7 +183,7 @@ export const createHello = (endpoint: string, queueCap: () => number): Hello => 
         try {
           fn()
         } catch (err) {
-          log.error('Resuming after Hello failed:', err)
+          log.error('Resuming after CheckCompatibility failed:', err)
         }
       }
       return outcome !== undefined

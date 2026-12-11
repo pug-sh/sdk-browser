@@ -21,7 +21,7 @@ export function resolveProtocol(table, protocol) {
     for (const name of Object.keys(packages ?? {}).sort()) {
       const entry = byName.get(name)
       if (!entry) throw new Error(`${name} is not in ${TABLE_FILE}`)
-      if (entry.status === 'STATUS_REMOVED') {
+      if (entry.status === 'PACKAGE_STATUS_REMOVED') {
         throw new Error(`${name} is removed in ${TABLE_FILE}: stop using it, then drop it from protocol.json`)
       }
       // Every package starts at minor 1, and buf's JSON image leaves a zero minor out, so anything

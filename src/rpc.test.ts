@@ -213,13 +213,13 @@ describe('unaryCall', () => {
 })
 
 describe('getJson', () => {
-  const HELLO = 'public.protocol.v1.ProtocolService/Hello'
+  const HELLO = 'public.protocol.v1.ProtocolService/CheckCompatibility'
   const jsonResponse = (body: unknown, status = 200) =>
     new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
 
   it('GETs the procedure with the message as URL-encoded JSON', async () => {
     fetchMock.mockResolvedValue(jsonResponse({ packages: [] }))
-    const message = { sdk: 'sdk-browser', requires: { 'sdk.events.v1': 1 } }
+    const message = { sdk: 'sdk-browser', requiredMinors: { 'sdk.events.v1': 1 } }
 
     await getJson(`${ENDPOINT}/`, HELLO, message)
 
@@ -227,7 +227,7 @@ describe('getJson', () => {
     expect(url).toBe(
       `${ENDPOINT}/${HELLO}?connect=v1&encoding=json&message=${encodeURIComponent(JSON.stringify(message))}`,
     )
-    expect(new URL(url).searchParams.get('message')).toBe('{"sdk":"sdk-browser","requires":{"sdk.events.v1":1}}')
+    expect(new URL(url).searchParams.get('message')).toBe('{"sdk":"sdk-browser","requiredMinors":{"sdk.events.v1":1}}')
   })
 
   it('sends no headers, body or credentials, so the request needs no CORS preflight', async () => {

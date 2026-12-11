@@ -15,7 +15,7 @@ Guidance for Claude Code (claude.ai/code) working in this repository.
 Pug Web SDK (`pug-web`) is a browser-side analytics/event-tracking library in TypeScript. It
 auto-captures page views, clicks, scrolls, form interactions and frustration signals (rage clicks,
 dead clicks), then sends them through a hand-rolled `fetch` transport speaking the Connect protocol
-(binary protobuf) to a backend via `BatchCreate` RPCs. Nothing is sent before the server's `Hello`
+(binary protobuf) to a backend via `BatchCreate` RPCs. Nothing is sent before the server's `CheckCompatibility`
 says which packages it serves (`src/hello.ts`).
 
 The Connect runtime (`@connectrpc/*`) and client-side protobuf validation (`@bufbuild/protovalidate`)
@@ -241,7 +241,7 @@ Queue storages share a two-phase lock/commit/rollback protocol. `lock(n)` reserv
 
 ### `src/hello.ts`: asking the server first ([design note](docs/design-notes/hello.md))
 
-`createHello(endpoint, queueCap)` asks `public.protocol.v1.ProtocolService/Hello` (`getJson`: no key,
+`createHello(endpoint, queueCap)` asks `public.protocol.v1.ProtocolService/CheckCompatibility` (`getJson`: no key,
 `credentials: 'omit'`) which packages the server serves, and checks the answer against `REQUIRES`
 (`src/protocol.generated.ts`).
 
@@ -252,7 +252,7 @@ Queue storages share a two-phase lock/commit/rollback protocol. `lock(n)` reserv
   `'denied'` (`pause()` stops its timers and asks; `start()` then asks again at once). `may()` never
   starts it.
 - `mayBeacon()` before any answer is true only while the first ask is in flight: never after a
-  failure, since a server older than `Hello` looks unreachable from a browser.
+  failure, since a server older than `CheckCompatibility` looks unreachable from a browser.
 - `identify()` waits for the first answer, then re-checks the instance, consent and the identity
   epoch (bumped by `reset()` and by consent leaving `'granted'`). A held identify is the latest call
   only; `reset()`, consent leaving `'granted'` and `destroy()` drop it.

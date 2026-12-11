@@ -2,10 +2,10 @@ import { describe, expect, it } from 'vitest'
 import { readTable, renderGenerated, renderProtocolJson, resolveProtocol } from './protocol.lib.mjs'
 
 const table = [
-  { name: 'sdk.events.v1', minor: 3, status: 'STATUS_SERVED' },
-  { name: 'sdk.profiles.v1', minor: 2, status: 'STATUS_DEPRECATED' },
-  { name: 'sdk.recordings.v1', minor: 1, status: 'STATUS_SERVED' },
-  { name: 'shared.campaigns.v1', minor: 1, status: 'STATUS_REMOVED' },
+  { name: 'sdk.events.v1', minor: 3, status: 'PACKAGE_STATUS_SERVED' },
+  { name: 'sdk.profiles.v1', minor: 2, status: 'PACKAGE_STATUS_DEPRECATED' },
+  { name: 'sdk.recordings.v1', minor: 1, status: 'PACKAGE_STATUS_SERVED' },
+  { name: 'shared.campaigns.v1', minor: 1, status: 'PACKAGE_STATUS_REMOVED' },
 ]
 
 describe('resolveProtocol', () => {
@@ -42,8 +42,8 @@ describe('resolveProtocol', () => {
   })
 
   it.each([
-    ['no minor', { name: 'sdk.events.v1', status: 'STATUS_SERVED' }],
-    ['minor 0', { name: 'sdk.events.v1', minor: 0, status: 'STATUS_SERVED' }],
+    ['no minor', { name: 'sdk.events.v1', status: 'PACKAGE_STATUS_SERVED' }],
+    ['minor 0', { name: 'sdk.events.v1', minor: 0, status: 'PACKAGE_STATUS_SERVED' }],
   ])('throws when the table gives a package %s, since every package starts at minor 1', (found, entry) => {
     expect(() => resolveProtocol([entry], { format: 1, requires: { 'sdk.events.v1': 1 } })).toThrow(
       `sdk.events.v1 has ${found} in`,

@@ -13,8 +13,8 @@ const KEEP_EVENTS =
   'They are kept (up to 1000; cookieless ones only until the page closes) and sent once the server is upgraded.'
 const KEEP_IDENTIFY = 'The latest identify is kept and sent once the server is upgraded.'
 
-type Entry = { name: string; minor?: number; status?: string; sunset?: string }
-const served = (name: string, minor: number): Entry => ({ name, minor, status: 'STATUS_SERVED' })
+type Entry = { name: string; minor?: number; status?: string; sunsetDate?: string }
+const served = (name: string, minor: number): Entry => ({ name, minor, status: 'PACKAGE_STATUS_SERVED' })
 
 const respond = (status: number, body: unknown, contentType = 'application/json') => ({
   ok: status >= 200 && status < 300,
@@ -64,11 +64,11 @@ describe('the request', () => {
     await answered(allServed())
 
     const { url, init } = asked(0)
-    expect(`${url.origin}${url.pathname}`).toBe(`${ENDPOINT}/public.protocol.v1.ProtocolService/Hello`)
+    expect(`${url.origin}${url.pathname}`).toBe(`${ENDPOINT}/public.protocol.v1.ProtocolService/CheckCompatibility`)
     expect(JSON.parse(url.searchParams.get('message') ?? '')).toEqual({
       sdk: 'sdk-browser',
       sdkVersion: SDK_VERSION,
-      requires: { 'sdk.events.v1': 4, 'sdk.profiles.v1': 1 },
+      requiredMinors: { 'sdk.events.v1': 4, 'sdk.profiles.v1': 1 },
     })
     expect(init.cache).toBe('default')
   })
@@ -96,18 +96,23 @@ describe('the decision', () => {
 
   it('runs a deprecated package and warns once, naming its sunset', async () => {
     const hello = await answered(
-      answer({ name: EVENTS, minor: 4, status: 'STATUS_DEPRECATED', sunset: '2027-06-01' }, served(PROFILES, 1)),
+      answer(
+        { name: EVENTS, minor: 4, status: 'PACKAGE_STATUS_DEPRECATED', sunsetDate: '2027-06-01' },
+        served(PROFILES, 1),
+      ),
     )
 
     expect(hello.may(EVENTS)).toBe(true)
     expect(hello.may(EVENTS)).toBe(true)
     expect(warnSpy).toHaveBeenCalledExactlyOnceWith(
-      'this server will stop serving sdk.events.v1 after 2027-06-01; upgrade sdk-browser. https://compat.pugs.dev/#sdk.events.v1',
+      'pug releases from 2027-06-01 may stop serving sdk.events.v1; upgrade sdk-browser. https://compat.pugs.dev/#sdk.events.v1',
     )
   })
 
   it('warns about a deprecated package without a sunset without naming a date', async () => {
-    const hello = await answered(answer({ name: EVENTS, minor: 4, status: 'STATUS_DEPRECATED' }, served(PROFILES, 1)))
+    const hello = await answered(
+      answer({ name: EVENTS, minor: 4, status: 'PACKAGE_STATUS_DEPRECATED' }, served(PROFILES, 1)),
+    )
 
     hello.may(EVENTS)
 
@@ -144,7 +149,9 @@ describe('the decision', () => {
   })
 
   it('holds a package the server has turned off', async () => {
-    const hello = await answered(answer({ name: EVENTS, minor: 4, status: 'STATUS_DISABLED' }, served(PROFILES, 1)))
+    const hello = await answered(
+      answer({ name: EVENTS, minor: 4, status: 'PACKAGE_STATUS_DISABLED' }, served(PROFILES, 1)),
+    )
 
     expect(hello.may(EVENTS)).toBe(false)
     expect(errorSpy).toHaveBeenCalledExactlyOnceWith(
@@ -153,7 +160,9 @@ describe('the decision', () => {
   })
 
   it('holds a package the server no longer serves', async () => {
-    const hello = await answered(answer({ name: EVENTS, minor: 4, status: 'STATUS_REMOVED' }, served(PROFILES, 1)))
+    const hello = await answered(
+      answer({ name: EVENTS, minor: 4, status: 'PACKAGE_STATUS_REMOVED' }, served(PROFILES, 1)),
+    )
 
     expect(hello.may(EVENTS)).toBe(false)
     expect(errorSpy).toHaveBeenCalledExactlyOnceWith(
@@ -161,7 +170,7 @@ describe('the decision', () => {
     )
   })
 
-  it.each([['STATUS_SOMETHING_NEW'], [undefined]])(
+  it.each([['PACKAGE_STATUS_SOMETHING_NEW'], ['PACKAGE_STATUS_UNSPECIFIED'], [undefined]])(
     'holds a package whose status it does not know (%s)',
     async status => {
       const hello = await answered(answer({ name: EVENTS, minor: 4, status }, served(PROFILES, 1)))
@@ -173,13 +182,13 @@ describe('the decision', () => {
     },
   )
 
-  it('a readable 404 holds as older than Hello', async () => {
+  it('a readable 404 holds as older than CheckCompatibility', async () => {
     const hello = await answered(respond(404, '404 page not found', 'text/plain'))
 
     expect(hello.may(EVENTS)).toBe(false)
     expect(hello.mayBeacon(EVENTS)).toBe(false)
     expect(errorSpy).toHaveBeenCalledExactlyOnceWith(
-      `holding events: this server doesn't answer Hello, so it is older than sdk-browser ${SDK_VERSION} supports. ${KEEP_EVENTS} https://compat.pugs.dev/#sdk-browser`,
+      `holding events: this server doesn't answer CheckCompatibility, so it is older than sdk-browser ${SDK_VERSION} supports. ${KEEP_EVENTS} https://compat.pugs.dev/#sdk-browser`,
     )
   })
 })
@@ -195,7 +204,9 @@ describe('the messages', () => {
     hello.may(EVENTS)
     expect(errorSpy).toHaveBeenCalledOnce()
 
-    fetchMock.mockResolvedValueOnce(answer({ name: EVENTS, minor: 4, status: 'STATUS_DISABLED' }, served(PROFILES, 1)))
+    fetchMock.mockResolvedValueOnce(
+      answer({ name: EVENTS, minor: 4, status: 'PACKAGE_STATUS_DISABLED' }, served(PROFILES, 1)),
+    )
     await hello.recheck()
     expect(errorSpy).toHaveBeenCalledTimes(2)
     expect(errorSpy).toHaveBeenLastCalledWith(

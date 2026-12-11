@@ -546,24 +546,24 @@ Every line the SDK logs is prefixed with `[Pug SDK]`, so filtering the console o
 
 ### Server compatibility
 
-At `init()` the SDK asks the server which API versions it serves: one small `Hello` request, a GET with no API key and no cookies, to the same endpoint as events. Nothing is sent until the answer says it may be. Against a server too old for this release, the SDK holds what it would otherwise lose, rather than send what the server would drop:
+At `init()` the SDK asks the server which API versions it serves: one small `CheckCompatibility` request, a GET with no API key and no cookies, to the same endpoint as events. Nothing is sent until the answer says it may be. Against a server too old for this release, the SDK holds what it would otherwise lose, rather than send what the server would drop:
 
 - Events stay queued, up to `batch.maxQueueSize` (past that the oldest are dropped), and are sent once the server is upgraded. Consented events survive page loads in `localStorage`; cookieless ones live in memory, so they last only until the page closes.
 - `identify()` keeps only the latest call, in memory, and sends it when the hold ends.
 - The console says why, with a link to what to do about it:
 
   ```text
-  [Pug SDK] holding events: this server doesn't answer Hello, so it is older than sdk-browser 0.2.0 supports. They are kept (up to 1000; cookieless ones only until the page closes) and sent once the server is upgraded. https://compat.pugs.dev/#sdk-browser
+  [Pug SDK] holding events: this server doesn't answer CheckCompatibility, so it is older than sdk-browser 0.2.0 supports. They are kept (up to 1000; cookieless ones only until the page closes) and sent once the server is upgraded. https://compat.pugs.dev/#sdk-browser
   ```
 
   Once the server catches up, an info line says so (`the server now serves sdk.events.v1 minor 1; sending held events.`) and everything held goes out.
 
-While the page's first `Hello` is still in flight, a page that closes sends its events as it always has; once `Hello` has answered or failed, closing follows the answer. A server that can't be reached is asked again after 5 seconds, then less often, up to every 5 minutes, and from the third failure in a row the console says so. While holding, the SDK asks again every 5 minutes. Nothing asks while consent is `'denied'`. Otherwise it refreshes the answer on the first send after an hour, and whenever the server answers a send with `unimplemented`.
+While the page's first `CheckCompatibility` request is still in flight, a page that closes sends its events as it always has; once it has answered or failed, closing follows the answer. A server that can't be reached is asked again after 5 seconds, then less often, up to every 5 minutes, and from the third failure in a row the console says so. While holding, the SDK asks again every 5 minutes. Nothing asks while consent is `'denied'`. Otherwise it refreshes the answer on the first send after an hour, and whenever the server answers a send with `unimplemented`.
 
-**Self-hosted:** upgrade your pug server, and its workers with it, to a release that serves `Hello` before moving to sdk-browser 0.2.0 or later. Route `/public.protocol.v1.ProtocolService/` to the server like the other API paths: a proxy that answers 404 there makes a current server look older than `Hello`, and the SDK holds everything. To check, this should answer with JSON listing the server's packages:
+**Self-hosted:** upgrade your pug server, and its workers with it, to a release that serves `CheckCompatibility` before moving to sdk-browser 0.2.0 or later. Route `/public.protocol.v1.ProtocolService/` to the server like the other API paths: a proxy that answers 404 there makes a current server look older than `CheckCompatibility`, and the SDK holds everything. To check, this should answer with JSON listing the server's packages:
 
 ```sh
-curl 'https://pug.example.com/public.protocol.v1.ProtocolService/Hello?connect=v1&encoding=json&message=%7B%7D'
+curl 'https://pug.example.com/public.protocol.v1.ProtocolService/CheckCompatibility?connect=v1&encoding=json&message=%7B%7D'
 ```
 
 ### Well-known events
@@ -586,8 +586,8 @@ See **[WELL_KNOWN_EVENTS.md](./WELL_KNOWN_EVENTS.md)** for the full list (each e
 
 ### v0.2.0: the SDK asks the server first
 
-- Every send now waits for the server's `Hello` to say it may go out (see [Server compatibility](#server-compatibility)). The hosted service serves `Hello`, so nothing changes there.
-- **Self-hosted:** first upgrade the server, and its workers, to a release that serves `Hello`, and route `/public.protocol.v1.ProtocolService/` to it. Against an older server this release holds every event and identify, and logs why.
+- Every send now waits for the server's `CheckCompatibility` answer to say it may go out (see [Server compatibility](#server-compatibility)). The hosted service serves `CheckCompatibility`, so nothing changes there.
+- **Self-hosted:** first upgrade the server, and its workers, to a release that serves `CheckCompatibility`, and route `/public.protocol.v1.ProtocolService/` to it. Against an older server this release holds every event and identify, and logs why.
 
 ### v0.1.0: breaking changes
 

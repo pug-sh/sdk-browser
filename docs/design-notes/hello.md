@@ -1,7 +1,7 @@
 # `hello.ts`: asking the server first
 
 Section 9 of the SDK compatibility protocol, written up as `docs/architecture/protocol.md` in the
-backend `pug` repo: an SDK asks the server's `Hello` which SDK-facing packages it serves, at which
+backend `pug` repo: an SDK asks the server's `CheckCompatibility` (Hello, in this SDK's names) which SDK-facing packages it serves, at which
 minor, and holds an operation until the answer says it may run. `createHello(endpoint, queueCap)` is
 that answer for this SDK, checked against `REQUIRES`, which `make protos` writes from
 `protocol.json`.
@@ -11,10 +11,10 @@ that answer for this SDK, checked against `REQUIRES`, which `make protos` writes
 ## The request
 
 A Connect GET with the JSON codec:
-`{endpoint}/public.protocol.v1.ProtocolService/Hello?connect=v1&encoding=json&message=...`. No
+`{endpoint}/public.protocol.v1.ProtocolService/CheckCompatibility?connect=v1&encoding=json&message=...`. No
 headers, no API key and `credentials: 'omit'`, which makes it a CORS simple request: the browser sends
 no preflight. The answer is the same for every caller, so a key would add nothing. `message` carries
-`sdk`, `sdkVersion` and `requires`, which the server logs when an SDK needs more than it serves, so a
+`sdk`, `sdkVersion` and `requiredMinors`, which the server logs when an SDK needs more than it serves, so a
 self-hosted operator sees a mismatch without anyone's device logs.
 
 JSON rather than the binary codec: both sides are tiny, and JSON needs no generated message types.
@@ -40,7 +40,7 @@ never has a cached answer, so without the window every page closed before `Hello
 its cookieless events, against every server. The window is one round trip, and in it the SDK loses
 no more than before: a server that turns out to be behind drops what it can't read, as it always did.
 
-The window closes for good on the first failure. In a browser a server older than `Hello` looks
+The window closes for good on the first failure. In a browser a server older than `CheckCompatibility` looks
 exactly like an unreachable one: its 404 carries no CORS headers, so `fetch` rejects as a network
 error.
 
