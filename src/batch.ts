@@ -412,7 +412,7 @@ export const createBatchedTransport = (
           settle('rollback')
           parked = true
           log.warn(
-            'The server answered unimplemented and Hello could not be asked again; the batch is kept and goes again once Hello next settles:',
+            'The server answered unimplemented and CheckCompatibility could not be asked again; the batch is kept and goes again once CheckCompatibility next settles:',
             err,
           )
         } else if (recheck === undefined && isPermanentError(err)) {

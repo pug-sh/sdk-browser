@@ -1152,7 +1152,7 @@ describe('the send gate', () => {
     }),
   })
   const KEPT =
-    'The server answered unimplemented and Hello could not be asked again; the batch is kept and goes again once Hello next settles:'
+    'The server answered unimplemented and CheckCompatibility could not be asked again; the batch is kept and goes again once CheckCompatibility next settles:'
   const HOUR = 3_600_000
 
   it('a batch answered unimplemented whose re-ask fails is kept', async () => {
