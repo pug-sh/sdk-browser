@@ -194,13 +194,19 @@ export const unaryCall = async <I extends DescMessage, O extends DescMessage>(
   // A keepalive request finishes after the page closes. One that doesn't fit the budget goes without.
   const kept = keepalive && reserveKeepalive(body.byteLength)
   return request(timeoutMs, async signal => {
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: connectHeaders(apiKey),
-      body,
-      signal,
-      ...(kept && { keepalive: true, credentials: 'omit' as const }),
-    })
+    const send = (keep: boolean) =>
+      fetch(url, {
+        method: 'POST',
+        headers: connectHeaders(apiKey),
+        body,
+        signal,
+        ...(keep && { keepalive: true, credentials: 'omit' as const }),
+      })
+    // A browser that won't preflight a keepalive request refuses it as a network error before it is
+    // sent, so it goes again at once without keepalive rather than failing.
+    const res = kept
+      ? await send(true).catch(err => (err instanceof TypeError ? send(false) : Promise.reject(err)))
+      : await send(false)
     if (!res.ok) {
       throw await errorFromResponse(res, method.name)
     }

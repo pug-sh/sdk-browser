@@ -341,26 +341,50 @@ describe('the keepalive budget', () => {
     vi.stubGlobal('Request', KeepaliveRequest)
   })
 
+  // The budget is the page's, kept across tests: each test hands back what it took, even when it fails.
   it("an identify that doesn't fit the keepalive budget goes without it", async () => {
     let finishFlush = () => {}
     fetchMock.mockImplementationOnce(
       () => new Promise<Response>(resolve => (finishFlush = () => resolve(new Response(null)))),
     )
-    expect(createTransport(ENDPOINT, API_KEY).beacon([event(60_000)])).toBe(true)
-    fetchMock.mockResolvedValueOnce(okResponse())
+    try {
+      expect(createTransport(ENDPOINT, API_KEY).beacon([event(60_000)])).toBe(true)
+      fetchMock.mockResolvedValueOnce(okResponse())
+
+      await unaryCall(
+        ENDPOINT,
+        API_KEY,
+        METHOD,
+        create(BatchCreateRequestSchema, { events: [event(10_000)] }),
+        undefined,
+        true,
+      )
+
+      expect(fetchMock.mock.calls[1][1].keepalive).toBeUndefined()
+    } finally {
+      finishFlush()
+      await tick()
+    }
+  })
+
+  it('an identify whose keepalive request is refused goes again without it', async () => {
+    // A browser that won't preflight a keepalive request rejects it as a network error, before it is sent.
+    fetchMock
+      .mockImplementationOnce(() => Promise.reject(new TypeError('Failed to fetch')))
+      .mockResolvedValueOnce(okResponse())
 
     await unaryCall(
       ENDPOINT,
       API_KEY,
       METHOD,
-      create(BatchCreateRequestSchema, { events: [event(10_000)] }),
+      create(BatchCreateRequestSchema, { events: [event(10)] }),
       undefined,
       true,
     )
 
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(fetchMock.mock.calls[0][1].keepalive).toBe(true)
     expect(fetchMock.mock.calls[1][1].keepalive).toBeUndefined()
-    finishFlush()
-    await tick()
   })
 
   it("an identify in flight counts against the farewell flush's budget", async () => {
@@ -374,13 +398,17 @@ describe('the keepalive budget', () => {
       undefined,
       true,
     )
-    expect(fetchMock.mock.calls[0][1].keepalive).toBe(true)
-    fetchMock.mockResolvedValue(new Response(null))
+    try {
+      expect(fetchMock.mock.calls[0][1].keepalive).toBe(true)
+      fetchMock.mockResolvedValue(new Response(null))
 
-    expect(createTransport(ENDPOINT, API_KEY).beacon([event(40_000)])).toBe(false)
-    land()
-    await identifying
-    expect(createTransport(ENDPOINT, API_KEY).beacon([event(40_000)])).toBe(true)
-    await tick()
+      expect(createTransport(ENDPOINT, API_KEY).beacon([event(40_000)])).toBe(false)
+      land()
+      await identifying
+      expect(createTransport(ENDPOINT, API_KEY).beacon([event(40_000)])).toBe(true)
+    } finally {
+      land()
+      await tick()
+    }
   })
 })
