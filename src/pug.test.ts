@@ -131,6 +131,7 @@ vi.mock('./events/frustration.js', () => ({
 vi.mock('./session.js', () => ({
   clearSession: vi.fn(() => true),
   configureSession: vi.fn(),
+  currentTabId: vi.fn(() => 'tab-1'),
   destroySession: vi.fn(),
   onConsentGranted: vi.fn(),
   resetIdentity: vi.fn(() => true),
@@ -143,6 +144,7 @@ vi.mock('./profile.js', () => ({
   destroyProfile: vi.fn(),
   getAnonymousId: vi.fn(() => 'anonymous-id'),
   isIdentified: vi.fn(() => false),
+  landedInStore: vi.fn(() => false),
   markIdentified: vi.fn(),
   resolveDistinctId: vi.fn(() => 'distinct-id'),
 }))
@@ -999,7 +1001,7 @@ describe('Hello', () => {
     expect(unaryCallSpy).not.toHaveBeenCalled()
   })
 
-  it("destroy() drops a held identify(), and the destroyed instance's listener changes nothing", async () => {
+  it("destroy() keeps a held identify() stored, and the destroyed instance's listener changes nothing", async () => {
     helloAnswer['sdk.profiles.v1'] = false
     const { destroy, identify, init } = await importPug()
     init('project-id', GRANTED)
@@ -1012,6 +1014,7 @@ describe('Hello', () => {
 
     expect(unaryCallSpy).not.toHaveBeenCalled()
     expect(transportSpies.resume).not.toHaveBeenCalled()
+    expect(localStorage.getItem(makeStorageKey('project-id', 'kept_identify'))).toContain('"user-1"')
   })
 
   it('a Hello answering after destroy() changes nothing', async () => {
@@ -1291,6 +1294,324 @@ describe('Hello', () => {
     helloChanged()
     await settle()
     expect(unaryCallSpy).toHaveBeenCalledOnce()
+  })
+
+  describe('kept identify', () => {
+    const KEPT = makeStorageKey('project-id', 'kept_identify')
+    type Stored = { format: number; calls: Array<Record<string, unknown>> }
+    const kept = () => JSON.parse(localStorage.getItem(KEPT) ?? 'null') as Stored | null
+    const keptIds = () => kept()?.calls.map(call => call.externalId) ?? []
+    // Calls an earlier page left, made under anon-old by a tab that is gone.
+    const storeKept = (...calls: Array<Record<string, unknown>>) =>
+      localStorage.setItem(
+        KEPT,
+        JSON.stringify({
+          format: 1,
+          calls: calls.map((more, i) => ({
+            id: `stored-${i}`,
+            externalId: `user-${i + 1}`,
+            traits: {},
+            anonymousId: 'anon-old',
+            tab: 'gone',
+            ...more,
+          })),
+        }),
+      )
+    const sent = (i: number) => unaryCallSpy.mock.calls[i][3] as { anonymousId: string; deviceId: string }
+    const DENIED_BY_CHOICE = {
+      apiKey: 'api-key',
+      autoCapture: false,
+      trackingConsent: { initial: 'granted', persist: true },
+    } as const
+    // This file clears mocks between tests but never restores spies, so a spy on the setup's localStorage
+    // object would outlive its test: each test here restores its own.
+    const spies: Array<{ mockRestore(): void }> = []
+    const spyOnStorage = (method: 'getItem' | 'setItem') => {
+      const spy = vi.spyOn(localStorage, method)
+      spies.push(spy)
+      return spy
+    }
+    afterEach(() => {
+      for (const spy of spies.splice(0)) {
+        spy.mockRestore()
+      }
+    })
+
+    it('a call made while Hello holds survives a reload', async () => {
+      helloAnswer['sdk.profiles.v1'] = false
+      const { destroy, identify, init } = await importPug()
+      init('project-id', GRANTED)
+      await identify('user-1')
+      expect(keptIds()).toEqual(['user-1'])
+
+      destroy()
+      helloAnswer['sdk.profiles.v1'] = true
+      init('project-id', GRANTED)
+      await settle()
+
+      expect(sentIds()).toEqual(['user-1'])
+      expect(localStorage.getItem(KEPT)).toBeNull()
+    })
+
+    it('an identify in dryRun stores nothing', async () => {
+      const { identify, init } = await importPug()
+      init('project-id', { ...GRANTED, dryRun: true })
+
+      await identify('user-1')
+
+      expect(localStorage.getItem(KEPT)).toBeNull()
+    })
+
+    it('a call made after an identify landed under its id is stored without it', async () => {
+      vi.mocked(isIdentified).mockReturnValue(true)
+      helloAnswer['sdk.profiles.v1'] = false
+      const { identify, init } = await importPug()
+      init('project-id', GRANTED)
+
+      await identify('user-2')
+
+      expect(kept()?.calls).toEqual([expect.objectContaining({ externalId: 'user-2', anonymousId: '' })])
+      expect(kept()?.calls[0]).not.toHaveProperty('deviceId')
+    })
+
+    it('a restored identify goes before a newer one', async () => {
+      storeKept({})
+      helloAnswer['sdk.profiles.v1'] = false
+      const { identify, init } = await importPug()
+      init('project-id', GRANTED)
+      await identify('user-2')
+      expect(keptIds()).toEqual(['user-1', 'user-2'])
+
+      helloAnswer['sdk.profiles.v1'] = true
+      helloChanged()
+      await settle()
+
+      expect(sentIds()).toEqual(['user-1', 'user-2'])
+      expect(sent(0).anonymousId).toBe('anon-old')
+      expect(sent(1).anonymousId).toBe('anonymous-id')
+      expect(localStorage.getItem(KEPT)).toBeNull()
+    })
+
+    it('the call behind a restored identify goes without the id it landed with', async () => {
+      storeKept({}, {})
+      const { init } = await importPug()
+      init('project-id', GRANTED)
+      await settle()
+
+      expect(sentIds()).toEqual(['user-1', 'user-2'])
+      expect(sent(0).anonymousId).toBe('anon-old')
+      expect(sent(1).anonymousId).toBe('')
+      expect(markIdentified).not.toHaveBeenCalled()
+      expect(localStorage.getItem(KEPT)).toBeNull()
+    })
+
+    it('a restored identify answered unimplemented stays first, stored without sent', async () => {
+      const err = await unimplemented()
+      unaryCallSpy.mockImplementationOnce(() => Promise.reject(err))
+      helloSpies.recheck.mockImplementationOnce(async () => false)
+      storeKept({})
+      helloAnswer['sdk.profiles.v1'] = false
+      const { identify, init } = await importPug()
+      init('project-id', GRANTED)
+      await identify('user-2')
+
+      helloAnswer['sdk.profiles.v1'] = true
+      helloChanged()
+      await settle()
+      expect(keptIds()).toEqual(['user-1', 'user-2'])
+      expect(kept()?.calls[0]).not.toHaveProperty('sent')
+
+      helloChanged()
+      await settle()
+      expect(sentIds()).toEqual(['user-1', 'user-1', 'user-2'])
+      expect(localStorage.getItem(KEPT)).toBeNull()
+    })
+
+    it('identify sends use keepalive', async () => {
+      const { identify, init } = await importPug()
+      init('project-id', GRANTED)
+
+      await identify('user-1')
+
+      expect(unaryCallSpy.mock.calls[0][5]).toBe(true)
+    })
+
+    it('init() restores the stored calls once per client', async () => {
+      const err = await unimplemented()
+      let answer = (_: unknown) => {}
+      unaryCallSpy.mockImplementationOnce(() => new Promise((_, reject) => (answer = reject)))
+      helloSpies.recheck.mockImplementationOnce(async () => false)
+      storeKept({})
+      const { init } = await importPug()
+      init('project-id', GRANTED)
+      await settle()
+      expect(sentIds()).toEqual(['user-1'])
+
+      init('project-id', GRANTED)
+      answer(err)
+      await settle()
+
+      // Still first and stored: the second init() left the call in flight alone.
+      expect(keptIds()).toEqual(['user-1'])
+      expect(kept()?.calls[0]).not.toHaveProperty('sent')
+    })
+
+    it('re-granting consent restores nothing', async () => {
+      const { init, optInTracking, setTrackingConsent } = await importPug()
+      init('project-id', GRANTED)
+      setTrackingConsent('cookieless')
+      storeKept({})
+
+      optInTracking()
+      await settle()
+
+      expect(unaryCallSpy).not.toHaveBeenCalled()
+      expect(keptIds()).toEqual(['user-1'])
+    })
+
+    it('dryRun leaves a stored identify alone', async () => {
+      storeKept({})
+      const stored = localStorage.getItem(KEPT)
+      const { destroy, init } = await importPug()
+      init('project-id', { ...GRANTED, dryRun: true })
+      await settle()
+      destroy()
+
+      expect(unaryCallSpy).not.toHaveBeenCalled()
+      expect(localStorage.getItem(KEPT)).toBe(stored)
+    })
+
+    it('a format-2 value survives a load', async () => {
+      const raw = JSON.stringify({ format: 2, calls: [{ anything: true }] })
+      localStorage.setItem(KEPT, raw)
+      const { init } = await importPug()
+
+      init('project-id', GRANTED)
+      await settle()
+
+      expect(unaryCallSpy).not.toHaveBeenCalled()
+      expect(localStorage.getItem(KEPT)).toBe(raw)
+    })
+
+    it('reset() removes the stored identify', async () => {
+      helloAnswer['sdk.profiles.v1'] = false
+      const { identify, init, reset } = await importPug()
+      init('project-id', GRANTED)
+      await identify('user-1')
+
+      reset()
+
+      expect(localStorage.getItem(KEPT)).toBeNull()
+    })
+
+    it('an opt-out removes the stored identify', async () => {
+      helloAnswer['sdk.profiles.v1'] = false
+      const { identify, init, optOutTracking } = await importPug()
+      init('project-id', GRANTED)
+      await identify('user-1')
+
+      optOutTracking()
+
+      expect(localStorage.getItem(KEPT)).toBeNull()
+    })
+
+    it('leaving granted for cookieless drops the stored identify', async () => {
+      helloAnswer['sdk.profiles.v1'] = false
+      const { identify, init, setTrackingConsent } = await importPug()
+      init('project-id', GRANTED)
+      await identify('user-1')
+
+      setTrackingConsent('cookieless')
+
+      expect(localStorage.getItem(KEPT)).toBeNull()
+    })
+
+    it('a recorded denial at init drops the stored identify', async () => {
+      const { destroy, init, optOutTracking } = await importPug()
+      init('project-id', DENIED_BY_CHOICE)
+      optOutTracking()
+      destroy()
+      storeKept({})
+
+      init('project-id', DENIED_BY_CHOICE)
+      await settle()
+
+      expect(localStorage.getItem(KEPT)).toBeNull()
+      expect(unaryCallSpy).not.toHaveBeenCalled()
+    })
+
+    it('a denial by default at init drops the stored identify', async () => {
+      storeKept({})
+      const { init } = await importPug()
+
+      init('project-id', { ...GRANTED, trackingConsent: 'denied' })
+      await settle()
+
+      expect(localStorage.getItem(KEPT)).toBeNull()
+    })
+
+    it('cookieless reads nothing and stores nothing', async () => {
+      const getItem = spyOnStorage('getItem')
+      const setItem = spyOnStorage('setItem')
+      const { identify, init } = await importPug()
+      init('project-id', { ...GRANTED, trackingConsent: 'cookieless' })
+
+      await identify('user-1')
+
+      expect(getItem.mock.calls.filter(([key]) => key === KEPT)).toEqual([])
+      expect(setItem.mock.calls.filter(([key]) => key === KEPT)).toEqual([])
+    })
+
+    it('destroy() keeps the stored identify', async () => {
+      helloAnswer['sdk.profiles.v1'] = false
+      const { destroy, identify, init } = await importPug()
+      init('project-id', GRANTED)
+      await identify('user-1')
+
+      destroy()
+
+      expect(keptIds()).toEqual(['user-1'])
+      expect(logSpies.debug).toHaveBeenCalledWith('destroy() kept identify() for the next init().')
+    })
+
+    it('an answer after destroy() changes nothing', async () => {
+      let land = () => {}
+      unaryCallSpy.mockImplementationOnce(() => new Promise<object>(resolve => (land = () => resolve({}))))
+      const { destroy, identify, init } = await importPug()
+      init('project-id', GRANTED)
+      void identify('user-1')
+      await settle()
+      const stored = localStorage.getItem(KEPT)
+      destroy()
+      logSpies.debug.mockClear()
+
+      land()
+      await settle()
+
+      expect(markIdentified).not.toHaveBeenCalled()
+      expect(localStorage.getItem(KEPT)).toBe(stored)
+      expect(logSpies.debug).not.toHaveBeenCalled()
+    })
+
+    it('throwing storage falls back to memory', async () => {
+      const setItem = localStorage.setItem.bind(localStorage)
+      spyOnStorage('setItem').mockImplementation((key, value) => {
+        if (key === KEPT) {
+          throw new Error('QuotaExceededError')
+        }
+        setItem(key, value)
+      })
+      helloAnswer['sdk.profiles.v1'] = false
+      const { identify, init } = await importPug()
+      init('project-id', GRANTED)
+      await identify('user-1')
+
+      helloAnswer['sdk.profiles.v1'] = true
+      helloChanged()
+      await settle()
+
+      expect(sentIds()).toEqual(['user-1'])
+    })
   })
 })
 

@@ -120,6 +120,30 @@ export const connectHeaders = (apiKey: string): Record<string, string> => ({
   'x-api-key': apiKey,
 })
 
+// Browsers refuse keepalive bodies, and sendBeacon payloads, above 64 KiB in flight per page.
+const KEEPALIVE_BODY_LIMIT = 64 * 1024
+
+export const supportsKeepalive = () => typeof Request !== 'undefined' && 'keepalive' in Request.prototype
+
+// The page's own keepalive bodies in flight: the farewell flush's and identify()'s, under one counter,
+// since the browser's budget is the page's. It rejects asynchronously, after the caller has committed,
+// so a body our own requests would push over the limit is refused here instead, while the caller can
+// still choose. Other scripts' requests share the budget too; only a rejection can catch those.
+let keepaliveBytesInFlight = 0
+
+/** Reserves `bytes` of the page's keepalive budget; false when they don't fit. */
+export const reserveKeepalive = (bytes: number): boolean => {
+  if (!supportsKeepalive() || keepaliveBytesInFlight + bytes > KEEPALIVE_BODY_LIMIT) {
+    return false
+  }
+  keepaliveBytesInFlight += bytes
+  return true
+}
+
+export const releaseKeepalive = (bytes: number): void => {
+  keepaliveBytesInFlight -= bytes
+}
+
 /**
  * Runs one request under a timeout and turns every transport failure into an {@link RpcError}. A
  * timeout aborts the signal (deadline_exceeded) and a network-level rejection throws TypeError
@@ -161,13 +185,22 @@ export const unaryCall = async <I extends DescMessage, O extends DescMessage>(
   method: DescMethodUnary<I, O>,
   message: MessageShape<I>,
   timeoutMs: number = DEFAULT_TIMEOUT_MS,
+  keepalive = false,
 ): Promise<MessageShape<O>> => {
   const url = `${endpoint.replace(/\/+$/, '')}/${method.parent.typeName}/${method.name}`
   // Serialized outside the request: a toBinary failure is permanent, and wrapping it there would
   // mislabel it a network drop.
   const body = toBinary(method.input, message)
+  // A keepalive request finishes after the page closes. One that doesn't fit the budget goes without.
+  const kept = keepalive && reserveKeepalive(body.byteLength)
   return request(timeoutMs, async signal => {
-    const res = await fetch(url, { method: 'POST', headers: connectHeaders(apiKey), body, signal })
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: connectHeaders(apiKey),
+      body,
+      signal,
+      ...(kept && { keepalive: true, credentials: 'omit' as const }),
+    })
     if (!res.ok) {
       throw await errorFromResponse(res, method.name)
     }
@@ -178,6 +211,10 @@ export const unaryCall = async <I extends DescMessage, O extends DescMessage>(
       throw new Error(`RPC ${method.name}: expected a protobuf response but got content-type "${contentType}"`)
     }
     return fromBinary(method.output, new Uint8Array(await res.arrayBuffer()))
+  }).finally(() => {
+    if (kept) {
+      releaseKeepalive(body.byteLength)
+    }
   })
 }
 

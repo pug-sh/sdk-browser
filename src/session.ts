@@ -41,6 +41,8 @@ let tabId = ''
 let lastHeartbeat = 0
 let lastPersistMs = 0
 let fallbackSessionId = ''
+// This page's tab id when the registry isn't armed for it.
+let pageTabId = ''
 let onPageHide: (() => void) | null = null
 // Retained at module scope because consent became runtime-mutable with setTrackingConsent(): gating
 // only at configure time would guard creation and leave every later write open.
@@ -217,6 +219,14 @@ const releaseTabRegistry = ({ purge }: { purge: boolean }): boolean => {
   tabId = ''
   lastHeartbeat = 0
   return released
+}
+
+/** This page's id in the tab registry, or an id of its own when the registry isn't armed. */
+export const currentTabId = (): string => {
+  if (!tabId && !pageTabId) {
+    pageTabId = Math.random().toString(36).slice(2)
+  }
+  return tabId || pageTabId
 }
 
 /**

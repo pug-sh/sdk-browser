@@ -1,4 +1,5 @@
 import { create } from '@bufbuild/protobuf'
+import { uuidv7 } from 'uuidv7'
 import {
   type AutoCaptureConfig,
   type AutoCaptureController,
@@ -9,6 +10,7 @@ import { type BatchOptions, createBatchedTransport, type PurgeResult } from './b
 import { type CrossSubdomainConfig, createCookieLayer } from './cookie.js'
 import { IdentifyRequestSchema, ProfilesSDKService } from './gen/sdk/profiles/v1/profiles_pb.js'
 import { createHello, type Hello } from './hello.js'
+import { createKeptStore, type KeptCall, type KeptStore } from './kept-identify.js'
 import { log, setDebugLogging } from './logger.js'
 import { initUserAgentData } from './parsers.js'
 import { createPersistentStore, type PersistentStore } from './persistence.js'
@@ -18,6 +20,7 @@ import {
   destroyProfile,
   getAnonymousId,
   isIdentified,
+  landedInStore,
   markIdentified,
   resolveDistinctId,
 } from './profile.js'
@@ -25,6 +28,7 @@ import { GrpcCode, ONE_SHOT_TIMEOUT_MS, RpcError, unaryCall } from './rpc.js'
 import {
   clearSession,
   configureSession,
+  currentTabId,
   destroySession,
   onConsentGranted,
   resetIdentity,
@@ -55,6 +59,7 @@ import {
   DEVICE_ID_KEY,
   isAutomatedBrowser,
   isAutomationSuppressed,
+  makeStorageKey,
   reservedPrefixOf,
   safeStringify,
   setAutomationSuppressed,
@@ -147,9 +152,10 @@ export interface InitOptions {
    * Lowering it applies to existing visitors too: a stored deadline is clamped to the current
    * window on the next write, so tightening retention reaches the population that matters.
    *
-   * Not covered: the outbound event queue and the tab-liveness registry, which stay on raw
-   * `localStorage`. Neither is a path identity survives a withdrawal on: the registry is cleared by
-   * every consent teardown, and the queue by every teardown that *reduces* consent (leaving
+   * Not covered: the outbound event queue, the identify() calls kept for the server, and the
+   * tab-liveness registry, which stay on raw `localStorage`. None is a path identity survives a
+   * withdrawal on: the registry and the kept calls are cleared by every consent teardown (the kept
+   * calls by `reset()` too), and the queue by every teardown that *reduces* consent (leaving
    * `'granted'`, or landing on `'denied'`); it survives only a transition that does neither: a
    * re-assert of an unchanged cookieless state (identity-free events by construction), or a
    * `'denied'` to `'cookieless'` thaw, where the entry to `'denied'` already emptied it. `reset()`
@@ -195,11 +201,14 @@ export type {
   TrackingConsentConfig,
 }
 
-/** One identify() call, from when it is made until it lands: what it sends, and its number. */
+/**
+ * This page's record of an identify() call it holds, beside the stored call: its number, the
+ * identityEpoch it entered the page under, and the anonymous id it was made under.
+ */
 interface PendingIdentify {
-  readonly externalId: string
-  readonly traits: Record<string, JsonValue> | undefined
   readonly call: number
+  readonly epoch: number
+  readonly madeUnder: string
 }
 
 interface PugState {
@@ -210,8 +219,15 @@ interface PugState {
   readonly dryRun: boolean
   readonly autoCapture: AutoCaptureController
   readonly trackingConsent: TrackingConsentController
-  /** The latest identify() Hello is holding. A newer call replaces it; it is sent when the hold ends. */
-  heldIdentify: PendingIdentify | null
+  /**
+   * The identify() calls held for the server, stored when made so a reload or a closed tab keeps them:
+   * one an earlier page left goes first, and the latest waits behind it. A newer call replaces the latest.
+   */
+  readonly kept: KeptStore
+  /** This page's records of the calls it holds, by call id. */
+  readonly mine: Map<string, PendingIdentify>
+  /** The anonymous ids an identify() landed under on this page: a later call made under one goes without it. */
+  readonly landed: Set<string>
   /** Numbers identify() calls: only the latest is kept, and none undoes a later one that landed first. */
   identifyCalls: number
   /** The number of the identify() call applied last; an earlier call that lands after it is not applied. */
@@ -249,8 +265,9 @@ const startHello = (current: PugState): void => {
 
 /** reset() and consent leaving granted: a held identify(), or one still waiting for Hello, belongs to the identity just removed. */
 const dropPendingIdentify = (current: PugState): void => {
-  current.heldIdentify = null
+  current.mine.clear()
   current.identityEpoch += 1
+  current.kept.save([])
 }
 
 // Hello answered or was asked again: queued events go out if they may, and so does the held
@@ -260,11 +277,7 @@ const onHelloChange = (current: PugState): void => {
     return
   }
   current.transport.resume()
-  const held = current.heldIdentify
-  if (held && current.hello.may('sdk.profiles.v1')) {
-    current.heldIdentify = null
-    void sendIdentify(current, held)
-  }
+  void sendNext(current)
 }
 
 /**
@@ -467,7 +480,9 @@ export const init = (projectId: string, options: InitOptions) => {
     dryRun: options.dryRun ?? false,
     autoCapture,
     trackingConsent,
-    heldIdentify: null,
+    kept: createKeptStore(makeStorageKey(projectId, 'kept_identify')),
+    mine: new Map(),
+    landed: new Set(),
     identifyCalls: 0,
     appliedIdentifyCall: 0,
     identityEpoch: 0,
@@ -494,6 +509,8 @@ export const init = (projectId: string, options: InitOptions) => {
   // persistence the value is a per-load placeholder, and purging on that mints a new identity every
   // load. @see docs/design-notes/pug.md#non-granted-init
   if (!state.trackingConsent.isGranted()) {
+    // A stored identify() goes wherever the queue goes for consent: denied by choice or by default.
+    state.kept.save([])
     if (state.trackingConsent.isAuthoritative()) {
       // purgePersistedIdentity() drops the queue first, so it is not purged separately here.
       // init() returns void, so this outcome must not be left to be inferred from per-key errors: a
@@ -530,6 +547,9 @@ export const init = (projectId: string, options: InitOptions) => {
     }
   }
 
+  if (state.trackingConsent.isGranted() && !state.dryRun) {
+    restoreKept(state)
+  }
   state.autoCapture.setDesired(options.autoCapture)
 
   log.debug('Initialized.')
@@ -775,6 +795,10 @@ export const destroy = () => {
   }
   // After the transport, whose farewell beacon asks Hello whether it may go out.
   state.hello.destroy()
+  const kept = state.trackingConsent.isGranted() ? state.kept.load() : []
+  if (kept !== 'foreign' && kept.length > 0) {
+    log.debug('destroy() kept identify() for the next init().')
+  }
 
   destroySession()
   destroyProfile()
@@ -880,10 +904,35 @@ export const identify = async (externalId: string, traits?: Record<string, JsonV
       return
     }
 
-    // The latest call stands from when it is made, as on Android: it replaces a kept one at once, so a
-    // Hello settle before this call is kept or goes out doesn't send the call it replaced.
-    state.heldIdentify = null
-    await sendIdentify(state, { externalId, traits, call: ++state.identifyCalls })
+    // Stored as the latest from when it is made, replacing a kept one at once, so a Hello settle before
+    // it goes out doesn't send the call it replaced, and a reload or a closed tab doesn't lose it.
+    const current = state
+    const anonymousId = getAnonymousId()
+    const landed = landedUnder(current, anonymousId)
+    let deviceId = ''
+    if (!landed) {
+      try {
+        deviceId = localStorage.getItem(DEVICE_ID_KEY) ?? ''
+      } catch (err) {
+        log.warn('localStorage access failed for device ID, skipping push device linking:', err)
+      }
+    }
+    const call: KeptCall = {
+      id: uuidv7(),
+      externalId,
+      traits: traits ?? {},
+      anonymousId: landed ? '' : anonymousId,
+      ...(deviceId && { deviceId }),
+      tab: currentTabId(),
+    }
+    current.mine.set(call.id, { call: ++current.identifyCalls, epoch: current.identityEpoch, madeUnder: anonymousId })
+    keepLatest(current, call)
+    await current.hello.ready()
+    if (state !== current || !current.mine.has(call.id)) {
+      log.debug('identify() dropped: reset(), destroy() or a consent change ran while it waited for the server.')
+      return
+    }
+    await sendNext(current)
   } catch (err) {
     // Don't interpolate externalId: it is frequently PII (email, account id).
     log.error('Unexpected error in identify():', err)
@@ -891,53 +940,114 @@ export const identify = async (externalId: string, traits?: Record<string, JsonV
 }
 
 /**
- * Sends one identify() call once Hello says identifies may run (spec 9.3), and never throws. The first
- * answer is awaited, within Hello's own deadline; while Hello holds, the latest call waits in memory and
- * goes out when the hold ends. After each wait, the server's answer included, what ran meanwhile is
- * checked again, and a call that lands is applied unless a later one landed first, as on Android.
- *
- * identify() calls it after its own checks, and onHelloChange calls it again for a kept call. Not through
- * identify(): its checks would pass again unchanged, since consent leaving 'granted' drops a kept call,
- * but it would number the call as a new one, and a re-send is the same call. The consent, identity and
- * gate checks here are the ones a re-send must meet again.
+ * Whether an identify() has landed under `id`: this page's own landings, the identity it holds, or
+ * the stored profile read again, which another tab's landing reaches. "" marks a call stored after
+ * its id had landed. A call that goes out sends its anonymous id and device id only while not.
  */
-const sendIdentify = async (current: PugState, identify: PendingIdentify): Promise<void> => {
+const landedUnder = (current: PugState, id: string): boolean =>
+  id === '' || current.landed.has(id) || (id === getAnonymousId() && isIdentified()) || landedInStore(id)
+
+/** Stores `call` as the latest: it replaces the one before it, unless that one was restored, which goes first. */
+const keepLatest = (current: PugState, call: KeptCall): void => {
+  const calls = current.kept.load()
+  const restored = calls !== 'foreign' && calls[0]?.restored ? [calls[0]] : []
+  if (calls !== 'foreign') {
+    for (const old of calls) {
+      // A replaced call already out keeps its record: its answer still decides the link.
+      if (!old.restored && !old.sent) {
+        current.mine.delete(old.id)
+      }
+    }
+  }
+  current.kept.save([...restored, call])
+}
+
+/**
+ * The calls an earlier page left come back at init, once per client: each is this tab's now, and the
+ * first goes before any other. A call that page had already sent is left to its keepalive request,
+ * never sent again.
+ */
+const restoreKept = (current: PugState): void => {
+  const calls = current.kept.load()
+  if (calls === 'foreign' || calls.length === 0) {
+    return
+  }
+  const tab = currentTabId()
+  const claimed = calls
+    .filter(call => !call.sent)
+    .map((call, i): KeptCall => ({ ...call, tab, ...(i === 0 && { restored: true as const }) }))
+  for (const call of claimed) {
+    current.mine.set(call.id, { call: 0, epoch: current.identityEpoch, madeUnder: call.anonymousId })
+  }
+  current.kept.save(claimed)
+  if (claimed.length > 0) {
+    log.debug('identify() from an earlier page waits for the server.')
+    void current.hello.ready().then(() => sendNext(current))
+  }
+}
+
+/** Removes a call that landed or failed, and this page's record of it. */
+const settleKept = (current: PugState, id: string): void => {
+  current.mine.delete(id)
+  const calls = current.kept.load()
+  if (calls !== 'foreign' && calls.some(call => call.id === id)) {
+    current.kept.save(calls.filter(call => call.id !== id))
+  }
+}
+
+/**
+ * A landed call becomes the identity's external id unless a reset(), destroy() or consent change ran
+ * since it entered the page, a later call landed first, or it was made under an anonymous id this page
+ * doesn't hold, as one an earlier page restored may be: that one links its history on the server only.
+ */
+const applyLanded = (current: PugState, call: KeptCall, record: PendingIdentify): void => {
+  if (record.epoch !== current.identityEpoch || !current.trackingConsent.isGranted()) {
+    log.debug('identify() was not applied: reset(), destroy() or a consent change ran while it was in flight.')
+  } else if (record.call < current.appliedIdentifyCall) {
+    log.debug('identify() was not applied: a later identify() landed first.')
+  } else if (record.madeUnder !== '' && record.madeUnder === getAnonymousId()) {
+    // Applied even when a newer call is still out: that one may yet fail or be kept.
+    markIdentified(call.externalId)
+    current.appliedIdentifyCall = record.call
+  }
+}
+
+const unsent = ({ sent: _, ...call }: KeptCall): KeptCall => call
+
+/**
+ * Sends the identify() that is next, and never throws: the first stored call, when this tab owns it,
+ * it isn't out already, and Hello says identifies may run (spec 9.3). It is marked sent first, so no
+ * other tab sends it again. Once destroy() has run, its answer changes nothing at all.
+ *
+ * Answered unimplemented, the server may have changed under the page: Hello is asked again, and if it
+ * now holds, or brought no fresh answer, the call stays stored, unsent, and goes again once Hello next
+ * settles. A reset(), consent change or newer call meanwhile has already dropped it.
+ */
+const sendNext = async (current: PugState): Promise<void> => {
   try {
-    const epoch = current.identityEpoch
-    const stillCurrent = () =>
-      state === current && current.identityEpoch === epoch && current.trackingConsent.isGranted()
-    await current.hello.ready()
-    if (!stillCurrent()) {
-      log.debug('identify() dropped: reset(), destroy() or a consent change ran while it waited for the server.')
+    if (state !== current || !current.trackingConsent.isGranted()) {
       return
     }
-    if (!current.hello.may('sdk.profiles.v1')) {
-      // Only the latest call is kept: one made while this one waited is decided after it.
-      if (identify.call === current.identifyCalls) {
-        current.heldIdentify = identify
-      } else {
-        log.debug('identify() dropped: a later identify() was called while it waited for the server.')
-      }
+    const calls = current.kept.load()
+    const call = calls === 'foreign' ? undefined : calls[0]
+    if (
+      !call ||
+      calls === 'foreign' ||
+      call.sent ||
+      call.tab !== currentTabId() ||
+      !current.hello.may('sdk.profiles.v1')
+    ) {
       return
     }
-
-    const firstIdentify = !isIdentified()
-    let deviceId = ''
-    if (firstIdentify) {
-      try {
-        deviceId = localStorage.getItem(DEVICE_ID_KEY) ?? ''
-      } catch (err) {
-        log.warn('localStorage access failed for device ID, skipping push device linking:', err)
-      }
-    }
-
+    current.kept.save([{ ...call, sent: true }, ...calls.slice(1)])
+    const record = current.mine.get(call.id) ?? { call: 0, epoch: current.identityEpoch, madeUnder: call.anonymousId }
+    const landed = landedUnder(current, call.anonymousId)
     const req = create(IdentifyRequestSchema, {
-      externalId: identify.externalId,
-      traits: identify.traits,
-      ...(firstIdentify && { anonymousId: getAnonymousId() }),
-      ...(deviceId && { deviceId }),
+      externalId: call.externalId,
+      ...(Object.keys(call.traits).length > 0 && { traits: call.traits as Record<string, JsonValue> }),
+      ...(!landed && { anonymousId: call.anonymousId }),
+      ...(!landed && call.deviceId && { deviceId: call.deviceId }),
     })
-
     try {
       await unaryCall(
         current.config.endpoint,
@@ -945,33 +1055,25 @@ const sendIdentify = async (current: PugState, identify: PendingIdentify): Promi
         ProfilesSDKService.method.identify,
         req,
         ONE_SHOT_TIMEOUT_MS,
+        true,
       )
-      if (!stillCurrent()) {
-        log.debug('identify() was not applied: reset(), destroy() or a consent change ran while it was in flight.')
-      } else if (identify.call < current.appliedIdentifyCall) {
-        log.debug('identify() was not applied: a later identify() landed first.')
-      } else {
-        // Applied even when a newer call is still out: that one may yet fail or be kept.
-        markIdentified(identify.externalId)
-        current.appliedIdentifyCall = identify.call
-      }
     } catch (err) {
-      // Answered unimplemented: the server may have changed under the page. Hello is asked again,
-      // and if it now holds, so does this call, unless a newer identify() was called meanwhile, sent
-      // or kept. So it does when the re-ask brings no fresh answer, since the last one is what the
-      // unimplemented just contradicted: the call then goes again once Hello next settles. A reset(),
-      // destroy() or consent change meanwhile drops it at debug, as Android does: an expected race.
+      if (state !== current) {
+        return
+      }
       if (err instanceof RpcError && err.code === GrpcCode.Unimplemented) {
         const fresh = await current.hello.recheck()
+        if (state !== current) {
+          return
+        }
         if (!fresh || !current.hello.may('sdk.profiles.v1')) {
-          if (!stillCurrent()) {
+          const now = current.kept.load()
+          if (now !== 'foreign' && now.some(kept => kept.id === call.id)) {
+            current.kept.save(now.map(kept => (kept.id === call.id ? unsent(kept) : kept)))
+          } else {
             log.debug(
               'identify() dropped: reset(), destroy() or a consent change ran while the server was asked again.',
             )
-          } else if (identify.call === current.identifyCalls) {
-            current.heldIdentify = identify
-          } else {
-            log.debug('identify() dropped: a later identify() was called while the server was asked again.')
           }
           return
         }
@@ -979,7 +1081,19 @@ const sendIdentify = async (current: PugState, identify: PendingIdentify): Promi
       // The server is the sole validator by design, so a rejection here is the only signal that a
       // trait or externalId was invalid. Surfaced as-is, since RpcError carries the server's message.
       log.error('Failed to identify:', err)
+      settleKept(current, call.id)
+      await sendNext(current)
+      return
     }
+    if (state !== current) {
+      return
+    }
+    if (req.anonymousId) {
+      current.landed.add(req.anonymousId)
+    }
+    applyLanded(current, call, record)
+    settleKept(current, call.id)
+    await sendNext(current)
   } catch (err) {
     // Don't interpolate externalId: it is frequently PII (email, account id).
     log.error('Unexpected error in identify():', err)

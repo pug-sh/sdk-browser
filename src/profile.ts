@@ -96,6 +96,14 @@ export const getAnonymousId = (): string => {
 
 export const isIdentified = (): boolean => externalId !== ''
 
+/**
+ * Whether the stored profile, read again now, has `id` with an external id. The cache above holds this
+ * page's view only, so this is how a page learns that another tab's identify() landed under `id`; in
+ * cross-subdomain mode the read goes through the shared cookie and sees a sibling subdomain's too.
+ */
+export const landedInStore = (id: string): boolean =>
+  !!store && store.getItem(storageKey) === id && !!store.getItem(externalIdKey)
+
 export const markIdentified = (id: string): void => {
   externalId = id
   if (store && !store.setItem(externalIdKey, id)) {

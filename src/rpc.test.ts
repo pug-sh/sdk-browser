@@ -1,8 +1,14 @@
 import { create, toBinary } from '@bufbuild/protobuf'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { BatchCreateRequestSchema, BatchCreateResponseSchema, EventsService } from './gen/sdk/events/v1/events_pb.js'
+import {
+  BatchCreateRequestSchema,
+  BatchCreateResponseSchema,
+  EventSchema,
+  EventsService,
+} from './gen/sdk/events/v1/events_pb.js'
 import { log } from './logger.js'
 import { getJson, RpcError, unaryCall } from './rpc.js'
+import { createTransport } from './transport.js'
 
 const ENDPOINT = 'https://api.example.com'
 const API_KEY = 'test-key'
@@ -318,5 +324,63 @@ describe('getJson', () => {
     expect(err).toBeInstanceOf(Error)
     expect(err).not.toBeInstanceOf(RpcError)
     expect((err as Error).message).toContain('text/html')
+  })
+})
+
+describe('the keepalive budget', () => {
+  // `'keepalive' in Request.prototype` is how keepalive fetch support is detected.
+  const KeepaliveRequest = class {
+    get keepalive() {
+      return true
+    }
+  }
+  const event = (bytes: number) => create(EventSchema, { kind: 'x'.repeat(bytes) })
+  const tick = () => new Promise(resolve => setTimeout(resolve, 0))
+
+  beforeEach(() => {
+    vi.stubGlobal('Request', KeepaliveRequest)
+  })
+
+  it("an identify that doesn't fit the keepalive budget goes without it", async () => {
+    let finishFlush = () => {}
+    fetchMock.mockImplementationOnce(
+      () => new Promise<Response>(resolve => (finishFlush = () => resolve(new Response(null)))),
+    )
+    expect(createTransport(ENDPOINT, API_KEY).beacon([event(60_000)])).toBe(true)
+    fetchMock.mockResolvedValueOnce(okResponse())
+
+    await unaryCall(
+      ENDPOINT,
+      API_KEY,
+      METHOD,
+      create(BatchCreateRequestSchema, { events: [event(10_000)] }),
+      undefined,
+      true,
+    )
+
+    expect(fetchMock.mock.calls[1][1].keepalive).toBeUndefined()
+    finishFlush()
+    await tick()
+  })
+
+  it("an identify in flight counts against the farewell flush's budget", async () => {
+    let land = () => {}
+    fetchMock.mockImplementationOnce(() => new Promise<Response>(resolve => (land = () => resolve(okResponse()))))
+    const identifying = unaryCall(
+      ENDPOINT,
+      API_KEY,
+      METHOD,
+      create(BatchCreateRequestSchema, { events: [event(40_000)] }),
+      undefined,
+      true,
+    )
+    expect(fetchMock.mock.calls[0][1].keepalive).toBe(true)
+    fetchMock.mockResolvedValue(new Response(null))
+
+    expect(createTransport(ENDPOINT, API_KEY).beacon([event(40_000)])).toBe(false)
+    land()
+    await identifying
+    expect(createTransport(ENDPOINT, API_KEY).beacon([event(40_000)])).toBe(true)
+    await tick()
   })
 })
