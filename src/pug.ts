@@ -231,8 +231,11 @@ interface PugState {
   readonly mine: Map<string, PendingIdentify>
   /** The anonymous ids an identify() landed under on this page: a later call made under one goes without it. */
   readonly landed: Set<string>
-  /** Calls this page has out: their records stay until their answers, whatever another tab stores. */
-  readonly sending: Set<string>
+  /**
+   * Calls this page has out, each as this page stored it when marking it sent: their records stay until
+   * their answers, whatever another tab stores.
+   */
+  readonly sending: Map<string, KeptCall>
   /** Calls this page took over from a gone tab, still inside CLAIM_SETTLE_MS: none goes until its claim holds. */
   readonly settling: Set<string>
   /** Keeps this page's stored calls in step with other tabs'; removed by destroy(). */
@@ -493,7 +496,7 @@ export const init = (projectId: string, options: InitOptions) => {
     kept: createKeptStore(keptKey),
     mine: new Map(),
     landed: new Set(),
-    sending: new Set(),
+    sending: new Map(),
     settling: new Set(),
     onStorage: null,
     identifyCalls: 0,
@@ -1045,8 +1048,19 @@ const reconcileKept = (current: PugState): void => {
   if (state !== current) {
     return
   }
-  const calls = current.kept.load()
+  let calls = current.kept.load()
   const tab = currentTabId()
+  // A tab that lost this one's registry entry takes it for gone, and can claim a call this page has out
+  // from a read made before the sent mark: unsent in that claim, it would go again when the claim's window
+  // ends. This page writes back the record it stored, inside that window. A claim marked sent is not
+  // written over: the other tab has the call out too, and two write-backs would answer each other.
+  const claimedOut = (call: KeptCall): KeptCall | undefined =>
+    call.tab !== tab && !call.sent ? current.sending.get(call.id) : undefined
+  if (calls !== 'foreign' && calls.some(claimedOut)) {
+    calls = calls.map(call => claimedOut(call) ?? call)
+    current.kept.save(calls)
+    touchTab()
+  }
   for (const id of [...current.mine.keys()]) {
     if (!current.sending.has(id) && (calls === 'foreign' || !calls.some(call => call.id === id && call.tab === tab))) {
       current.mine.delete(id)
@@ -1111,8 +1125,9 @@ const sendNext = async (current: PugState): Promise<void> => {
     ) {
       return
     }
-    current.kept.save([{ ...call, sent: true }, ...calls.slice(1)])
-    current.sending.add(call.id)
+    const out: KeptCall = { ...call, sent: true }
+    current.kept.save([out, ...calls.slice(1)])
+    current.sending.set(call.id, out)
     touchTab()
     const record = current.mine.get(call.id) ?? { call: 0, epoch: current.identityEpoch, madeUnder: call.anonymousId }
     const landed = landedUnder(current, call.anonymousId)

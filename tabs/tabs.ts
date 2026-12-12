@@ -59,8 +59,19 @@ const fakeServer = async (context: BrowserContext) => {
   return server
 }
 
-const openTab = async (context: BrowserContext): Promise<Page> => {
+const openTab = async (context: BrowserContext, unlisted = false): Promise<Page> => {
   const page = await context.newPage()
+  if (unlisted) {
+    // Its registry entry never lands, as when another tab's write at the same moment overwrote it.
+    await page.addInitScript(key => {
+      const setItem = Storage.prototype.setItem
+      Storage.prototype.setItem = function (this: Storage, name: string, value: string) {
+        if (name !== key) {
+          setItem.call(this, name, value)
+        }
+      }
+    }, TABS)
+  }
   await page.goto('/page.html')
   await page.evaluate(project => {
     const pug = (window as unknown as { pug: Pug }).pug
@@ -184,4 +195,30 @@ test('the latest in one tab waits for the restored call in another', async ({ co
   expect(server.identifies).toHaveLength(2)
   expect(server.identifies[0]).toContain('user-1')
   expect(server.identifies[1]).toContain('user-2')
+})
+
+// A tab whose registry entry was lost looks gone to the others, and one claims the call it has out from a
+// read made before its sent mark. The owner claims it back inside the claim's window, so a send slower
+// than the window still goes once. Three rounds, since the stale read comes in most rounds, not all.
+test('a send slower than the claim window goes once from a tab another took for gone', async ({ browser }) => {
+  for (let round = 0; round < 3; round++) {
+    const context = await browser.newContext({ baseURL: test.info().project.use.baseURL })
+    try {
+      const server = await fakeServer(context)
+      const a = await openTab(context, true)
+      await openTab(context)
+      server.holdIdentify()
+
+      const identifying = identify(a, 'user-1')
+      await a.waitForTimeout(400)
+      server.releaseIdentify()
+      await identifying
+      await settled(a)
+
+      expect(server.identifies.filter(body => body.includes('user-1'))).toHaveLength(1)
+      expect(await stored(a)).toBeNull()
+    } finally {
+      await context.close()
+    }
+  }
 })

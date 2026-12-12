@@ -1700,6 +1700,101 @@ describe('Hello', () => {
       expect(localStorage.getItem(KEPT)).toBeNull()
     })
 
+    // Two tabs that open together can lose one's registry entry. The other then takes that tab for gone,
+    // and can claim a call it has out from a read made before the sent mark: its write erases the mark.
+    const holdSend = () => {
+      const held = { land: () => {} }
+      unaryCallSpy.mockImplementationOnce(() => new Promise<object>(resolve => (held.land = () => resolve({}))))
+      return held
+    }
+    const writtenByOther = (...calls: Array<Record<string, unknown>>) => {
+      vi.mocked(isTabLive).mockImplementation(tab => tab === 'other')
+      if (calls.length === 0) {
+        localStorage.removeItem(KEPT)
+      } else {
+        localStorage.setItem(KEPT, JSON.stringify({ format: 1, calls }))
+      }
+      window.dispatchEvent(new StorageEvent('storage', { key: KEPT }))
+    }
+
+    it('a call this tab has out is claimed back from a tab that took this one for gone', async () => {
+      const held = holdSend()
+      const { identify, init } = await importPug()
+      init('project-id', GRANTED)
+      void identify('user-1')
+      await settle()
+      const out = kept()?.calls[0]
+
+      writtenByOther({ ...out, tab: 'other', sent: undefined, restored: true })
+
+      // Exactly the record this tab stored: its tab, sent, and no restored mark.
+      expect(kept()?.calls).toEqual([out])
+      held.land()
+      await settle()
+      expect(sentIds()).toEqual(['user-1'])
+      expect(localStorage.getItem(KEPT)).toBeNull()
+    })
+
+    it('a claim back keeps the order and the calls this tab has not sent', async () => {
+      const held = holdSend()
+      storeKept({})
+      const { identify, init } = await importPug()
+      init('project-id', GRANTED)
+      await claimSettled()
+      await identify('user-2')
+      const [out, latest] = kept()?.calls ?? []
+
+      writtenByOther({ ...out, tab: 'other', sent: undefined }, { ...latest, tab: 'other' })
+
+      expect(kept()?.calls).toEqual([out, { ...latest, tab: 'other' }])
+      held.land()
+      await settle()
+      expect(sentIds()).toEqual(['user-1'])
+    })
+
+    it('a call this tab has out that another tab marked sent there is not written back', async () => {
+      const held = holdSend()
+      const { identify, init } = await importPug()
+      init('project-id', GRANTED)
+      void identify('user-1')
+      await settle()
+      const out = kept()?.calls[0]
+
+      writtenByOther({ ...out, tab: 'other' })
+
+      expect(kept()?.calls).toEqual([{ ...out, tab: 'other' }])
+      held.land()
+      await settle()
+    })
+
+    it("a call this tab hasn't sent that another tab claimed is left to that tab", async () => {
+      helloAnswer['sdk.profiles.v1'] = false
+      const { identify, init } = await importPug()
+      init('project-id', GRANTED)
+      await identify('user-1')
+      const waiting = kept()?.calls[0]
+
+      writtenByOther({ ...waiting, tab: 'other' })
+
+      expect(kept()?.calls).toEqual([{ ...waiting, tab: 'other' }])
+    })
+
+    it('a call this tab has out that another tab removed is not written back', async () => {
+      const held = holdSend()
+      const { identify, init } = await importPug()
+      init('project-id', GRANTED)
+      void identify('user-1')
+      await settle()
+
+      writtenByOther()
+
+      expect(localStorage.getItem(KEPT)).toBeNull()
+      held.land()
+      await settle()
+      expect(sentIds()).toEqual(['user-1'])
+      expect(localStorage.getItem(KEPT)).toBeNull()
+    })
+
     // A tab that held a call crashed: live at init, its entry goes stale afterwards.
     const crashedThenStale = async () => {
       let alive = true
