@@ -53,8 +53,9 @@ claim marked `sent` is another tab's own send, and two write-backs would answer 
 The owner marks a call `sent` before dispatch, and identify sends with `keepalive`, under the page's
 one keepalive budget, shared with the farewell flush (an identify that doesn't fit goes without it). A
 keepalive send the browser refuses as a TypeError goes again at once without keepalive, since a browser
-that won't preflight a keepalive request refuses it before sending it. A tab closed mid-send leaves its
-request to finish without it. A gone tab's `sent` call is removed by the takeover, not sent by the tab
+that won't preflight a keepalive request refuses it before sending it. A tab closed mid-send leaves a
+keepalive request to finish without it; a request sent without keepalive can be cut off with the page,
+and that call is then lost. A gone tab's `sent` call is removed by the takeover, not sent by the tab
 that took over. The cost: an answer nobody hears is lost, such as an `unimplemented` that would have
 kept the call. A call answered `unimplemented` while its tab is alive is stored again, unsent, and goes
 when Hello next settles.
