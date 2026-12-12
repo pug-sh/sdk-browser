@@ -1376,12 +1376,15 @@ describe('Hello', () => {
     })
 
     it('an identify in dryRun stores nothing', async () => {
+      // Held, a stored call would stay stored, and a later page would send it.
+      helloAnswer['sdk.profiles.v1'] = false
       const { identify, init } = await importPug()
       init('project-id', { ...GRANTED, dryRun: true })
 
       await identify('user-1')
 
       expect(localStorage.getItem(KEPT)).toBeNull()
+      expect(unaryCallSpy).not.toHaveBeenCalled()
     })
 
     it('a call made after an identify landed under its id is stored without it', async () => {
@@ -1487,10 +1490,10 @@ describe('Hello', () => {
       storeKept({})
 
       optInTracking()
-      await settle()
+      await claimSettled()
 
       expect(unaryCallSpy).not.toHaveBeenCalled()
-      expect(keptIds()).toEqual(['user-1'])
+      expect(kept()?.calls).toEqual([expect.objectContaining({ externalId: 'user-1', tab: 'gone' })])
     })
 
     it('dryRun leaves a stored identify alone', async () => {
@@ -1633,7 +1636,8 @@ describe('Hello', () => {
       storeKept({})
       const { init } = await importPug()
       init('project-id', GRANTED)
-      // Another tab, live, claimed the same call after this one did: its write came last.
+      await settle()
+      // Another tab, live, claimed the same call after this one did, inside the window: its write came last.
       vi.mocked(isTabLive).mockImplementation(tab => tab === 'other')
       storedAs('other')
 

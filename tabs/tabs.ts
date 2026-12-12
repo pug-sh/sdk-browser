@@ -130,7 +130,8 @@ test('a tab closed mid-send hands over without a duplicate', async ({ context })
   const server = await fakeServer(context)
   server.holdIdentify()
   const a = await openTab(context)
-  void identify(a, 'user-1')
+  // Its evaluate ends with the tab, which this test closes.
+  identify(a, 'user-1').catch(() => {})
   await expect.poll(() => server.identifies.length).toBe(1)
 
   await a.close()
@@ -173,7 +174,7 @@ test('the latest in one tab waits for the restored call in another', async ({ co
   await expect.poll(() => server.identifies.length).toBe(1)
 
   const a = await openTab(context)
-  void identify(a, 'user-2')
+  identify(a, 'user-2').catch(() => {})
   await settled(a)
   expect(server.identifies).toHaveLength(1)
 
