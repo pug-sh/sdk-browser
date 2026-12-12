@@ -253,9 +253,15 @@ Queue storages share a two-phase lock/commit/rollback protocol. `lock(n)` reserv
   starts it.
 - `mayBeacon()` before any answer is true only while the first ask is in flight: never after a
   failure, since a server older than `CheckCompatibility` looks unreachable from a browser.
-- `identify()` waits for the first answer, then re-checks the instance, consent and the identity
-  epoch (bumped by `reset()` and by consent leaving `'granted'`). A held identify is the latest call
-  only; `reset()`, consent leaving `'granted'` and `destroy()` drop it.
+- `identify()` stores each call when made, under `__pug_<projectId>_kept_identify__` on raw
+  `localStorage` (`kept-identify.ts`, [design note](docs/design-notes/kept-identify.md)): at most two
+  calls, one an earlier page left going first and the latest behind it, which a newer call replaces.
+  It waits for the first answer, then sends only the first stored call, owned by this tab and not yet
+  sent, and checks the instance, consent and the identity epoch again on the answer. `reset()`, consent
+  leaving `'granted'` and a denial at `init()` remove the calls; `destroy()` keeps them. A gone tab's
+  calls are claimed with a 100 ms settle window at init, on `identify()`, on storage events and on the
+  heartbeat; its sent calls are removed, not claimed. A tab writes back a call it has out that another
+  tab claimed unsent, since a lost registry entry can make a live tab look gone.
 - `destroy()` ends the transport before `Hello`, so the farewell beacon reads a live answer.
 - A status this release doesn't know holds. A hold is `log.error`, once per text and only for an
   operation that asked; its end is `log.info`.
