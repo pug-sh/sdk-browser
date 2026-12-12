@@ -37,16 +37,34 @@ names it. localStorage has no compare-and-swap, and a tab's read can come from i
 another process's write arrives, so two tabs that found the same gone owner both write; the window lets
 both see whose write came last. A call the tab made itself needs no wait. The takeover runs at init (any
 earlier page load's tab is gone by then), on each `identify()`, on each storage event and on the tab's
-activity heartbeat. A tab refreshes its own registry entry whenever it claims, stores or sends a call.
+activity heartbeat. A tab refreshes its own registry entry whenever it claims, stores, sends or claims
+back a call.
 
-## At most once
+A tab can also take a live tab for gone. The registry is one value that every tab reads and rewrites,
+so two tabs that open together can lose one's entry. The other tab can then claim a call the owner has
+out, from a read made before the sent mark, and its write erases the mark: unsent in that claim, the
+call would go again when the claim's window ends. On that storage event the owner writes back the
+record it stored, inside the window, and the claimer finds the call no longer its own. The owner writes
+back only a call it has out, only over a claim without `sent`, and never one another tab removed: a
+claim marked `sent` is another tab's own send, and two write-backs would answer each other.
+
+## A sent call
 
 The owner marks a call `sent` before dispatch, and identify sends with `keepalive`, under the page's
 one keepalive budget, shared with the farewell flush (an identify that doesn't fit goes without it). A
-tab closed mid-send leaves its request to finish without it. A gone tab's `sent` call is removed by
-the takeover, never sent again. The cost: an answer nobody hears is lost, such as an `unimplemented`
-that would have kept the call. A call answered `unimplemented` while its tab is alive is stored again,
-unsent, and goes when Hello next settles.
+keepalive send the browser refuses as a TypeError goes again at once without keepalive, since a browser
+that won't preflight a keepalive request refuses it before sending it. A tab closed mid-send leaves its
+request to finish without it. A gone tab's `sent` call is removed by the takeover, not sent by the tab
+that took over. The cost: an answer nobody hears is lost, such as an `unimplemented` that would have
+kept the call. A call answered `unimplemented` while its tab is alive is stored again, unsent, and goes
+when Hello next settles.
+
+One call can still reach the server twice. A TypeError can come after the request went out (a dropped
+connection, or an answer without CORS headers), and the same tab then sends the call again without
+keepalive. And a tab's main thread can be blocked past the claim window while another tab claims its
+call: the owner's write-back then arrives too late, or the claimer's stale claim lands after the
+owner's call already settled. Each is harmless, since it is the same call: it applies the same alias
+and traits again.
 
 ## The landed-id rule
 
@@ -60,7 +78,8 @@ the link.
 ## Storage events
 
 On a storage event for the key, or one with no key (`localStorage.clear()` in another tab), a tab
-forgets the calls no longer stored as its own (landed, dropped or replaced there) unless it has them
+writes back a call it has out that another tab claimed unsent (see the claim above), forgets the calls
+no longer stored as its own (landed, dropped or replaced there) unless it has them
 out, runs the takeover, and sends what is now next: the latest goes once the restored call ahead of it
 lands in another tab.
 
