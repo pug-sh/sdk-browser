@@ -6,6 +6,7 @@ describe('logger', () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {})
     vi.spyOn(console, 'error').mockImplementation(() => {})
     vi.spyOn(console, 'debug').mockImplementation(() => {})
+    vi.spyOn(console, 'info').mockImplementation(() => {})
   })
 
   afterEach(() => {
@@ -43,6 +44,12 @@ describe('logger', () => {
 
     expect(console.warn).toHaveBeenCalledWith('[Pug SDK] a warning')
     expect(console.error).toHaveBeenCalledWith('[Pug SDK] an error')
+  })
+
+  it('always writes info, with the SDK prefix, regardless of the debug flag', () => {
+    log.info('sending held events')
+
+    expect(console.info).toHaveBeenCalledWith('[Pug SDK] sending held events')
   })
 
   it('never throws when the host page has a console that throws', () => {

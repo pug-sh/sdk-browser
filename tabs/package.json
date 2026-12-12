@@ -1,0 +1,9 @@
+{
+  "name": "sdk-browser-tabs",
+  "private": true,
+  "description": "Two-tab tests for the stored identify(): the SDK's CDN build in two real Chromium tabs of one origin, against a fake server.",
+  "type": "module",
+  "dependencies": {
+    "@playwright/test": "1.65.2"
+  }
+}

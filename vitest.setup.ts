@@ -47,7 +47,7 @@ const createMemoryStorage = (): Storage => {
 }
 
 const installStorage = (prop: 'localStorage' | 'sessionStorage'): void => {
-  // Install unconditionally rather than reading the existing global first —
+  // Install unconditionally rather than reading the existing global first:
   // reading `globalThis.localStorage` would trip Node's experimental-localStorage
   // warning. vitest's jsdom exposes no Storage here, so there is nothing real to
   // preserve. defineProperty replaces any descriptor without invoking its getter.
@@ -61,3 +61,11 @@ const installStorage = (prop: 'localStorage' | 'sessionStorage'): void => {
 
 installStorage('localStorage')
 installStorage('sessionStorage')
+
+// Tests never reach the network. Hello asks the endpoint at init, and the default endpoint is the
+// hosted server, so a test running the real SDK without its own fetch stub would call it. This one
+// fails like an offline browser; a test that needs an answer stubs fetch itself, and
+// vi.unstubAllGlobals() puts this back.
+const offlineFetch = (input: RequestInfo | URL): Promise<Response> =>
+  Promise.reject(new TypeError(`fetch is offline in tests: ${String(input)}`))
+Object.defineProperty(globalThis, 'fetch', { value: offlineFetch, configurable: true, writable: true })

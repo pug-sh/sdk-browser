@@ -49,3 +49,11 @@ instead of leaving it console-only.
 a runtime teardown must not wipe the shared cross-subdomain cookie for every sibling subdomain.
 
 `isIdentified()` is derived from `externalId` being non-empty — no separate flag.
+
+## `landedInStore()`: another tab's landing
+
+The cached ids are this page's view only: another tab's `identify()` landing never reaches them until a
+reload. `landedInStore(id)` reads the stored profile again and answers whether it holds `id` with an
+external id, which is how a held `identify()` learns that an identify landed under its anonymous id in
+another tab (see [kept-identify.md](kept-identify.md#the-landed-id-rule)). In cross-subdomain mode the read
+goes through the shared cookie, so it sees a sibling subdomain's landing too.

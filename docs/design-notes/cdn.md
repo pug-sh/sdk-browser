@@ -1,8 +1,8 @@
-# `cdn.ts` / `cdn-install.ts` — the script-tag install
+# `cdn.ts` / `cdn-install.ts`: the script-tag install
 
-`scripts/build-cdn.mjs` (plain node — `npm publish` runs `prepublishOnly` under node, not bun) bundles
+`scripts/build-cdn.mjs` (plain node: `npm publish` runs `prepublishOnly` under node, not bun) bundles
 `src/cdn.ts` with esbuild into `dist/cdn/pug.min.js`, prints gzip size + SRI hash, and **fails the build
-over `GZIP_BUDGET_KB`** (52; ~50.7 KB today). Raising it is a deliberate, reviewable change.
+over `GZIP_BUDGET_KB`** (56; ~52.4 KiB today). Raising it is a deliberate, reviewable change.
 
 ---
 
@@ -38,32 +38,32 @@ pre-load dispatch live afterwards.
 
 Two guards:
 
-- `__loaded` already set → duplicate script load (GTM double-fire, SPA re-mount): warn + no-op, first
+- `__loaded` already set means duplicate script load (GTM double-fire, SPA re-mount): warn + no-op, first
   install wins
-- `window.pug` without a `_q` array → foreign global (e.g. the pug template engine): warn + never
+- `window.pug` without a `_q` array means foreign global (e.g. the pug template engine): warn + never
   clobber
 
-## `replayQueue` — strict FIFO, no init-hoisting
+## `replayQueue`: strict FIFO, no init-hoisting
 
 Per-call try/catch, so a throwing queued `init('')` must not kill the rest.
 
-**No init-hoisting**: reordering would change consent semantics — autocapture's page view firing before
+**No init-hoisting**: reordering would change consent semantics: autocapture's page view firing before
 a queued `optOutTracking`.
 
 Emits one aggregate warning for calls queued before the first `init`, because the docs tell integrators
 to start denied via the `trackingConsent` init option, never a queued pre-init `optOutTracking()`.
 
-## `autoInitFromScript` — the one-tag install
+## `autoInitFromScript`: the one-tag install
 
 `data-project-id` / `data-api-key` required, `data-endpoint`, `data-options` JSON with flat attributes
 winning.
 
-**Fails closed** on any malformed input — never init with half a privacy config. Runs before replay when
+**Fails closed** on any malformed input: never init with half a privacy config. Runs before replay when
 no queued `init` exists (so queued calls land after init); a queued `init` always wins. Inert wherever the
 `currentScript` getter returns null: module scripts, and code run later from a callback or timeout.
 
 **`currentScript` is read from `document`'s prototype, never as `document.currentScript`.** `Document` is
-`[LegacyOverrideBuiltIns]`, so injected markup like `<img name="currentScript" data-endpoint=…>` shadows
+`[LegacyOverrideBuiltIns]`, so injected markup like `<img name="currentScript" data-endpoint=...>` shadows
 the property, and its data attributes would become the whole config: endpoint, redaction, consent (the
 gadget behind webpack's CVE-2024-43788). Snippet pages are exposed too whenever `init` isn't queued at load,
 e.g. deferred until a consent banner is answered. A throwing read counts as null, so replay still runs: a
@@ -82,16 +82,16 @@ differs).
 Load-bearing details:
 
 - stub shape `{ _q, _v: 1 }`
-- the method list — single-sourced as `STUB_METHODS` in `cdn-install.ts`, which the `cdn.ts` api object
+- the method list: single-sourced as `STUB_METHODS` in `cdn-install.ts`, which the `cdn.ts` api object
   `satisfies`, so adding a method in one place makes the compiler and the fixture test flag the others
 - the 1,000-entry queue cap, which bounds memory when the bundle is blocked and is inert after load
   since live dispatch keeps the queue empty
 - the `s.onerror` console breadcrumb
-- the foreign-`window.pug` guard: `if (w.pug)` bails, but warns `[Pug SDK] …` when the existing global
+- the foreign-`window.pug` guard: `if (w.pug)` bails, but warns `[Pug SDK] ...` when the existing global
   is *not* our stub (no `_q`), so a foreign global fails loud like `installPug`'s matching guard while a
   re-run over our own stub returns silently
 
 `ready(cb)` is CDN-only: it runs `cb` post-load, and is the documented way to read getters or chain
 promises, since queued calls return `undefined`.
 
-Manual harness: `examples/cdn/index.html` — build, `bun run serve`, open `/examples/cdn/`.
+Manual harness: `examples/cdn/index.html`. Build, `bun run serve`, open `/examples/cdn/`.

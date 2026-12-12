@@ -3,8 +3,8 @@
 Guidance for Claude Code (claude.ai/code) working in this repository.
 
 > **Where the reasoning lives.** This file is a map: what each module is, what its invariants are,
-> and where to read further. The *why* — the bug that motivated a mechanism, what was measured, which
-> options were rejected — lives in [`docs/design-notes/`](docs/design-notes/README.md).
+> and where to read further. The *why* (the bug that motivated a mechanism, what was measured, which
+> options were rejected) lives in [`docs/design-notes/`](docs/design-notes/README.md).
 >
 > Before changing anything non-obvious in `cookie.ts`, `persistence.ts`, `tracking-consent.ts`,
 > `batch.ts` or `pug.ts`, read that module's design note. Much of what looks redundant in those files
@@ -15,7 +15,8 @@ Guidance for Claude Code (claude.ai/code) working in this repository.
 Pug Web SDK (`pug-web`) is a browser-side analytics/event-tracking library in TypeScript. It
 auto-captures page views, clicks, scrolls, form interactions and frustration signals (rage clicks,
 dead clicks), then sends them through a hand-rolled `fetch` transport speaking the Connect protocol
-(binary protobuf) to a backend via `BatchCreate` RPCs.
+(binary protobuf) to a backend via `BatchCreate` RPCs. Nothing is sent before the server's `CheckCompatibility`
+says which packages it serves (`src/hello.ts`).
 
 The Connect runtime (`@connectrpc/*`) and client-side protobuf validation (`@bufbuild/protovalidate`)
 were deliberately removed to shrink the published bundle. Only `@bufbuild/protobuf` (proto
@@ -41,9 +42,10 @@ bun run test:watch     # Run tests in watch mode
 
 **Dead-code gate:** `bun run knip` runs in CI and is expected to stay at zero findings. Biome's
 linter is disabled, so knip is the only thing catching an export nothing imports or a file nothing
-reaches. Its config (`knip.jsonc`) carries the entry points tooling cannot infer — `src/cdn.ts` and the
-two Makefile-run `scripts/*.mjs` — and an `ignoreDependencies` entry for `@biomejs/biome`, which is
-real but invisible to it (knip does not resolve binaries invoked through `bun`). The
+reaches. Its config (`knip.jsonc`) carries the entry points tooling cannot infer (`src/cdn.ts` and the
+three Makefile-run `scripts/*.mjs`), an `ignoreDependencies` entry for `@biomejs/biome`, which is
+real but invisible to it (knip does not resolve binaries invoked through `bun`), and an
+`ignoreBinaries` entry for `make` and `buf`, which scripts run. The
 scripts are listed one by one on purpose: a glob would mark the library modules under `scripts/`
 as entries and exempt their exports. `--treat-config-hints-as-errors` fails CI on a stale ignore.
 Prefer deleting dead code over widening the ignores.
@@ -52,11 +54,11 @@ Prefer deleting dead code over widening the ignores.
 bundle to R2 and publishes to npm through trusted publishing. Steps and one-time setup are in
 [`RELEASING.md`](RELEASING.md).
 
-**Use `bun run test`, not `bun test`** — the latter invokes Bun's built-in runner instead of Vitest.
+**Use `bun run test`, not `bun test`**: the latter invokes Bun's built-in runner instead of Vitest.
 Verify by **exit code**, not by the printed summary: vitest can print "747 passed" and still exit 1 on
 an unhandled rejection.
 
-**`test` and `test:watch` omit `--bun`** — vitest runs on Node (bin shebang; CI pins it with
+**`test` and `test:watch` omit `--bun`**: vitest runs on Node (bin shebang; CI pins it with
 `actions/setup-node`). jsdom >= 30.1 brands IDL wrappers with private fields that Bun's `node:vm`
 `DONT_CONTEXTIFY` global drops, so under `--bun` every jsdom window call throws before any test runs.
 Re-add once [oven-sh/bun#34623](https://github.com/oven-sh/bun/pull/34623) lands.
@@ -65,42 +67,47 @@ Re-add once [oven-sh/bun#34623](https://github.com/oven-sh/bun/pull/34623) lands
 
 Specs live alongside source as `src/*.test.ts` (Vitest, jsdom).
 
-**Shared helpers** — `src/*.test-utils.ts`:
+`vitest.setup.ts` installs an in-memory Storage and a `fetch` that fails like an offline browser. A
+real `init()` asks the default endpoint's `Hello`, which is the hosted server, so a suite running the
+real SDK stubs `fetch` itself with `vi.stubGlobal`; `vi.unstubAllGlobals()` brings the offline one
+back.
 
-- `storage-envelope.test-utils.ts` — wrappers over the retention envelope, so storage-asserting suites
+**Shared helpers** (`src/*.test-utils.ts`):
+
+- `storage-envelope.test-utils.ts`: wrappers over the retention envelope, so storage-asserting suites
   stop hand-rolling `<expiry>|<value>`.
-- `consent-gate.test-utils.ts` — the `GRANTED`/`DENIED` gate values, keeping the one `as GrantedGate`
+- `consent-gate.test-utils.ts`: the `GRANTED`/`DENIED` gate values, keeping the one `as GrantedGate`
   cast in a single place. Its only import is `import type`, so it adds no runtime edge to suites using
   `vi.resetModules()`.
 
 These are excluded from `tsconfig.json` so the build does not compile them. `exclude` only prunes
-*roots* — a production module importing one pulls it back in and emits it to `dist/`, so **nothing
+*roots*: a production module importing one pulls it back in and emits it to `dist/`, so **nothing
 under `src/` outside tests may import them**, enforced by `test-utils-imports.test.ts`. They *are*
 included in `tsconfig.typecheck.json`, since vitest transpiles without checking and that is the only
 thing typechecking them.
 
-**Type-level tests** — `src/*.test-d.ts`, checked by `bun run typecheck` and CI (with
+**Type-level tests**: `src/*.test-d.ts`, checked by `bun run typecheck` and CI (with
 `exactOptionalPropertyTypes` on), never run and never emitted. They exist for assertions no runtime
 test can make: that some code **fails** to compile. Each `@ts-expect-error` is the guard, and it fails
-in the right direction — if the expected error stops happening, tsc reports the unused directive
+in the right direction: if the expected error stops happening, tsc reports the unused directive
 (TS2578).
 
 | file | pins |
 |---|---|
 | `track-types.test-d.ts` | `TrackFn` as one generic signature, not overloads |
-| `event-identity.test-d.ts` | `EventIdentity`'s `?: never` members — four spellings of "cookieless event carrying identity" |
+| `event-identity.test-d.ts` | `EventIdentity`'s `?: never` members: four spellings of "cookieless event carrying identity" |
 | `before-send-types.test-d.ts` | `BeforeSendFn`/`BeforeSendEvent`: README idioms compile, bag reassignment doesn't, return stays `\| void` |
 | `init-options.test-d.ts` | the `\| undefined` spelling of every optional `InitOptions` member |
 | `consent-gate.test-d.ts` | the `ConsentGate` brands and the arity of all three gated factories |
 | `cross-subdomain-types.test-d.ts` | `CrossSubdomainConfig`'s required `domain` and `maxAgeDays?: never` |
 
-See the design notes for why each exists — every one closes a silent-revert.
+See the design notes for why each exists; every one closes a silent-revert.
 
 ---
 
 ## Architecture
 
-### `src/pug.ts` — entry point → [design note](docs/design-notes/pug.md)
+### `src/pug.ts`: entry point ([design note](docs/design-notes/pug.md))
 
 Exports `init`, `track`, `identify`, `reset`, `destroy`, `setAutoCapture`, `setTrackingConsent`,
 `optInTracking`, `optOutTracking`, `isTrackingEnabled`, `getTrackingConsent`, `isConsentPending`.
@@ -110,27 +117,27 @@ A single nullable module-scoped `state` object enforces single initialization.
 **Invariants:**
 
 - `init()` returns early on an automated browser (`isAutomatedBrowser()`), after the log-only
-  validators but before any listener, storage write or network call — and **only** under
+  validators but before any listener, storage write or network call, and **only** under
   `excludeAutomatedBrowsers: true`. The default tracks automation like any other traffic, matching
   the platform's tag-never-drop rule. The validators run first on purpose: the automated browser is
   CI, where a config mistake is likeliest to be read. The bail warns once (a larger drop than
   `dryRun`, which warns) and latches `setAutomationSuppressed`.
 - **Every** no-state branch reports through `reportNoState`, so none of them claims "called before
-  init()" after a suppressed init — including `rotate()` in `session.ts`, which reads the same latch.
+  init()" after a suppressed init, including `rotate()` in `session.ts`, which reads the same latch.
   The latch lives in `utils.ts` because `session.ts` cannot import `pug.ts` without a cycle, and
-  `destroy()` clears it (plus `setDebugLogging(false)`) on its no-state path — a suppressed `init()`
+  `destroy()` clears it (plus `setDebugLogging(false)`) on its no-state path: a suppressed `init()`
   is the one way to reach `destroy()` with debug logging on and no state.
 - `track()` dispatches on consent as an **allow-list**, never a deny-check. Widening
   `TrackingConsent` must be a `TS2345` at that dispatch.
 - `init()` creates the consent controller **before** `configureProfile`, so the latter's expiry
   refresh can be gated.
 - Consent effects run **before** auto-capture reconciles, matching `init()`'s order.
-- `track()` and `identify()` **must never throw** — see Design Invariants below.
+- `track()` and `identify()` **must never throw**; see Design Invariants below.
 - The public booleans (`reset`, `setTrackingConsent`, `optInTracking`, `optOutTracking`) mean "did it
-  fully land", and after `init()` false never means "nothing happened" — with one exception, the
+  fully land", and after `init()` false never means "nothing happened", with one exception, the
   automation bail above, where `init()` returns having deliberately built nothing.
 
-### `src/tracking-consent.ts` — consent state → [design note](docs/design-notes/tracking-consent.md)
+### `src/tracking-consent.ts`: consent state ([design note](docs/design-notes/tracking-consent.md))
 
 `TrackingConsent` is `'granted' | 'denied' | 'cookieless'`, **derived** from a `CONSENT_STATES` const
 array so `isConsent` cannot drift. Default seed is **`'cookieless'`**: collect, but write nothing to
@@ -146,7 +153,7 @@ the device until the user has answered.
 - `isPending()` (has the user answered?) is not `isAuthoritative()` (may we destroy identity?).
 - The consent record under `persist: true` is the one deliberate device write in cookieless mode.
 
-### `src/persistence.ts` — layered storage → [design note](docs/design-notes/persistence.md)
+### `src/persistence.ts`: layered storage ([design note](docs/design-notes/persistence.md))
 
 `createPersistentStore(cookieLayer, maxAgeDays?)` layers an optional cookie over `localStorage`.
 Returns null only when both layers are unusable. Methods never throw.
@@ -155,16 +162,16 @@ Returns null only when both layers are unusable. Methods never throw.
 
 - Reads prefer the cookie; a stale per-origin `localStorage` value must not shadow it.
 - Every value carries an absolute expiry, so nothing outlives `maxAgeDays` (default 365) in any mode.
-- The deadline is stamped at the **first** write and carried forward, **clamped** to `now + maxAgeMs` —
+- The deadline is stamped at the **first** write and carried forward, **clamped** to `now + maxAgeMs`:
   refreshes cannot extend retention, and lowering `maxAgeDays` reaches existing visitors.
 - `getItem` **deletes** (not ignores) anything expired or undecodable. `getItemOrLegacy` is the one
   opt-out, for the consent record only.
 - **Every once-per-key latch is released once its key's residue is verifiably gone.** A latch may
   report once per episode; it must never outlive the fact it describes.
 
-### `src/cookie.ts` — cross-subdomain identity → [design note](docs/design-notes/cookie.md)
+### `src/cookie.ts`: cross-subdomain identity ([design note](docs/design-notes/cookie.md))
 
-`createCookieLayer(config, isGranted, doc?)`. **Off by default** — cross-subdomain identity relaxes
+`createCookieLayer(config, isGranted, doc?)`. **Off by default**: cross-subdomain identity relaxes
 same-origin isolation to same-site, so it is an explicit per-integrator opt-in, never inferred.
 
 **Invariants:**
@@ -173,20 +180,20 @@ same-origin isolation to same-site, so it is an explicit per-integrator opt-in, 
   Enforced at runtime too, because the one-tag install supplies untyped JSON.
 - Every cookie write states a lifetime the store computed; `set`'s `maxAgeSeconds` is **required** and
   never defaulted.
-- `set`'s `value` is the branded `StoredEnvelope` — the layer stores only enveloped strings.
+- `set`'s `value` is the branded `StoredEnvelope`; the layer stores only enveloped strings.
 - Only the twin **promotion** is consent-gated; the deletions before it are not.
 - **Not covered:** a custom multi-tenant registrable domain absent from the Public Suffix List. Such
   deployments must pass an explicit `{ domain }`. The public JSDoc warns integrators.
 
-### `src/session.ts` — sessions → [design note](docs/design-notes/session.md)
+### `src/session.ts`: sessions ([design note](docs/design-notes/session.md))
 
 Module-level state, lazily initialized, expiry evaluated per call (no timers), cross-tab sync by
 re-reading storage.
 
-- `resolveSessionId()` — called on every allowed non-cookieless event.
-- `rotate()` / `resetIdentity()` — **consent-gated**; while not granted they rotate in memory and clear
+- `resolveSessionId()`: called on every allowed non-cookieless event.
+- `rotate()` / `resetIdentity()`: **consent-gated**; while not granted they rotate in memory and clear
   rather than write.
-- `onConsentGranted()` — re-arms the tab registry without re-running the "all tabs closed → rotate"
+- `onConsentGranted()`: re-arms the tab registry without re-running the "rotate when all tabs closed"
   heuristic.
 - `destroySession()` (runtime teardown, leaves the persisted session) vs `clearSession()` (privacy
   teardown, removes it **and the whole tab registry**).
@@ -194,7 +201,7 @@ re-reading storage.
 The tab registry stays on raw `localStorage` and is skipped in cross-subdomain mode and while consent
 is not granted.
 
-### `src/profile.ts` — identity → [design note](docs/design-notes/profile.md)
+### `src/profile.ts`: identity ([design note](docs/design-notes/profile.md))
 
 `configureProfile`, `getAnonymousId` (`"anon-<uuidv7>"`), `resolveDistinctId`, `isIdentified` /
 `markIdentified`, `clearProfile` (boolean), `destroyProfile`.
@@ -203,11 +210,19 @@ is not granted.
 (`cookieless-`, `crawler-`), failing fast on what the server's Identify would refuse anyway.
 `configureProfile` discards a restored one, which an older SDK may have stored.
 
-### `src/batch.ts` + `src/queue-storage.ts` → [design note](docs/design-notes/batch.md)
+### `src/batch.ts` + `src/queue-storage.ts` ([design note](docs/design-notes/batch.md))
 
-`createBatchedTransport(endpoint, apiKey, projectId, partialConfig?)`.
+`createBatchedTransport(endpoint, apiKey, projectId, gate, partialConfig?)`.
 
 **Invariants:**
+
+- **Every send path asks `gate`** (`SendGate`: Hello's answer for `sdk.events.v1`). A flush returns
+  before locking while held, and an immediate event joins the queue. Page hide, `destroy()` and
+  `reset()`'s farewell ask `mayBeacon()`; `mayFarewell` is the one line that puts the last two in the
+  first-`Hello` window. Held, page hide syncs the consented queue to disk and sends nothing,
+  `destroy()` leaves it there, and `reset()` purges and warns. `resume()` sends what waited.
+- A batch or immediate event answered `unimplemented` waits on `gate.recheck()`; it is held if the
+  answer now holds, and dropped as a permanent error otherwise.
 
 - **Two queues:** cookieless events route to a memory-only queue; persisting them would itself be
   device storage.
@@ -218,17 +233,44 @@ is not granted.
 - Config members are treated as **untrusted** and validated through `BATCH_RULES`; the three results
   are destructured off a `satisfies Record<keyof BatchConfig, Validated>` literal so a new knob cannot
   ship unvalidated.
-- 3-state lifecycle: `idle` → `flushing` → `idle`, or any → `destroyed`.
+- 3-state lifecycle: `idle`, then `flushing`, then `idle` again, or from any state to `destroyed`.
 - `purgeQueue`'s `destroyed` count is **approximate in both directions, never an audit.**
 
 Queue storages share a two-phase lock/commit/rollback protocol. `lock(n)` reserves, `commit()` removes,
 `rollback()` unreserves; one lock at a time.
 
-### `src/track.ts` — event creation → [design note](docs/design-notes/track.md)
+### `src/hello.ts`: asking the server first ([design note](docs/design-notes/hello.md))
+
+`createHello(endpoint, queueCap)` asks `public.protocol.v1.ProtocolService/CheckCompatibility` (`getJson`: no key,
+`credentials: 'omit'`) which packages the server serves, and checks the answer against `REQUIRES`
+(`src/protocol.generated.ts`).
+
+**Invariants:**
+
+- Built in `init()` after the automation bail and started unless `dryRun` or consent is `'denied'`;
+  `setTrackingConsent` starts it on the transition into tracking and pauses it on the move into
+  `'denied'` (`pause()` stops its timers and asks; `start()` then asks again at once). `may()` never
+  starts it.
+- `mayBeacon()` before any answer is true only while the first ask is in flight: never after a
+  failure, since a server older than `CheckCompatibility` looks unreachable from a browser.
+- `identify()` stores each call when made, under `__pug_<projectId>_kept_identify__` on raw
+  `localStorage` (`kept-identify.ts`, [design note](docs/design-notes/kept-identify.md)): at most two
+  calls, one an earlier page left going first and the latest behind it, which a newer call replaces.
+  It waits for the first answer, then sends only the first stored call, owned by this tab and not yet
+  sent, and checks the instance, consent and the identity epoch again on the answer. `reset()`, consent
+  leaving `'granted'` and a denial at `init()` remove the calls; `destroy()` keeps them. A gone tab's
+  calls are claimed with a 100 ms settle window at init, on `identify()`, on storage events and on the
+  heartbeat; its sent calls are removed, not claimed. A tab writes back a call it has out that another
+  tab claimed unsent, since a lost registry entry can make a live tab look gone.
+- `destroy()` ends the transport before `Hello`, so the farewell beacon reads a live answer.
+- A status this release doesn't know holds. A hold is `log.error`, once per text and only for an
+  operation that asked; its end is `log.info`.
+
+### `src/track.ts`: event creation ([design note](docs/design-notes/track.md))
 
 `toEvent(projectId, kind, identity, props?, opts?)` builds a protobuf `Event`.
 
-**There is one runtime path for all events** — well-known names are a compile-time affordance only.
+**There is one runtime path for all events**: well-known names are a compile-time affordance only.
 
 - `identity` is the `EventIdentity` union; "cookieless with ids" is unrepresentable.
 - `beforeSend` is the single privacy hook; it replaced `sanitizeUrl`, which was removed not deprecated.
@@ -238,15 +280,15 @@ Queue storages share a two-phase lock/commit/rollback protocol. `lock(n)` reserv
 - `sessionId`/`distinctId` are top-level `Event` fields, not properties, and are not exposed to the
   hook.
 
-### `src/auto-capture.ts` → [design note](docs/design-notes/auto-capture.md)
+### `src/auto-capture.ts` ([design note](docs/design-notes/auto-capture.md))
 
-Owns listener selection and lifecycle. Object mode is an **allowlist** — only keys set to `true` are
+Owns listener selection and lifecycle. Object mode is an **allowlist**: only keys set to `true` are
 enabled. Values are typed `true | undefined`, not `boolean`. Resolution (`resolveAutoCapture`, pure)
 and diagnostics (`validateAutoCapture`, called from `setDesired` only) are split.
 
-### `src/utils.ts` → [design note](docs/design-notes/utils.md)
+### `src/utils.ts` ([design note](docs/design-notes/utils.md))
 
-**This module deliberately imports nothing** — adding `import { log }` breaks every suite that
+**This module deliberately imports nothing**: adding `import { log }` breaks every suite that
 `vi.mock`s `./logger.js`, since the hoisted factory then runs before its own spies exist. That
 constraint drives several placement decisions.
 
@@ -255,25 +297,25 @@ constraint drives several placement decisions.
 brand), `DEFAULT_MAX_AGE_DAYS`, `SECONDS_PER_DAY`, `safeStringify`, `isStorageAvailable`,
 `isAutomatedBrowser`.
 
-`isElement` checks `nodeType`, not `instanceof Element`, which rejects an element from another realm
-— so event targets are guarded with it.
+`isElement` checks `nodeType`, not `instanceof Element`, which rejects an element from another realm,
+so event targets are guarded with it.
 
-`isAutomatedBrowser()` probes its three signals **independently** — a shared `try` let one throwing
-getter skip the other two, which is the whole point of reading three — and `brand` is type-guarded
+`isAutomatedBrowser()` probes its three signals **independently** (a shared `try` let one throwing
+getter skip the other two, which is the whole point of reading three), and `brand` is type-guarded
 because the object is page-controlled whatever the `.d.ts` says. `setAutomationSuppressed` /
 `isAutomationSuppressed` park `pug.ts`'s bail latch here so `session.ts` can read it without a cycle.
 
 `isAutomatedBrowser()` is the browser half of the backend's three bot signals, and the only one
-that can drop rather than tag — which is why it is opt-in (`excludeAutomatedBrowsers`) and buys
-cost, not accuracy: a tagged event is still stored and still metered. It reads `navigator.webdriver`
-— which is what catches **headed** automation (a `--headed` Playwright run, Selenium driving a
+that can drop rather than tag, which is why it is opt-in (`excludeAutomatedBrowsers`) and buys
+cost, not accuracy: a tagged event is still stored and still metered. It reads `navigator.webdriver`,
+which is what catches **headed** automation (a `--headed` Playwright run, Selenium driving a
 visible Chrome): an ordinary Chrome UA on a residential IP, so neither server signal sees it, and
 under the default it reaches ClickHouse untagged where no `include_bots: false` query excludes it.
-Headless is *already* covered server-side — Chrome's new headless still ships the `HeadlessChrome`
-token — so the UA and brand branches here are belt-and-braces. **Fails open**: a throwing
+Headless is *already* covered server-side (Chrome's new headless still ships the `HeadlessChrome`
+token), so the UA and brand branches here are belt-and-braces. **Fails open**: a throwing
 `navigator` getter reads as a real visitor.
 
-### `src/events/` — trackers
+### `src/events/`: trackers
 
 Each module exports `setup*Tracking(track: TrackFn)` returning a cleanup function, called during
 `init()` wrapped in try/catch so failures isolate. `autoCapture` keys map to these by name.
@@ -298,7 +340,11 @@ unary client on `fetch`, replacing `@connectrpc/connect-web` to shrink the bundl
 `content-type: application/proto`, `connect-protocol-version: 1`, `x-api-key`. 5s default timeout via
 `AbortController`.
 
-`RpcError` (exported) carries a **numeric** gRPC status code — rejections use the Connect JSON error
+`getJson(endpoint, procedure, message, { fresh?, apiKey? })` is the Connect GET with the JSON codec,
+for `Hello`: no headers, `credentials: 'omit'`, and `cache: 'no-cache'` when `fresh`. It shares
+`unaryCall`'s timeout and `RpcError` mapping; a 2xx that is not JSON throws a plain `Error`.
+
+`RpcError` (exported) carries a **numeric** gRPC status code: rejections use the Connect JSON error
 body; drops and timeouts surface as `unavailable` / `deadline_exceeded` so the batch layer retries.
 Deliberately **not** every failure: a 2xx non-protobuf body and a `toBinary` bug surface raw, which
 `batch.ts` treats as permanent.
@@ -306,31 +352,31 @@ Deliberately **not** every failure: a 2xx non-protobuf body and a `toBinary` bug
 `createTransport(endpoint, apiKey)` adds `beacon`, the page-hide and teardown send: binary protobuf as a
 `keepalive` fetch with `credentials: 'omit'` and the same `connectHeaders` as `unaryCall`. Where
 `Request` has no `keepalive` it falls back to `navigator.sendBeacon`, which cannot carry headers, so the
-API key rides a `?api_key=` query param. Why not `sendBeacon` everywhere →
+API key rides a `?api_key=` query param. Why not `sendBeacon` everywhere? See the
 [design note](docs/design-notes/batch.md#why-the-farewell-send-is-a-keepalive-fetch).
 
 `beacon` returns false when a batch would push the transport's own in-flight keepalive bytes over
 64 KiB, so the caller rolls back. A failure after acceptance reaches the caller through `onRejected`;
-the page-hide flush requeues on it unless a purge ran since →
+the page-hide flush requeues on it unless a purge ran since. See the
 [design note](docs/design-notes/batch.md#a-beacon-that-fails-after-it-was-accepted).
 
 ### `src/parsers.ts`
 
-- `initUserAgentData()` — warms a high-entropy UA cache. Gated on `isTracking()`. Returns void; early
+- `initUserAgentData()`: warms a high-entropy UA cache. Gated on `isTracking()`. Returns void; early
   events may lack `$osVersion`/`$device`.
-- `parseUserAgentData()` — low-entropy props read directly; high-entropy from the cache. `{}` on
+- `parseUserAgentData()`: low-entropy props read directly; high-entropy from the cache. `{}` on
   Firefox/Safari.
-- `$browser` picks from `brands` by name, never by position — Chromium shuffles that list and keys
+- `$browser` picks from `brands` by name, never by position: Chromium shuffles that list and keys
   its GREASE entry to the major version. Engine loses to a specific brand; ties go to the longest.
-- `parseUtmParams(search)` — only UTM params present with non-empty values.
+- `parseUtmParams(search)`: only UTM params present with non-empty values.
 
 ### `src/logger.ts`
 
-`log.warn`/`log.error` always write; `log.debug` is gated by a module-level flag, off by default, set
+`log.info`, `log.warn` and `log.error` always write; `log.debug` is gated by a module-level flag, off by default, set
 by `init({ debug })` via `setDebugLogging` and reset by `destroy()`.
 
-The gate matters because the SDK runs inside a host application's console. **`warn`/`error` stay
-ungated** — they report things an integrator must see without first knowing a flag exists — so the flag
+The gate matters because the SDK runs inside a host application's console. **`info`, `warn` and
+`error` stay ungated**: they report things an integrator must see without first knowing a flag exists, so the flag
 can only widen what is visible, never narrow it. The `debug` option governs the *consent-denied*,
 *dryRun* and *automation-suppressed* drops, **not** every drop; the pre-init drop is `log.warn` and
 therefore unreachable by a flag `init()` sets.
@@ -341,36 +387,41 @@ Every write goes through `safeConsole`, which swallows a throwing/absent console
 > `logger.test.ts` covers the gate directly, and mock factories **must include `setDebugLogging`** for
 > modules that import it (`pug.ts`), or `init()` throws on the missing export.
 
-### `src/cdn.ts` / `src/cdn-install.ts` → [design note](docs/design-notes/cdn.md)
+### `src/cdn.ts` / `src/cdn-install.ts` ([design note](docs/design-notes/cdn.md))
 
 The self-contained IIFE for script-tag installs. Deliberately absent from `index.ts` and the exports
-map — they exist only inside the CDN bundle. The canonical loader snippet lives in `README.md` and is
+map: they exist only inside the CDN bundle. The canonical loader snippet lives in `README.md` and is
 fixture-tested against `examples/cdn/index.html`.
 
 `currentScript` is read from `document`'s prototype, never as `document.currentScript`: `Document` is
 `[LegacyOverrideBuiltIns]`, so an injected `<img name="currentScript">` would supply the whole config,
-endpoint included, on any page without a queued `init` — snippet pages that defer it as well.
+endpoint included, on any page without a queued `init`, which includes snippet pages that defer it as well.
 
 ---
 
 ## Protobuf Codegen (`Makefile`, `proto/`, `src/gen/`, `buf.gen.yaml`)
 
-Protobuf types are **vendored**, not consumed from a Buf Schema Registry npm package — so consumers
+Protobuf types are **vendored**, not consumed from a Buf Schema Registry npm package, so consumers
 `npm install` with no `.npmrc`/registry config. Mirrors sdk-android / sdk-flutter. Both `proto/` and
 `src/gen/` are committed; `@buf/pugsh_pug.bufbuild_es` is **not** a dependency.
 
-- `make sync-protos` — `buf export buf.build/pugsh/pug:$(PROTO_COMMIT)` (read-only, **pinned**) into
+- `make sync-protos`: `buf export buf.build/pugsh/pug:$(PROTO_COMMIT)` (read-only, **pinned**) into
   `proto/`, allowlisted so backend-only trees are never synced. Needs BSR network access; nothing else
   in the build does. Bump deliberately: `make proto-latest`, update `PROTO_COMMIT`, re-run, review.
-- `make protos` — `buf generate` into `src/gen/`, then `scripts/strip-validate-deps.mjs`, then
-  `make typed-events`. Offline.
-- `make typed-events` — regenerates `src/well-known-events.generated.ts` (type-only). Introspects a
+- `make protos`: `buf generate` into `src/gen/` (leaving out `proto/public`: `Hello` speaks JSON and
+  needs no message types), then `scripts/strip-validate-deps.mjs`, then `scripts/gen-protocol.mjs`,
+  then `make typed-events`. Offline.
+- `scripts/gen-protocol.mjs`: `protocol.json` names the packages this SDK needs; the script copies
+  each one's minor from `proto/public/protocol/v1/table.proto` into `protocol.json` and
+  `src/protocol.generated.ts`'s `REQUIRES`. Never set a minor by hand. A package missing from the
+  table, or removed in it, fails `make protos`, and `make check-codegen` diffs both outputs.
+- `make typed-events`: regenerates `src/well-known-events.generated.ts` (type-only). Introspects a
   throwaway compile of `src/gen` because node cannot import the `.ts` source directly.
 
 **The validate strip:** `buf/validate` is emitted (the pug protos import its field-option extensions)
 then deleted, along with `file_buf_validate_validate` from every `import` + `fileDesc(...)` deps array.
 Safe because the SDK no longer validates client-side and `fileDesc()` rebuilds the dependency list from
-the deps arg — buf.validate is referenced only via field *options*, stored as unknown fields, never as
+the deps arg: buf.validate is referenced only via field *options*, stored as unknown fields, never as
 a field type. `create`/`toBinary`/`fromBinary` stay byte-identical while the ~73 KB `validate_pb`
 descriptor leaves the bundle (see `src/wire-roundtrip.test.ts`). Deterministic, so `make check-codegen`
 still passes.
@@ -378,11 +429,11 @@ still passes.
 ## Well-Known Events
 
 `src/well-known-events.generated.ts` is the **type-only** `WellKnownSchemaMap`. Every import is
-`import type`, so it compiles to **zero runtime code** — ~119 schema descriptors used only for
+`import type`, so it compiles to **zero runtime code**: ~119 schema descriptors used only for
 compile-time typing, never reaching the browser bundle.
 
 Generated by `scripts/gen-well-known-events.mjs`, which reads the wire-name from the
-`(common.events.v1.kind)` message option and filters by `(common.events.v1.platforms)` — events
+`(common.events.v1.kind)` message option and filters by `(common.events.v1.platforms)`: events
 explicitly targeting only non-WEB platforms are excluded; unannotated events are treated as
 platform-neutral and included. **Proto is the single source of truth**; no hand-edits.
 
@@ -400,7 +451,7 @@ Both artifacts are drift-guarded by `make check-codegen`, CI, and `well-known-ev
 
 ## Key Patterns
 
-- Trackers receive a `track` function and call it directly — they never touch the transport. All
+- Trackers receive a `track` function and call it directly; they never touch the transport. All
   browser listeners are attached globally (document/window) during `init()` and removed during
   `destroy()`.
 - Use `const = () =>` arrow functions everywhere. The only exceptions are `function` expressions
@@ -412,7 +463,10 @@ Both artifacts are drift-guarded by `make check-codegen`, CI, and `well-known-ev
 - **`track()` must never throw.** Centralized try/catch, transport errors caught via `.catch()`.
   Trackers call it from monkey-patched `history.pushState`/`replaceState`, so an exception would break
   the host application. Callers may rely on this.
-- **`identify()` must never throw.** Same guarantee — invalid input, pre-`init()` calls, denied
+- **No send goes around `Hello`.** Every send path in `batch.ts` asks `SendGate`, and `identify()`
+  asks `hello.may('sdk.profiles.v1')`. The one exception is the beacon while the page's first
+  `Hello` is in flight.
+- **`identify()` must never throw.** Same guarantee: invalid input, pre-`init()` calls, denied
   consent, `dryRun` and RPC failures are logged and the promise resolves without sending.
 
 ## TypeScript & Module Setup
@@ -426,14 +480,14 @@ Both artifacts are drift-guarded by `make check-codegen`, CI, and `well-known-ev
   `TrackingConsentConfig`, `RejectConsent`, `BatchConfig`, `BatchOptions`, `TrackOptions`,
   `SessionConfig`, `JsonValue`, `JsonObject`, `PropValue`, `TrackFn`, `TrackEventProps`,
   `BeforeSendEvent`, `BeforeSendFn`, `WellKnownEventName`, `WellKnownEventPropsMap`. Deprecated alias
-  `PugEventName` → `WellKnownEventName` is kept for compatibility.
+  `PugEventName` for `WellKnownEventName` is kept for compatibility.
 - `package.json`'s `files` allowlist ships `dist` + README/WELL_KNOWN_EVENTS/LICENSE, so `proto/`,
   `src/` and the codegen tooling never reach consumers.
 
 ## Removed features
 
 **Push notifications** (`src/push.ts`, `pug_sw.js`) were deleted in `be06856`. The module was
-unreachable — absent from `index.ts` and `cdn.ts`, undocumented in README — and `pug_sw.js` did nothing
+unreachable (absent from `index.ts` and `cdn.ts`, undocumented in README), and `pug_sw.js` did nothing
 without `subscribePush` to register it. `urlBase64ToUint8Array` went with it.
 
 Recover with `git show 46dc5b9:src/push.ts` and `git show 46dc5b9:pug_sw.js`. If revived, re-check
@@ -442,5 +496,5 @@ three things: add the push methods to `INIT_INDEPENDENT_METHODS` in `cdn-install
 closure's guard for queued promise rejections; and route `pug_device_id` through the `PersistentStore`
 plus every teardown, or it is a durable device identifier surviving an opt-out.
 
-**`sanitizeUrl`** was replaced by `beforeSend` — removed, not deprecated. `init()` warns on the stale
+**`sanitizeUrl`** was replaced by `beforeSend`: removed, not deprecated. `init()` warns on the stale
 key, since JS and one-tag installs get no compile error.
