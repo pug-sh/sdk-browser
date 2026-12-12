@@ -126,3 +126,18 @@ through quietly rotated the session with no trace of why analytics saw a new one
 
 The value is omitted from both messages because a stored-session fragment (and a parse error's message)
 can echo identity.
+
+## Tab liveness for the stored identify
+
+The registry also answers whether a tab is still open, for the `identify()` calls stored under
+`__pug_<projectId>_kept_identify__` (see [kept-identify.md](kept-identify.md)): `isTabLive(id)` reads the
+registry again and needs the tab's entry, fresher than the idle timeout. A tab's entry goes on pagehide,
+and a crashed tab's goes stale. `touchTab()` refreshes this tab's entry at once, without the 10 s
+debounce, so a tab that is holding or sending a stored call is never taken for gone, even with no
+events; `onTabHeartbeat()` runs a listener on the debounced activity heartbeat, one of the takeover
+triggers.
+
+**Liveness is kept in cross-subdomain mode too.** The registry used to stay off there, because an init
+on one subdomain with no live tabs would rotate a session still active on a sibling. The rotation
+heuristic stays off in that mode; the registry itself, origin-local and holding timestamps only, now
+arms, since the stored identify calls are per origin and need it.

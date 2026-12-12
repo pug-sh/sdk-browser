@@ -192,6 +192,8 @@ With `crossSubdomainTracking: true`, identity is written to a first-party cookie
 
 Lowering it applies to existing visitors, not just new devices: a stored deadline is clamped to the current window on the next write, so tightening retention reaches the population that already has identifiers.
 
+Not covered: the event queue and the `identify()` calls held for a server that can't take them yet stay on plain `localStorage`, outside this deadline, until they are sent. Every consent teardown removes both, and `reset()` removes the held calls too.
+
 Two things it does not bound: the outbound event queue and the tab-liveness registry, which stay on raw `localStorage`. Neither is a way for identity to survive a withdrawal: the registry is cleared by every consent teardown, and the queue by every teardown that *reduces* consent (leaving `'granted'`, or landing on `'denied'`); it survives only a transition that reduces nothing: a consent callback re-asserting an unchanged `'cookieless'` (identity-free events by construction), or a `'denied'` to `'cookieless'` change, where the entry to `'denied'` already emptied it. `reset()` additionally sends-and-drops the queue, while the registry (per-tab timestamps, no identifiers) is left for the still-open tab and prunes its own stale entries. A queue that cannot reach your endpoint is bounded by `batch.maxQueueSize`, not by this deadline. (A third key, `pug_device_id`, would sit outside it too, but it belongs to the push module, which is not currently shipped; nothing writes it today.)
 
 ```ts
@@ -549,7 +551,7 @@ Every line the SDK logs is prefixed with `[Pug SDK]`, so filtering the console o
 At `init()` the SDK asks the server which API versions it serves: one small `CheckCompatibility` request, a GET with no API key and no cookies, to the same endpoint as events. Nothing is sent until the answer says it may be. Against a server too old for this release, the SDK holds what it would otherwise lose, rather than send what the server would drop:
 
 - Events stay queued, up to `batch.maxQueueSize` (past that the oldest are dropped), and are sent once the server is upgraded. Consented events survive page loads in `localStorage`; cookieless ones live in memory, so they last only until the page closes.
-- `identify()` keeps only the latest call, in memory, and sends it when the hold ends.
+- `identify()` keeps only the latest call, and sends it when the hold ends. Like a consented event, the call is kept in `localStorage`, so it survives page loads and `destroy()`, and the next page sends it before any newer call. At most two calls are kept: the oldest one an earlier page left waiting, which goes first, and the newest, which any newer call replaces. Tabs share them, and exactly one tab sends each. `reset()`, opting out, leaving `'granted'` and a denial at `init()` remove them, and cookieless mode keeps none.
 - The console says why, with a link to what to do about it:
 
   ```text
@@ -588,6 +590,7 @@ See **[WELL_KNOWN_EVENTS.md](./WELL_KNOWN_EVENTS.md)** for the full list (each e
 
 - Every send now waits for the server's `CheckCompatibility` answer to say it may go out (see [Server compatibility](#server-compatibility)). The hosted service serves `CheckCompatibility`, so nothing changes there.
 - **Self-hosted:** first upgrade the server, and its workers, to a release that serves `CheckCompatibility`, and route `/public.protocol.v1.ProtocolService/` to it. Against an older server this release holds every event and identify, and logs why.
+- An `identify()` the server can't take yet is kept in `localStorage` (`__pug_<projectId>_kept_identify__`) and sent first by the next page, where it used to be lost on a reload, a closed tab or `destroy()`.
 
 ### v0.1.0: breaking changes
 

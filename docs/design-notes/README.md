@@ -33,7 +33,8 @@ If you are new to the codebase, read in this order; each assumes the one before 
 
 The rest are reference: [`session.md`](session.md), [`profile.md`](profile.md),
 [`track.md`](track.md), [`utils.md`](utils.md), [`auto-capture.md`](auto-capture.md),
-[`frustration.md`](frustration.md), [`cdn.md`](cdn.md), [`hello.md`](hello.md).
+[`frustration.md`](frustration.md), [`cdn.md`](cdn.md), [`hello.md`](hello.md),
+[`kept-identify.md`](kept-identify.md).
 
 ## The one thing to know first
 
