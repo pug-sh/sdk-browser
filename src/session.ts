@@ -43,6 +43,8 @@ let lastPersistMs = 0
 let fallbackSessionId = ''
 // This page's tab id when the registry isn't armed for it.
 let pageTabId = ''
+// Runs on this tab's activity heartbeat: a stored identify() whose tab has gone stale is taken over then.
+let heartbeatListener: (() => void) | null = null
 let onPageHide: (() => void) | null = null
 // Retained at module scope because consent became runtime-mutable with setTrackingConsent(): gating
 // only at configure time would guard creation and leave every later write open.
@@ -106,12 +108,6 @@ export const configureSession = (
  * session.
  */
 const armTabRegistry = ({ detectClosedTabs }: { detectClosedTabs: boolean }): void => {
-  // Tab liveness is origin-local, so with a shared session an init on one subdomain with no live
-  // tabs there would rotate a session still active on a sibling. Idle/max timeout only in that mode.
-  if (store?.crossSubdomain) {
-    return
-  }
-
   // A device write, so it needs full consent. setTrackingConsent() re-arms on a later grant.
   if (!mayWriteToDevice()) {
     return
@@ -150,7 +146,10 @@ const armTabRegistry = ({ detectClosedTabs }: { detectClosedTabs: boolean }): vo
       lastHeartbeat = now
       tabsStorage.setItem(tabsKey, JSON.stringify(alive))
 
-      if (detectClosedTabs && allTabsWereClosed) {
+      // Tab liveness is origin-local, so with a shared session an init on one subdomain with no live
+      // tabs there would rotate a session still active on a sibling: idle/max timeout only in that
+      // mode. Liveness itself is still kept, for the stored identify() calls, which are per origin.
+      if (detectClosedTabs && allTabsWereClosed && !store?.crossSubdomain) {
         const existing = read()
         if (existing) {
           rotate()
@@ -221,6 +220,37 @@ const releaseTabRegistry = ({ purge }: { purge: boolean }): boolean => {
   return released
 }
 
+/**
+ * Whether the tab with registry id `id` is still open: its entry is there, read again now, and fresher
+ * than the idle timeout. A tab's entry goes on pagehide; a crashed tab's goes stale.
+ */
+export const isTabLive = (id: string): boolean => {
+  try {
+    const ts = (JSON.parse(tabsStorage?.getItem(tabsKey) ?? '{}') as Record<string, unknown>)[id]
+    return typeof ts === 'number' && Date.now() - ts < config.idleTimeoutMs
+  } catch {
+    return false
+  }
+}
+
+/** Refreshes this tab's registry entry now, so a tab holding or sending a stored identify() is never stale. */
+export const touchTab = (): void => {
+  try {
+    if (tabsStorage && tabId) {
+      const tabs: Record<string, number> = JSON.parse(tabsStorage.getItem(tabsKey) ?? '{}')
+      lastHeartbeat = Date.now()
+      tabs[tabId] = lastHeartbeat
+      tabsStorage.setItem(tabsKey, JSON.stringify(tabs))
+    }
+  } catch (err) {
+    log.warn('Failed to update tab registry:', err)
+  }
+}
+
+export const onTabHeartbeat = (listener: (() => void) | null): void => {
+  heartbeatListener = listener
+}
+
 /** This page's id in the tab registry, or an id of its own when the registry isn't armed. */
 export const currentTabId = (): string => {
   if (!tabId && !pageTabId) {
@@ -289,6 +319,7 @@ const write = (s: StoredState): boolean => {
         tabs[tabId] = now
         tabsStorage.setItem(tabsKey, JSON.stringify(tabs))
         lastHeartbeat = now
+        heartbeatListener?.()
       }
     } catch (err) {
       log.warn('Failed to update tab registry:', err)
@@ -414,6 +445,8 @@ export const destroySession = (): void => {
   // cross-subdomain mode removing it would end sessions site-wide from one page's teardown;
   // reset() and clearSession() are the deliberate discards. Only this tab's registry entry goes.
   releaseTabRegistry({ purge: false })
+  heartbeatListener = null
+  pageTabId = ''
   state = null
   store = null
   lastPersistMs = 0

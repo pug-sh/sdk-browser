@@ -2,7 +2,7 @@
 # published package carries generated code (src/gen), so consumers just `npm install`
 # with no Buf Schema Registry entry in their .npmrc.
 
-.PHONY: sync-protos protos typed-events check-codegen check-proto-pin proto-latest build lint knip typecheck test check ci
+.PHONY: sync-protos protos typed-events check-codegen check-proto-pin proto-latest build lint knip typecheck test check ci test-tabs
 
 # BSR module + pinned commit that proto/ is vendored from. The pin makes `make sync-protos`
 # reproducible and makes taking newer upstream protos a deliberate, reviewable change:
@@ -109,5 +109,10 @@ test:
 	bun run test
 
 check: lint knip typecheck test build
+
+# The two-tab tests for the stored identify(): the CDN build in two real Chromium tabs of one origin,
+# against a fake server (tabs/). Chromium comes from Playwright, pinned with it.
+test-tabs: build
+	cd tabs && npm install --no-audit --no-fund --loglevel=error && npx playwright install chromium && npx playwright test
 # Strict CI target: regenerate protobufs from scratch, then run every check.
 ci: protos check-codegen check

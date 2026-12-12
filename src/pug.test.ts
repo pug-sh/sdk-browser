@@ -10,7 +10,16 @@ import {
   markIdentified,
   resolveDistinctId,
 } from './profile.js'
-import { clearSession, configureSession, onConsentGranted, resetIdentity, resolveSessionId } from './session.js'
+import {
+  clearSession,
+  configureSession,
+  currentTabId,
+  isTabLive,
+  onConsentGranted,
+  onTabHeartbeat,
+  resetIdentity,
+  resolveSessionId,
+} from './session.js'
 import { expiryOf, persisted, storedValue } from './storage-envelope.test-utils.js'
 import { makeStorageKey, scrubUrl } from './utils.js'
 
@@ -132,6 +141,9 @@ vi.mock('./session.js', () => ({
   clearSession: vi.fn(() => true),
   configureSession: vi.fn(),
   currentTabId: vi.fn(() => 'tab-1'),
+  isTabLive: vi.fn(() => false),
+  onTabHeartbeat: vi.fn(),
+  touchTab: vi.fn(),
   destroySession: vi.fn(),
   onConsentGranted: vi.fn(),
   resetIdentity: vi.fn(() => true),
@@ -1335,7 +1347,15 @@ describe('Hello', () => {
       for (const spy of spies.splice(0)) {
         spy.mockRestore()
       }
+      vi.mocked(isTabLive).mockImplementation(() => false)
+      vi.mocked(currentTabId).mockImplementation(() => 'tab-1')
     })
+    // A call claimed from a gone tab goes once its claim has held for the settle window.
+    const claimSettled = () => new Promise(resolve => setTimeout(resolve, 150))
+    const storedAs = (tab: string) => {
+      const stored = kept()
+      localStorage.setItem(KEPT, JSON.stringify({ ...stored, calls: stored?.calls.map(call => ({ ...call, tab })) }))
+    }
 
     it('a call made while Hello holds survives a reload', async () => {
       helloAnswer['sdk.profiles.v1'] = false
@@ -1345,9 +1365,11 @@ describe('Hello', () => {
       expect(keptIds()).toEqual(['user-1'])
 
       destroy()
+      // The next page load is a tab of its own.
+      vi.mocked(currentTabId).mockImplementation(() => 'tab-2')
       helloAnswer['sdk.profiles.v1'] = true
       init('project-id', GRANTED)
-      await settle()
+      await claimSettled()
 
       expect(sentIds()).toEqual(['user-1'])
       expect(localStorage.getItem(KEPT)).toBeNull()
@@ -1380,6 +1402,7 @@ describe('Hello', () => {
       const { identify, init } = await importPug()
       init('project-id', GRANTED)
       await identify('user-2')
+      await claimSettled()
       expect(keptIds()).toEqual(['user-1', 'user-2'])
 
       helloAnswer['sdk.profiles.v1'] = true
@@ -1396,7 +1419,7 @@ describe('Hello', () => {
       storeKept({}, {})
       const { init } = await importPug()
       init('project-id', GRANTED)
-      await settle()
+      await claimSettled()
 
       expect(sentIds()).toEqual(['user-1', 'user-2'])
       expect(sent(0).anonymousId).toBe('anon-old')
@@ -1414,6 +1437,7 @@ describe('Hello', () => {
       const { identify, init } = await importPug()
       init('project-id', GRANTED)
       await identify('user-2')
+      await claimSettled()
 
       helloAnswer['sdk.profiles.v1'] = true
       helloChanged()
@@ -1444,7 +1468,7 @@ describe('Hello', () => {
       storeKept({})
       const { init } = await importPug()
       init('project-id', GRANTED)
-      await settle()
+      await claimSettled()
       expect(sentIds()).toEqual(['user-1'])
 
       init('project-id', GRANTED)
@@ -1591,6 +1615,176 @@ describe('Hello', () => {
       expect(markIdentified).not.toHaveBeenCalled()
       expect(localStorage.getItem(KEPT)).toBe(stored)
       expect(logSpies.debug).not.toHaveBeenCalled()
+    })
+
+    it("a claim of a gone tab's call waits the settle window, then goes", async () => {
+      storeKept({})
+      const { init } = await importPug()
+      init('project-id', GRANTED)
+      await settle()
+      expect(unaryCallSpy).not.toHaveBeenCalled()
+
+      await claimSettled()
+
+      expect(sentIds()).toEqual(['user-1'])
+    })
+
+    it("another tab's claim written during the window makes this tab back off", async () => {
+      storeKept({})
+      const { init } = await importPug()
+      init('project-id', GRANTED)
+      // Another tab, live, claimed the same call after this one did: its write came last.
+      vi.mocked(isTabLive).mockImplementation(tab => tab === 'other')
+      storedAs('other')
+
+      await claimSettled()
+
+      expect(unaryCallSpy).not.toHaveBeenCalled()
+      expect(kept()?.calls[0].tab).toBe('other')
+    })
+
+    it("a live tab's call is left to it", async () => {
+      vi.mocked(isTabLive).mockImplementation(tab => tab === 'live')
+      storeKept({ tab: 'live' })
+      const stored = localStorage.getItem(KEPT)
+      const { init } = await importPug()
+
+      init('project-id', GRANTED)
+      await claimSettled()
+
+      expect(unaryCallSpy).not.toHaveBeenCalled()
+      expect(localStorage.getItem(KEPT)).toBe(stored)
+    })
+
+    it("a gone tab's sent call is removed, not sent again", async () => {
+      storeKept({ sent: true })
+      const { init } = await importPug()
+
+      init('project-id', GRANTED)
+      await claimSettled()
+
+      expect(unaryCallSpy).not.toHaveBeenCalled()
+      expect(localStorage.getItem(KEPT)).toBeNull()
+    })
+
+    it('the owner reads the stored calls again before dispatch', async () => {
+      helloAnswer['sdk.profiles.v1'] = false
+      const { identify, init } = await importPug()
+      init('project-id', GRANTED)
+      await identify('user-1')
+      vi.mocked(isTabLive).mockImplementation(tab => tab === 'other')
+      storedAs('other')
+
+      helloAnswer['sdk.profiles.v1'] = true
+      helloChanged()
+      await settle()
+
+      expect(unaryCallSpy).not.toHaveBeenCalled()
+    })
+
+    it('a call is marked sent before it goes', async () => {
+      let land = () => {}
+      unaryCallSpy.mockImplementationOnce(() => new Promise<object>(resolve => (land = () => resolve({}))))
+      const { identify, init } = await importPug()
+      init('project-id', GRANTED)
+      void identify('user-1')
+      await settle()
+
+      expect(kept()?.calls[0]).toMatchObject({ externalId: 'user-1', sent: true })
+      land()
+      await settle()
+      expect(localStorage.getItem(KEPT)).toBeNull()
+    })
+
+    // A tab that held a call crashed: live at init, its entry goes stale afterwards.
+    const crashedThenStale = async () => {
+      let alive = true
+      vi.mocked(isTabLive).mockImplementation(tab => tab === 'crashed' && alive)
+      storeKept({ tab: 'crashed' })
+      const pug = await importPug()
+      pug.init('project-id', GRANTED)
+      await claimSettled()
+      expect(unaryCallSpy).not.toHaveBeenCalled()
+      alive = false
+      return pug
+    }
+
+    it("a stale tab's call is taken over on identify()", async () => {
+      const { identify } = await crashedThenStale()
+
+      await identify('user-2')
+      await claimSettled()
+
+      expect(sentIds()).toEqual(['user-1', 'user-2'])
+    })
+
+    it("a stale tab's call is taken over on a storage event", async () => {
+      await crashedThenStale()
+
+      window.dispatchEvent(new StorageEvent('storage', { key: KEPT }))
+      await claimSettled()
+
+      expect(sentIds()).toEqual(['user-1'])
+    })
+
+    it("a stale tab's call is taken over on this tab's heartbeat", async () => {
+      await crashedThenStale()
+
+      vi.mocked(onTabHeartbeat).mock.calls.at(-1)?.[0]?.()
+      await claimSettled()
+
+      expect(sentIds()).toEqual(['user-1'])
+    })
+
+    it('a storage event for another key is ignored, and one with no key is not', async () => {
+      await crashedThenStale()
+
+      window.dispatchEvent(new StorageEvent('storage', { key: 'some_other_key' }))
+      await claimSettled()
+      expect(unaryCallSpy).not.toHaveBeenCalled()
+
+      window.dispatchEvent(new StorageEvent('storage', { key: null }))
+      await claimSettled()
+      expect(sentIds()).toEqual(['user-1'])
+    })
+
+    it('the latest goes once the restored call ahead of it lands in another tab', async () => {
+      vi.mocked(isTabLive).mockImplementation(tab => tab === 'other')
+      storeKept({ tab: 'other', restored: true })
+      const { identify, init } = await importPug()
+      init('project-id', GRANTED)
+      await identify('user-2')
+      expect(unaryCallSpy).not.toHaveBeenCalled()
+
+      // It lands there: that tab removes it, and this tab hears of it.
+      const stored = kept()
+      localStorage.setItem(KEPT, JSON.stringify({ ...stored, calls: stored?.calls.slice(1) }))
+      window.dispatchEvent(new StorageEvent('storage', { key: KEPT }))
+      await settle()
+
+      expect(sentIds()).toEqual(['user-2'])
+    })
+
+    it("a newer latest from another tab replaces this tab's latest", async () => {
+      vi.mocked(isTabLive).mockImplementation(tab => tab === 'other')
+      helloAnswer['sdk.profiles.v1'] = false
+      const { identify, init } = await importPug()
+      init('project-id', GRANTED)
+      await identify('user-1')
+      localStorage.setItem(
+        KEPT,
+        JSON.stringify({
+          format: 1,
+          calls: [{ id: 'theirs', externalId: 'user-9', traits: {}, anonymousId: 'anonymous-id', tab: 'other' }],
+        }),
+      )
+      window.dispatchEvent(new StorageEvent('storage', { key: KEPT }))
+
+      helloAnswer['sdk.profiles.v1'] = true
+      helloChanged()
+      await settle()
+
+      expect(unaryCallSpy).not.toHaveBeenCalled()
     })
 
     it('throwing storage falls back to memory', async () => {

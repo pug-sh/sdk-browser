@@ -30,10 +30,13 @@ import {
   configureSession,
   currentTabId,
   destroySession,
+  isTabLive,
   onConsentGranted,
+  onTabHeartbeat,
   resetIdentity,
   resolveSessionId,
   type SessionConfig,
+  touchTab,
 } from './session.js'
 import {
   type BeforeSendFn,
@@ -228,6 +231,12 @@ interface PugState {
   readonly mine: Map<string, PendingIdentify>
   /** The anonymous ids an identify() landed under on this page: a later call made under one goes without it. */
   readonly landed: Set<string>
+  /** Calls this page has out: their records stay until their answers, whatever another tab stores. */
+  readonly sending: Set<string>
+  /** Calls this page took over from a gone tab, still inside CLAIM_SETTLE_MS: none goes until its claim holds. */
+  readonly settling: Set<string>
+  /** Keeps this page's stored calls in step with other tabs'; removed by destroy(). */
+  onStorage: ((event: StorageEvent) => void) | null
   /** Numbers identify() calls: only the latest is kept, and none undoes a later one that landed first. */
   identifyCalls: number
   /** The number of the identify() call applied last; an earlier call that lands after it is not applied. */
@@ -459,6 +468,7 @@ export const init = (projectId: string, options: InitOptions) => {
   // After the automation bail, like every other network effect. Each reads the other only from a
   // closure, so neither has to exist first.
   const hello = createHello(config.endpoint, () => transport.maxQueueSize)
+  const keptKey = makeStorageKey(projectId, 'kept_identify')
   const transport = createBatchedTransport(
     config.endpoint,
     options.apiKey,
@@ -480,15 +490,25 @@ export const init = (projectId: string, options: InitOptions) => {
     dryRun: options.dryRun ?? false,
     autoCapture,
     trackingConsent,
-    kept: createKeptStore(makeStorageKey(projectId, 'kept_identify')),
+    kept: createKeptStore(keptKey),
     mine: new Map(),
     landed: new Set(),
+    sending: new Set(),
+    settling: new Set(),
+    onStorage: null,
     identifyCalls: 0,
     appliedIdentifyCall: 0,
     identityEpoch: 0,
   }
   const created = state
   hello.onChange(() => onHelloChange(created))
+  created.onStorage = event => {
+    if (event.key === null || event.key === keptKey) {
+      reconcileKept(created)
+    }
+  }
+  window.addEventListener('storage', created.onStorage)
+  onTabHeartbeat(() => takeOver(created))
   // In the background (spec 9.4): nothing in init waits for the answer.
   startHello(state)
 
@@ -547,9 +567,7 @@ export const init = (projectId: string, options: InitOptions) => {
     }
   }
 
-  if (state.trackingConsent.isGranted() && !state.dryRun) {
-    restoreKept(state)
-  }
+  takeOver(state)
   state.autoCapture.setDesired(options.autoCapture)
 
   log.debug('Initialized.')
@@ -799,6 +817,9 @@ export const destroy = () => {
   if (kept !== 'foreign' && kept.length > 0) {
     log.debug('destroy() kept identify() for the next init().')
   }
+  if (state.onStorage) {
+    window.removeEventListener('storage', state.onStorage)
+  }
 
   destroySession()
   destroyProfile()
@@ -926,6 +947,8 @@ export const identify = async (externalId: string, traits?: Record<string, JsonV
       tab: currentTabId(),
     }
     current.mine.set(call.id, { call: ++current.identifyCalls, epoch: current.identityEpoch, madeUnder: anonymousId })
+    // A gone tab's restored call becomes this page's first, so the new call goes behind it.
+    takeOver(current)
     keepLatest(current, call)
     await current.hello.ready()
     if (state !== current || !current.mine.has(call.id)) {
@@ -960,30 +983,77 @@ const keepLatest = (current: PugState, call: KeptCall): void => {
     }
   }
   current.kept.save([...restored, call])
+  touchTab()
+}
+
+// After claiming another tab's calls, a tab waits this long, then sends only what still names it. Two tabs
+// that found the same gone owner at once (two reloads, each answered by a cached Hello within milliseconds)
+// have by then each seen the other's write, which reaches other tabs within a few milliseconds: 100 ms
+// leaves room for that and stays well below a Hello ask that isn't cached.
+const CLAIM_SETTLE_MS = 100
+
+/**
+ * Takes over the stored calls of a tab that is gone: its registry entry went on pagehide, or went stale
+ * when it crashed. A call that tab had sent is left to its keepalive request and removed, never sent
+ * again; one it hadn't is claimed for this tab, the first of the list as the restored call, and goes once
+ * CLAIM_SETTLE_MS has shown the claim held. Runs at init, on each identify(), on each storage event and
+ * on this tab's activity heartbeat; at init every other page load's tab is gone, so it restores them.
+ */
+const takeOver = (current: PugState): void => {
+  if (state !== current || !current.trackingConsent.isGranted() || current.dryRun) {
+    return
+  }
+  const calls = current.kept.load()
+  const tab = currentTabId()
+  const gone = calls === 'foreign' ? [] : calls.filter(call => call.tab !== tab && !isTabLive(call.tab))
+  if (calls === 'foreign' || gone.length === 0) {
+    return
+  }
+  current.kept.save(
+    calls
+      .filter(call => !(call.sent && gone.includes(call)))
+      .map(
+        (call, i): KeptCall =>
+          gone.includes(call) ? { ...call, tab, ...(i === 0 && { restored: true as const }) } : call,
+      ),
+  )
+  touchTab()
+  const ids: string[] = []
+  for (const call of gone) {
+    if (!call.sent) {
+      ids.push(call.id)
+      current.settling.add(call.id)
+      current.mine.set(call.id, { call: 0, epoch: current.identityEpoch, madeUnder: call.anonymousId })
+    }
+  }
+  if (ids.length > 0) {
+    log.debug('identify() from an earlier page waits for the server.')
+    setTimeout(() => {
+      for (const id of ids) {
+        current.settling.delete(id)
+      }
+      void current.hello.ready().then(() => sendNext(current))
+    }, CLAIM_SETTLE_MS)
+  }
 }
 
 /**
- * The calls an earlier page left come back at init, once per client: each is this tab's now, and the
- * first goes before any other. A call that page had already sent is left to its keepalive request,
- * never sent again.
+ * Another tab changed the stored calls: this page forgets the ones no longer stored as its own (landed,
+ * dropped or replaced there) unless it has them out, takes over a gone tab's, and sends what is next.
  */
-const restoreKept = (current: PugState): void => {
-  const calls = current.kept.load()
-  if (calls === 'foreign' || calls.length === 0) {
+const reconcileKept = (current: PugState): void => {
+  if (state !== current) {
     return
   }
+  const calls = current.kept.load()
   const tab = currentTabId()
-  const claimed = calls
-    .filter(call => !call.sent)
-    .map((call, i): KeptCall => ({ ...call, tab, ...(i === 0 && { restored: true as const }) }))
-  for (const call of claimed) {
-    current.mine.set(call.id, { call: 0, epoch: current.identityEpoch, madeUnder: call.anonymousId })
+  for (const id of [...current.mine.keys()]) {
+    if (!current.sending.has(id) && (calls === 'foreign' || !calls.some(call => call.id === id && call.tab === tab))) {
+      current.mine.delete(id)
+    }
   }
-  current.kept.save(claimed)
-  if (claimed.length > 0) {
-    log.debug('identify() from an earlier page waits for the server.')
-    void current.hello.ready().then(() => sendNext(current))
-  }
+  takeOver(current)
+  void sendNext(current)
 }
 
 /** Removes a call that landed or failed, and this page's record of it. */
@@ -1030,16 +1100,20 @@ const sendNext = async (current: PugState): Promise<void> => {
     }
     const calls = current.kept.load()
     const call = calls === 'foreign' ? undefined : calls[0]
+    // Read again now, so a claim another tab wrote since is seen before anything goes out.
     if (
       !call ||
       calls === 'foreign' ||
       call.sent ||
       call.tab !== currentTabId() ||
+      current.settling.has(call.id) ||
       !current.hello.may('sdk.profiles.v1')
     ) {
       return
     }
     current.kept.save([{ ...call, sent: true }, ...calls.slice(1)])
+    current.sending.add(call.id)
+    touchTab()
     const record = current.mine.get(call.id) ?? { call: 0, epoch: current.identityEpoch, madeUnder: call.anonymousId }
     const landed = landedUnder(current, call.anonymousId)
     const req = create(IdentifyRequestSchema, {
@@ -1058,6 +1132,7 @@ const sendNext = async (current: PugState): Promise<void> => {
         true,
       )
     } catch (err) {
+      current.sending.delete(call.id)
       if (state !== current) {
         return
       }
@@ -1085,6 +1160,7 @@ const sendNext = async (current: PugState): Promise<void> => {
       await sendNext(current)
       return
     }
+    current.sending.delete(call.id)
     if (state !== current) {
       return
     }

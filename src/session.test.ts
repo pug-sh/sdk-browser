@@ -2,7 +2,18 @@ import { CookieJar, JSDOM } from 'jsdom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { GRANTED } from './consent-gate.test-utils.js'
 import type { PersistentStore } from './persistence.js'
-import { clearSession, configureSession, destroySession, resetIdentity, resolveSessionId, rotate } from './session.js'
+import {
+  clearSession,
+  configureSession,
+  currentTabId,
+  destroySession,
+  isTabLive,
+  onTabHeartbeat,
+  resetIdentity,
+  resolveSessionId,
+  rotate,
+  touchTab,
+} from './session.js'
 import { persisted, storedValue } from './storage-envelope.test-utils.js'
 import { makeStorageKey } from './utils.js'
 
@@ -383,6 +394,55 @@ describe('tab detection', () => {
   })
 })
 
+describe('tab liveness', () => {
+  it('a tab is live while its entry is fresh', () => {
+    destroySession()
+    configureSession(PROJECT_ID, undefined, undefined, GRANTED)
+
+    expect(isTabLive(currentTabId())).toBe(true)
+    expect(isTabLive('never-seen')).toBe(false)
+  })
+
+  it('a pagehide makes the tab dead', () => {
+    destroySession()
+    configureSession(PROJECT_ID, undefined, undefined, GRANTED)
+    const id = currentTabId()
+
+    window.dispatchEvent(new Event('pagehide'))
+
+    expect(isTabLive(id)).toBe(false)
+  })
+
+  it('an entry older than the idle timeout is dead, and touchTab() makes this tab live again', () => {
+    destroySession()
+    configureSession(PROJECT_ID, undefined, undefined, GRANTED)
+    const id = currentTabId()
+    mockStorage.setItem(TABS_KEY, JSON.stringify({ [id]: Date.now() - 31 * 60 * 1000 }))
+    expect(isTabLive(id)).toBe(false)
+
+    touchTab()
+
+    expect(isTabLive(id)).toBe(true)
+  })
+
+  it("runs the heartbeat listener on this tab's activity heartbeat", () => {
+    vi.useFakeTimers()
+    try {
+      destroySession()
+      configureSession(PROJECT_ID, undefined, undefined, GRANTED)
+      const listener = vi.fn()
+      onTabHeartbeat(listener)
+
+      vi.advanceTimersByTime(11_000)
+      resolveSessionId()
+
+      expect(listener).toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
+
 describe('cross-tab sync', () => {
   it('reads session from storage written by another tab', () => {
     resolveSessionId()
@@ -434,18 +494,18 @@ describe('cross-subdomain sessions', () => {
     expect(JSON.parse(store.map.get(SESSION_KEY)!).sessionId).toBe(id)
   })
 
-  it('skips the tab registry when the store is cross-subdomain', () => {
+  it('keeps tab liveness when the store is cross-subdomain, for the stored identify() calls', () => {
     destroySession()
     configureSession(PROJECT_ID, undefined, createFakeStore(true), GRANTED)
     resolveSessionId()
-    expect(mockStorage.getItem(TABS_KEY)).toBeNull()
+    expect(isTabLive(currentTabId())).toBe(true)
   })
 
-  it('does not register a pagehide listener when the store is cross-subdomain', () => {
+  it('registers the pagehide reaper when the store is cross-subdomain', () => {
     destroySession()
     const spy = vi.spyOn(window, 'addEventListener')
     configureSession(PROJECT_ID, undefined, createFakeStore(true), GRANTED)
-    expect(spy).not.toHaveBeenCalledWith('pagehide', expect.any(Function))
+    expect(spy).toHaveBeenCalledWith('pagehide', expect.any(Function))
   })
 
   it('continues a session started on a sibling subdomain even with no local tabs', () => {
