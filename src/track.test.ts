@@ -2,7 +2,8 @@ import { create, equals, fromJson, toBinary, toJson } from '@bufbuild/protobuf'
 import { DurationSchema, durationFromMs, timestampFromMs } from '@bufbuild/protobuf/wkt'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { EventSchema } from './gen/sdk/events/v1/events_pb.js'
-import { configureBeforeSend, toEvent } from './track.js'
+import { configureBeforeSend, type EventIdentity, toEvent } from './track.js'
+import { SDK_VERSION } from './version.js'
 
 const PROJECT_ID = 'test-project'
 const SESSION_ID = '01234567-0123-7123-8123-012345678901'
@@ -526,6 +527,17 @@ describe('Event proto integrity', () => {
     expect(ev!.autoProperties.$platform.value.value).toBe('web')
   })
 
+  it.each<[string, string, EventIdentity]>([
+    ['a custom', 'my_event', { sessionId: SESSION_ID, distinctId: DISTINCT_ID }],
+    ['a well-known', 'purchase', { sessionId: SESSION_ID, distinctId: DISTINCT_ID }],
+    ['an autocaptured', 'page_view', { sessionId: SESSION_ID, distinctId: DISTINCT_ID }],
+    ['a cookieless', 'my_event', { cookieless: true }],
+  ])('names the SDK and its release on %s event', (_label, kind, identity) => {
+    const ev = toEvent(PROJECT_ID, kind, identity)
+    expect(ev!.autoProperties.$lib?.value).toEqual({ case: 'stringValue', value: 'sdk-browser' })
+    expect(ev!.autoProperties.$sdkVersion?.value).toEqual({ case: 'stringValue', value: SDK_VERSION })
+  })
+
   it('sets sessionId and distinctId as top-level Event fields, not as customProperties', () => {
     const ev = toEvent(PROJECT_ID, 'my_event', { sessionId: SESSION_ID, distinctId: DISTINCT_ID }, { x: 1 })
     expect(ev!.sessionId).toBe(SESSION_ID)
@@ -635,7 +647,7 @@ describe('beforeSend', () => {
   })
 
   describe('protected auto-properties survive the hook', () => {
-    it.each(['$projectId', '$platform', '$sdkVersion'])('re-asserts %s after a hook deletes it', key => {
+    it.each(['$projectId', '$platform', '$lib', '$sdkVersion'])('re-asserts %s after a hook deletes it', key => {
       configureBeforeSend(e => {
         delete e.autoProperties[key]
         return e
@@ -648,18 +660,23 @@ describe('beforeSend', () => {
       configureBeforeSend(e => {
         e.autoProperties.$projectId = 'other-project'
         e.autoProperties.$platform = 'ios'
+        e.autoProperties.$lib = 'sdk-node'
+        e.autoProperties.$sdkVersion = '9.9.9'
         return e
       })
       const ev = toEvent(PROJECT_ID, 'my_event', ID)
       expect(str(ev!.autoProperties.$projectId)).toBe(PROJECT_ID)
       expect(str(ev!.autoProperties.$platform)).toBe('web')
+      expect(str(ev!.autoProperties.$lib)).toBe('sdk-browser')
+      expect(str(ev!.autoProperties.$sdkVersion)).toBe(SDK_VERSION)
     })
 
     it('survives a hook returning a wholly empty event', () => {
       configureBeforeSend(() => ({ kind: 'my_event', autoProperties: {}, customProperties: {} }))
       const ev = toEvent(PROJECT_ID, 'my_event', ID, { a: 1 })
       expect(str(ev!.autoProperties.$projectId)).toBe(PROJECT_ID)
-      expect(str(ev!.autoProperties.$sdkVersion)).toBeTruthy()
+      expect(str(ev!.autoProperties.$lib)).toBe('sdk-browser')
+      expect(str(ev!.autoProperties.$sdkVersion)).toBe(SDK_VERSION)
       expect(ev!.customProperties.a).toBeUndefined()
     })
   })

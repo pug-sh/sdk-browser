@@ -178,7 +178,7 @@ export interface InitOptions {
    *
    * Runs synchronously on every event, so keep it cheap. Fails closed: a throw, a malformed return
    * or a non-function value drops the event (or every event) rather than sending it unredacted.
-   * `$projectId`/`$platform`/`$sdkVersion` are re-asserted afterwards; `sessionId`/`distinctId` are
+   * `$projectId`/`$platform`/`$lib`/`$sdkVersion` are re-asserted afterwards; `sessionId`/`distinctId` are
    * not exposed. Unavailable on the one-tag install — `data-options` is JSON, which holds no
    * functions.
    */

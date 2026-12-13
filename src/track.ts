@@ -35,8 +35,8 @@ let beforeSend: BeforeSendFn | null = null
 let beforeSendThrewWarned = false
 let beforeSendMalformedWarned = false
 
-// Re-asserted after the hook: the backend keys on $projectId and cannot re-derive the other two.
-const PROTECTED_AUTO_PROPERTIES = ['$projectId', '$platform', '$sdkVersion'] as const
+// Re-asserted after the hook: the backend keys on $projectId and cannot re-derive the other three.
+const PROTECTED_AUTO_PROPERTIES = ['$projectId', '$platform', '$lib', '$sdkVersion'] as const
 
 /** Wired from `init({ beforeSend })`; `undefined` clears it. Fails closed like the URL sanitizer:
  * a non-function drops every event rather than sending data the caller thought was scrubbed. */
@@ -318,6 +318,8 @@ export const toEvent = (
     // Page-view only: titles carry names and order numbers, and every later event on the page
     // shares its sessionId anyway.
     ...(kind === eventPageView ? { $pageTitle: document.title } : {}),
+    // The repo's name, which the backend matches exactly against its SDK list; not the npm name.
+    $lib: 'sdk-browser',
     $sdkVersion: SDK_VERSION,
     ...parseUserAgentData(),
     ...parseUtmParams(window.location.search),
