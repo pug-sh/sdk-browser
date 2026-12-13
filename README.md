@@ -431,7 +431,7 @@ init('your-project-id', {
 
 - Return the event to send it, `null` to drop it, or nothing at all if you only mutated in place.
 - `autoProperties` values are always strings. `customProperties` values are whatever you passed to `track()`, so narrow with `typeof` before using one as a string.
-- `$projectId`, `$platform` and `$sdkVersion` are re-asserted after your hook — the backend keys on `$projectId` and cannot re-derive the other two, so removing them has no effect.
+- `$projectId`, `$platform`, `$lib` and `$sdkVersion` are re-asserted after your hook — the backend keys on `$projectId` and cannot re-derive the other three, so removing them has no effect.
 - `sessionId` and `distinctId` are not exposed. They're top-level fields on the event, already gated by [tracking consent](#tracking-consent-api); use `cookieless` mode or `optOutTracking()` to suppress them.
 - Runs synchronously on every event — keep it cheap and side-effect-free.
 - **Fails closed:** if it throws or returns something malformed, the whole event is dropped rather than sent unredacted, and the SDK warns once per failure kind. When it throws, only the error's type is logged, never its message, so a hook that interpolates the value it was redacting can't re-surface it in the console.

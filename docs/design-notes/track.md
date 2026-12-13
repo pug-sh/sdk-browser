@@ -115,8 +115,8 @@ can tell the two apart.
 
 ### Failure handling
 
-`$projectId` / `$platform` / `$sdkVersion` are re-asserted from a snapshot taken **before** the call:
-the hook gets the live bag, so a `delete` would empty what a naive re-assert reads back.
+`$projectId` / `$platform` / `$lib` / `$sdkVersion` are re-asserted from a snapshot taken **before**
+the call: the hook gets the live bag, so a `delete` would empty what a naive re-assert reads back.
 
 A throw or malformed return drops the whole event (no narrower fallback than a URL field has). Each
 warning is one-shot but on **its own flag** — shared, a throw at page load silenced every later
@@ -124,7 +124,7 @@ malformed return for the life of the page.
 
 `isPlainBag` rejects anything whose prototype is not `Object.prototype` / `null`: a `Map`, `Set`, array
 or class instance yields nothing from `Object.entries`, so accepting one shipped an event stripped to
-its three re-asserted properties, silently.
+its four re-asserted properties, silently.
 
 Only the throw path logs, and only the error's *type*. `sessionId` / `distinctId` are not exposed.
 
