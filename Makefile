@@ -10,7 +10,7 @@
 # `make proto-latest` for the newest commit, set PROTO_COMMIT below, then
 # `make sync-protos && make protos` and review + commit the diff.
 PROTO_MODULE  := buf.build/pugsh/pug
-PROTO_COMMIT  := 4139774705004e4eaff8ad8cadd7ff2f
+PROTO_COMMIT  := c15025057c7a4f39bdd95e3162e7290f
 
 # Re-vendor proto/ from the pinned BSR commit. `buf export` is a read-only download; --path is
 # an allowlist and buf pulls in transitive imports (buf/validate, google WKTs) automatically,
