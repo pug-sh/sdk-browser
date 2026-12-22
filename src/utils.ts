@@ -322,7 +322,7 @@ const TELEGRAM_PRIVATE =
   /^(?:t\.me|telegram\.(?:me|dog))(?:\/.*%|\/+(?:[^a-z@$/]|(?:joinchat|addlist|call|contact|m)\/))/i
 
 /**
- * Where the link at or around `el` goes, or undefined when it leads nowhere else. The query and
+ * Where the link at or around `el` goes, or undefined for a place on this page or a script. The query and
  * fragment of a web address can carry a token or somebody's details, so only its origin and path are
  * kept, and only the scheme of any other link. The number, address or private code of whom a link
  * reaches reads `redacted`, which tells it from one that shares the page: `mailto:?subject=...`
@@ -340,7 +340,8 @@ export const getSafeLinkTarget = (el: Element): string | undefined => {
   try {
     const url = new URL(href, document.baseURI)
     const { protocol, hostname, origin, pathname, searchParams } = url
-    // A fragment on the page's own address scrolls, even when the link spells the address out.
+    // A fragment on the page's own address scrolls, even when the link spells the address out. Without
+    // one, the link loads the page again, so its address is sent.
     const samePage = href.includes('#') && url.href.split('#')[0] === location.href.split('#')[0]
     if (samePage || protocol === 'javascript:') {
       return undefined
