@@ -204,7 +204,7 @@ describe('setupClickTracking', () => {
     const click = (el: Element) => {
       const track = vi.fn()
       cleanup = setupClickTracking(track)
-      el.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      el.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }))
       return track.mock.calls[0]?.[1]
     }
 
@@ -418,36 +418,107 @@ describe('setupClickTracking', () => {
       expect(click(a.querySelector('span') as Element)).not.toHaveProperty('href')
     })
 
-    describe('shown by a web component', () => {
-      const attach = (host: Element, html: string): Element => {
+    describe('and web components', () => {
+      const attach = (host: Element, html: string): ShadowRoot => {
         const root = host.attachShadow({ mode: 'open' })
         root.innerHTML = html
-        return root.firstElementChild as Element
+        return root
       }
-      const clickInside = (build: (card: Element) => void) => {
-        document.body.innerHTML = '<div><a href="/customers/jane"><b>Jane</b></a></div>'
-        build(document.body.firstElementChild as Element)
-        return click(document.querySelector('b') as Element)
+      // The <section> is a component too, and shows what it holds in a marked part.
+      const attachNested = (host: Element, html: string): ShadowRoot => {
+        const root = attach(host, html)
+        attach(root.querySelector('section') as Element, '<p data-pug-no-capture><slot></slot></p>')
+        return root
       }
 
       it.each<[string, (card: Element) => void]>([
         ['its slot', card => attach(card, '<div data-pug-no-capture><slot></slot></div>')],
-        [
-          'the slot of a component inside it',
-          card => attach(attach(card, '<section><slot></slot></section>'), '<p data-pug-no-capture><slot></slot></p>'),
-        ],
-      ])('sends neither href nor text when the marker is around %s', (_, build) => {
-        const props = clickInside(build)
+        ['the slot of a component inside it', card => attachNested(card, '<section><slot></slot></section>')],
+      ])('sends neither href nor text of a link shown in a component with the marker around %s', (_, build) => {
+        const a = link('/customers/jane', '<b>Jane</b>')
+        const card = document.createElement('div')
+        document.body.append(card)
+        card.append(a)
+        build(card)
+        const props = click(a.querySelector('b') as Element)
         expect(props).toMatchObject({ tag: 'B', text: '' })
         expect(props).not.toHaveProperty('href')
       })
 
-      it('sends both when the marker is elsewhere in the component', () => {
-        expect(clickInside(card => attach(card, '<div><slot></slot><p data-pug-no-capture></p></div>'))).toMatchObject({
-          text: 'Jane',
-          href: `${location.origin}/customers/jane`,
-        })
+      it('sends none for a marked part of a component inside a link, and sends it for the rest', () => {
+        const a = link('/customers/jane', '<div></div>')
+        const root = attach(a.querySelector('div') as Element, '<p data-pug-no-capture>Jane</p><i>Open</i>')
+        expect(click(root.querySelector('p') as Element)).not.toHaveProperty('href')
+        cleanup?.()
+        expect(click(root.querySelector('i') as Element)).toHaveProperty('href', `${location.origin}/customers/jane`)
       })
+
+      // The click is on another part of the component, so only the text itself is in the marked one.
+      it.each<[string, (card: Element) => ShadowRoot, string]>([
+        ['in a marked part', card => attach(card, '<p data-pug-no-capture><slot></slot></p><i>Open</i>'), ''],
+        [
+          'in a marked part of a component inside it',
+          card => attachNested(card, '<section><slot></slot></section><i>Open</i>'),
+          '',
+        ],
+        [
+          'deeper in a marked part of a component inside it',
+          card => attachNested(card, '<section><b><slot></slot></b></section><i>Open</i>'),
+          '',
+        ],
+        ['anywhere else', card => attach(card, '<p data-pug-no-capture></p><slot></slot><i>Open</i>'), 'Jane'],
+      ])('reads the text a component shows %s', (_, build, text) => {
+        document.body.innerHTML = '<div>Jane</div>'
+        const root = build(document.querySelector('div') as Element)
+        expect(click(root.querySelector('i') as Element)).toMatchObject({ tag: 'DIV', text })
+      })
+    })
+
+    describe('and forms with fields named after their properties', () => {
+      // In a browser, such a field replaces the form's own property. jsdom's don't, so this does it. The
+      // field is marked: code that reads one in place of the property leaves something out.
+      const nameFields = (form: Element | null, ...names: string[]) => {
+        const field = document.createElement('input')
+        field.setAttribute('data-pug-no-capture', '')
+        for (const name of names) {
+          Object.defineProperty(form, name, { value: field })
+        }
+      }
+
+      it('reports a click in one', () => {
+        const a = link('/pricing', 'Pricing')
+        const form = document.createElement('form')
+        document.body.append(form)
+        form.append(a)
+        nameFields(form, 'hasAttribute', 'parentElement', 'assignedSlot')
+        expect(click(a)).toMatchObject({ tag: 'A', text: 'Pricing', href: `${location.origin}/pricing` })
+      })
+
+      it('reads the text a component shows in one', () => {
+        document.body.innerHTML = '<div>Jane</div>'
+        const root = (document.querySelector('div') as Element).attachShadow({ mode: 'open' })
+        root.innerHTML = '<form><slot></slot></form><i>Open</i>'
+        nameFields(root.querySelector('form'), 'hasAttribute', 'parentElement', 'assignedSlot')
+        expect(click(root.querySelector('i') as Element)).toMatchObject({ tag: 'DIV', text: 'Jane' })
+      })
+
+      it('sends none in a marked one', () => {
+        const a = link('/customers/jane', 'Jane')
+        const form = document.createElement('form')
+        form.setAttribute('data-pug-no-capture', '')
+        document.body.append(form)
+        form.append(a)
+        nameFields(form, 'nodeType')
+        expect(click(a)).not.toHaveProperty('href')
+      })
+    })
+
+    it('reads a very long address without stalling', () => {
+      const href = `https://t.me/${'/'.repeat(100_000)}pug_news`
+      const a = link(href)
+      const start = performance.now()
+      expect(click(a)).toHaveProperty('href', href)
+      expect(performance.now() - start).toBeLessThan(1000)
     })
   })
 })

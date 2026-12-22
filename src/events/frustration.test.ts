@@ -211,6 +211,19 @@ describe('setupDeadClickTracking', () => {
     expect(track).toHaveBeenCalledWith('dead_click', expect.objectContaining({ element: 'DIV', text: '' }))
   })
 
+  it('redacts text on a dead click that a web component shows in a marked part', async () => {
+    const track = vi.fn()
+    cleanup = setupDeadClickTracking(track)
+
+    const card = document.body.appendChild(document.createElement('div'))
+    const name = card.appendChild(withText(document.createElement('p'), 'jane@example.com'))
+    card.attachShadow({ mode: 'open' }).innerHTML = '<div data-pug-no-capture><slot></slot></div>'
+
+    await clickAndSettle(name)
+
+    expect(track).toHaveBeenCalledWith('dead_click', expect.objectContaining({ element: 'P', text: '' }))
+  })
+
   it('does not report a double-click that selects text', async () => {
     const track = vi.fn()
     cleanup = setupDeadClickTracking(track)

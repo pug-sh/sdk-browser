@@ -226,16 +226,20 @@ export const scrubUrl = (raw: string): string => {
  * Only free *text* and a link's address are left out; structural fields (`id`, `class`, `tag`,
  * coordinates) are still sent so the interaction keeps counting, so keep PII out of `id`/`class`.
  */
-export const isCaptureSuppressed = (el: Element | null): boolean => {
-  for (let at = el; at; at = at.parentElement) {
-    // Not `closest`: a web component can show `at` in a slot, and the marker can be around that slot.
-    // A closed shadow root hides its slots, so a marker in one is not seen.
-    if (at.hasAttribute('data-pug-no-capture') || isCaptureSuppressed(at.assignedSlot)) {
-      return true
-    }
-  }
-  return false
-}
+export const isCaptureSuppressed = (el: Element | null): boolean => !!el?.closest('[data-pug-no-capture]')
+
+// Read from the prototype, as in `isShownMarked`, because a form's fields replace its own properties of
+// the same name.
+const isMarked = (el: Element): boolean => Element.prototype.hasAttribute.call(el, 'data-pug-no-capture')
+
+/**
+ * True when anything a click went through is marked. That finds a marker inside an open web component
+ * too: around a slot that shows an element from outside it, or around the clicked part, where
+ * `event.target` is only the component. Ask while the event is being handled, because its path is empty
+ * afterwards.
+ */
+export const isClickSuppressed = (event: Event): boolean =>
+  event.composedPath().some(node => isElement(node) && isMarked(node))
 
 // Not `instanceof Element`: that fails for an element created in another realm, such as a same-origin iframe.
 export const isElement = (target: EventTarget | null | undefined): target is Element =>
@@ -255,6 +259,19 @@ const holdsUserEnteredText = (el: Element): boolean => {
 }
 
 /**
+ * True when `slot`, or anything it is shown in, is marked. Text put straight into a web component is
+ * shown by one of its slots, and a click elsewhere on the component does not go through that slot.
+ */
+const isShownMarked = (slot: Element | null): boolean => {
+  for (let at = slot; at; at = Reflect.get(Node.prototype, 'parentElement', at)) {
+    if (isMarked(at) || isShownMarked(Reflect.get(Element.prototype, 'assignedSlot', at))) {
+      return true
+    }
+  }
+  return false
+}
+
+/**
  * The element's own text, capped at `maxLength`: direct child text nodes only, never the subtree.
  * `innerText`/`textContent` return every descendant's, so clicking a card sent every name and email
  * it wrapped, and a `data-pug-no-capture` marker on the sensitive leaf never ran.
@@ -265,7 +282,7 @@ export const getSafeElementText = (el: Element | null, maxLength: number): strin
   }
   let text = ''
   for (const node of Array.from(el.childNodes)) {
-    if (node.nodeType === 3 /* TEXT_NODE */) {
+    if (node.nodeType === 3 /* TEXT_NODE */ && !isShownMarked((node as Text).assignedSlot)) {
       // Collapsed as we go so the bail is exact: appending never alters the trimmed prefix.
       text = `${text}${node.nodeValue ?? ''}`.replace(/\s+/g, ' ')
       if (text.trim().length >= maxLength) {
@@ -290,7 +307,8 @@ const QUERY_NAMES_SOMEBODY = /^(?:mailto|whatsapp|tg):(?:to|b?cc|phone|invite)$/
 // a private address, as in t.me/j%6Finchat/, and no public one on either site needs it.
 const WHATSAPP_PRIVATE =
   /^(?:wa\.me|(?:call|chat)\.whatsapp\.com|(?:api|web)\.whatsapp\.com(?!\/+send\/?$)|whatsapp\.com(?:(?=.*%)|\/+(?:catalog|product)))\/+[^/]/i
-const TELEGRAM_PRIVATE = /^(?:t\.me|telegram\.(?:me|dog))\/+(?:.*%|[^a-z@$/]|(?:joinchat|addlist|call|contact|m)\/)/i
+const TELEGRAM_PRIVATE =
+  /^(?:t\.me|telegram\.(?:me|dog))(?:\/.*%|\/+(?:[^a-z@$/]|(?:joinchat|addlist|call|contact|m)\/))/i
 
 /**
  * Where the link at or around `el` goes, or undefined when it leads nowhere else. The query and
@@ -323,7 +341,7 @@ export const getSafeLinkTarget = (el: Element): string | undefined => {
       return named ? `${protocol}${REDACTED}` : protocol
     }
     // `www.` and a dot after the host lead to the same place.
-    const address = hostname.replace(/^www\.|\.+$/g, '') + pathname
+    const address = hostname.replace(/^www\.|\.$/g, '') + pathname
     const path = WHATSAPP_PRIVATE.test(address) || TELEGRAM_PRIVATE.test(address) ? `/${REDACTED}` : pathname
     // Empty in a link that shares the page, as in https://api.whatsapp.com/send?phone=&text=Look.
     const phone = /^(?:\w+\.)?whatsapp\.com\//.test(address) && searchParams.get('phone')

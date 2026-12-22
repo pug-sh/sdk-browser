@@ -1,5 +1,5 @@
 import type { TrackFn, WellKnownEventName } from '../track.js'
-import { getSafeElementText, isElement } from '../utils.js'
+import { getSafeElementText, isClickSuppressed, isElement } from '../utils.js'
 import { createForwardedClickDetector } from './forwarded-click.js'
 
 const eventRageClick = 'rage_click' satisfies WellKnownEventName
@@ -59,6 +59,7 @@ export const setupRageClickTracking = (track: TrackFn) => {
 
 type Gesture = {
   target: Element
+  suppressed: boolean
   x: number
   y: number
   url: string
@@ -118,7 +119,7 @@ export const setupDeadClickTracking = (track: TrackFn) => {
 
     track(eventDeadClick, {
       element: current.target.tagName,
-      text: getSafeElementText(current.target, MAX_TEXT_LENGTH),
+      text: current.suppressed ? '' : getSafeElementText(current.target, MAX_TEXT_LENGTH),
       x: current.x,
       y: current.y,
     })
@@ -143,6 +144,7 @@ export const setupDeadClickTracking = (track: TrackFn) => {
     if (!gesture || event.detail <= 1) {
       gesture = {
         target,
+        suppressed: isClickSuppressed(event),
         x: event.clientX,
         y: event.clientY,
         url: window.location.href,
