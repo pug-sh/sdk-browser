@@ -104,11 +104,14 @@ export type ClickProperties = Message<"common.events.v1.ClickProperties"> & {
 
   /**
    * Where the clicked link goes, when the click was on a link or inside one:
-   * an http(s) address without its query and fragment, or only the scheme of
-   * any other link. "redacted" stands for the number or address the link calls
-   * or writes to, as in "tel:redacted" and "https://wa.me/redacted"; a link
-   * that shares the page names nobody and has none, as in "mailto:". Unset for
-   * a click on anything else, and for a link to a place on the same page.
+   * the origin and path of a web address, or only the scheme of any other link.
+   * "redacted" stands for the number or address a phone, text, email or
+   * WhatsApp link reaches, and for what follows the "+" in a Telegram link, as
+   * in "tel:redacted", "https://wa.me/redacted", "https://t.me/redacted" and
+   * "https://api.whatsapp.com/send?phone=redacted", the one query kept. A link
+   * that only shares the page has no "redacted", as in "mailto:". Unset for a
+   * click on anything else, for a link to a script or to a place on the same
+   * page, and inside an element marked data-pug-no-capture or contenteditable.
    *
    * @generated from field: string href = 7;
    */

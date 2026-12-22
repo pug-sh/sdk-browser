@@ -268,6 +268,14 @@ export const getSafeElementText = (el: Element | null, maxLength: number): strin
   return text.trim().substring(0, maxLength).trimEnd()
 }
 
+// What follows these schemes is whom they reach. Some sites write it after `//`, which the parser
+// takes for a host, and a message to nobody can start at `&` or `;`, as in sms:&body=Look.
+const NAMES_SOMEBODY = /^(?:tel|sms|mailto|callto|facetime(?:-audio)?|skype|sips?):\/*[^/?#&;]/
+
+// WhatsApp and Telegram addresses whose path is a number. A Telegram group's invite code looks the
+// same, and is redacted with it.
+const NUMBER_IN_PATH = /^(?:wa\.me\/.|(?:t\.me|telegram\.(?:me|dog))\/(?:\+|%2B))/i
+
 /**
  * Where the link at or around `el` goes, or undefined when it leads nowhere else. The query and
  * fragment of a web address can carry a token or somebody's details, so only its origin and path are
@@ -278,22 +286,25 @@ export const getSafeLinkTarget = (el: Element): string | undefined => {
   // The attribute, not `link.href`: that is an object on an SVG link.
   const href = el.closest('a[href], area[href]')?.getAttribute('href')?.trim()
   // Both guards look upward from the clicked element, so a marker between it and the link counts.
-  if (!href || href.startsWith('#') || isCaptureSuppressed(el) || holdsUserEnteredText(el)) {
+  if (!href || isCaptureSuppressed(el) || holdsUserEnteredText(el)) {
     return undefined
   }
   try {
-    const { protocol, hostname, origin, pathname, searchParams } = new URL(href, document.baseURI)
-    if (protocol === 'javascript:') {
+    const url = new URL(href, document.baseURI)
+    const { protocol, hostname, origin, pathname, searchParams } = url
+    // A fragment on the page's own address scrolls, even when the link spells the address out.
+    const samePage = href.includes('#') && url.href.split('#')[0] === location.href.split('#')[0]
+    if (samePage || protocol === 'javascript:') {
       return undefined
     }
-    const phone = searchParams.has('phone')
+    // Empty in a link that shares the page, as in https://api.whatsapp.com/send?phone=&text=Look.
+    const phone = searchParams.get('phone')
     if (protocol !== 'https:' && protocol !== 'http:') {
-      // whatsapp://send has the number in its query, and older browsers read `//send` as its path.
-      const named = protocol === 'whatsapp:' ? phone : pathname !== ''
+      const named = protocol === 'whatsapp:' || protocol === 'tg:' ? phone : NAMES_SOMEBODY.test(url.href)
       return named ? `${protocol}${REDACTED}` : protocol
     }
-    const path = hostname === 'wa.me' && pathname !== '/' ? `/${REDACTED}` : pathname
-    return `${origin}${path}${phone ? `?phone=${REDACTED}` : ''}`
+    const path = NUMBER_IN_PATH.test(hostname + pathname) ? `/${REDACTED}` : pathname
+    return `${origin}${path}${phone && hostname.endsWith('.whatsapp.com') ? `?phone=${REDACTED}` : ''}`
   } catch {
     return undefined
   }

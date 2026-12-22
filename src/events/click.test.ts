@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { setupClickTracking } from './click.js'
 
 // textContent on a leaf creates exactly one child text node: real DOM, unlike the innerText stub
@@ -237,9 +237,20 @@ describe('setupClickTracking', () => {
       ['mailto:jane@example.com?subject=Hi', 'mailto:redacted'],
       ['tel:+15550100', 'tel:redacted'],
       ['sms:+15550100', 'sms:redacted'],
+      ['tel://+15550100', 'tel:redacted'],
+      ['sms://+15550100', 'sms:redacted'],
+      ['mailto://jane@example.com', 'mailto:redacted'],
+      ['facetime-audio:jane@example.com', 'facetime-audio:redacted'],
+      ['skype:jane?call', 'skype:redacted'],
       ['whatsapp://send?phone=15550100&text=Hi', 'whatsapp:redacted'],
       ['https://wa.me/15550100?text=Hi', 'https://wa.me/redacted'],
       ['https://api.whatsapp.com/send?phone=15550100&text=Hi', 'https://api.whatsapp.com/send?phone=redacted'],
+      ['tg://resolve?phone=15550100', 'tg:redacted'],
+      ['https://t.me/+15550100?text=Hi', 'https://t.me/redacted'],
+      ['https://t.me/+1 555 0100', 'https://t.me/redacted'],
+      ['https://t.me/%2B15550100', 'https://t.me/redacted'],
+      ['https://telegram.me/+15550100', 'https://telegram.me/redacted'],
+      ['https://t.me/+AbCd1234EfGh', 'https://t.me/redacted'], // a group's invite code
     ])('redacts who a link calls or writes to: %s', (href, want) => {
       expect(click(link(href))).toHaveProperty('href', want)
     })
@@ -248,10 +259,26 @@ describe('setupClickTracking', () => {
     it.each([
       ['mailto:?subject=Look&body=https://shop.example.com', 'mailto:'],
       ['sms:?&body=Look', 'sms:'],
+      ['sms:&body=Look', 'sms:'],
       ['whatsapp://send?text=Look', 'whatsapp:'],
+      ['whatsapp://send?phone=&text=Look', 'whatsapp:'],
       ['https://wa.me/?text=Look', 'https://wa.me/'],
       ['https://api.whatsapp.com/send?text=Look', 'https://api.whatsapp.com/send'],
+      ['https://api.whatsapp.com/send?phone=&text=Look', 'https://api.whatsapp.com/send'],
+      ['https://t.me/share/url?url=https://shop.example.com', 'https://t.me/share/url'],
     ])('leaves a link that shares the page without one: %s', (href, want) => {
+      expect(click(link(href))).toHaveProperty('href', want)
+    })
+
+    // Counting `redacted` counts the clicks that contact somebody, so nothing else may carry it.
+    it.each([
+      ['blob:https://shop.example.com/3f1c', 'blob:'],
+      ['geo:37.78,-122.4', 'geo:'],
+      ['myapp://open/orders/8817', 'myapp:'],
+      ['https://shop.example.com/cases?phone=iphone-15', 'https://shop.example.com/cases'],
+      ['https://t.me/pug_news', 'https://t.me/pug_news'],
+      ['tg://resolve?domain=pug_news', 'tg:'],
+    ])('redacts nothing in a link with no number or address: %s', (href, want) => {
       expect(click(link(href))).toHaveProperty('href', want)
     })
 
@@ -261,6 +288,32 @@ describe('setupClickTracking', () => {
         expect(click(link(href))).not.toHaveProperty('href')
       },
     )
+
+    // A menu shared across pages links to its own page's sections in full.
+    describe('on /pricing', () => {
+      beforeEach(() => history.replaceState(null, '', '/pricing'))
+      afterEach(() => history.replaceState(null, '', '/'))
+
+      it.each(['/pricing#plans', '/pricing#'])('sends none for a place on the same page: %s', href => {
+        expect(click(link(href))).not.toHaveProperty('href')
+      })
+
+      it.each([
+        ['/pricing', '/pricing'],
+        ['/about#team', '/about'],
+        ['/#plans', '/'],
+      ])('sends the page of any other link: %s', (href, want) => {
+        expect(click(link(href))).toHaveProperty('href', `${location.origin}${want}`)
+      })
+
+      it('sends the page a bare fragment leads to under a <base>', () => {
+        const base = document.createElement('base')
+        base.href = '/'
+        document.head.append(base)
+        expect(click(link('#plans'))).toHaveProperty('href', `${location.origin}/`)
+        base.remove()
+      })
+    })
 
     it('sends none for a click on anything but a link', () => {
       const a = document.createElement('a')

@@ -403,8 +403,10 @@ A click on a link, or on anything inside one, also sends where the link goes, as
 | `mailto:jane@example.com?subject=Hi` | `mailto:redacted` |
 | `mailto:?subject=Look` (shares the page, names nobody) | `mailto:` |
 | `https://wa.me/15550100?text=Hi` | `https://wa.me/redacted` |
+| `https://api.whatsapp.com/send?phone=15550100&text=Hi` | `https://api.whatsapp.com/send?phone=redacted` |
+| `https://t.me/+15550100` | `https://t.me/redacted` |
 
-A link to a place on the same page (`#plans`) or to a script sends no `href`, and neither does one inside a `contenteditable` region. The path is kept, so use `beforeSend` if yours hold names or numbers.
+A Telegram group's invite code also follows a `+`, so it is redacted too, while a public name such as `https://t.me/pug_news` is kept. A link to a place on the same page (`#plans`) or to a script sends no `href`, and neither does one inside a `contenteditable` region. The path is kept, so use `beforeSend` if yours hold names or numbers.
 
 #### `data-pug-no-capture`: don't capture element text
 
