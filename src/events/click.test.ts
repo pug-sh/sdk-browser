@@ -288,6 +288,11 @@ describe('setupClickTracking', () => {
       ['https://t.me./+15550100', 'https://t.me./redacted'],
       ['https://www.t.me/+15550100', 'https://www.t.me/redacted'],
       ['https://t.me//+15550100', 'https://t.me/redacted'],
+      ['https://t.me/j%6Finchat/AbCd1234EfGh', 'https://t.me/redacted'],
+      ['https://t.me/joinchat%2FAbCd1234EfGh', 'https://t.me/redacted'],
+      ['https://whatsapp.com/Catalog/15550100', 'https://whatsapp.com/redacted'],
+      ['https://whatsapp.com/%63atalog/15550100', 'https://whatsapp.com/redacted'],
+      ['mailto:?%74o=jane@example.com', 'mailto:redacted'],
     ])('redacts it in any spelling of the address: %s', (href, want) => {
       expect(click(link(href))).toHaveProperty('href', want)
     })
@@ -297,6 +302,9 @@ describe('setupClickTracking', () => {
       ['mailto:?subject=Look&body=https://shop.example.com', 'mailto:'],
       ['mailto:?to=&subject=Look', 'mailto:'],
       ['mailto:?body=https://fly.example.com/?to=DEL', 'mailto:'],
+      ['mailto:?body=Look%26to%3DDEL', 'mailto:'],
+      ['mailto:?subject=Look&topic=pugs', 'mailto:'],
+      ['mailto:?body=Fish & chips: https://shop.example.com/?p=1', 'mailto:'],
       ['sms:?&body=Look', 'sms:'],
       ['sms:&body=Look', 'sms:'],
       ['whatsapp://send?text=Look', 'whatsapp:'],
@@ -309,11 +317,12 @@ describe('setupClickTracking', () => {
       expect(click(link(href))).toHaveProperty('href', want)
     })
 
-    // Counting `redacted` counts the clicks that contact somebody, so nothing else may carry it.
+    // `redacted` marks a link that named a number, an address or an invite code. Nothing else may carry it.
     it.each([
       ['blob:https://shop.example.com/3f1c', 'blob:'],
       ['geo:37.78,-122.4', 'geo:'],
       ['myapp://open/orders/8817', 'myapp:'],
+      ['myapp://open?to=orders', 'myapp:'],
       ['https://shop.example.com/cases?phone=iphone-15', 'https://shop.example.com/cases'],
       ['https://t.me/pug_news', 'https://t.me/pug_news'],
       ['https://t.me/Pug_News/12', 'https://t.me/Pug_News/12'],
@@ -324,7 +333,7 @@ describe('setupClickTracking', () => {
       ['https://best.me/15550100', 'https://best.me/15550100'],
       ['https://notwhatsapp.com/send?phone=15550100', 'https://notwhatsapp.com/send'],
       ['tg://resolve?domain=pug_news', 'tg:'],
-    ])('redacts nothing in a link with no number or address: %s', (href, want) => {
+    ])('redacts nothing in any other link: %s', (href, want) => {
       expect(click(link(href))).toHaveProperty('href', want)
     })
 
@@ -338,7 +347,10 @@ describe('setupClickTracking', () => {
     // A menu shared across pages links to its own page's sections in full.
     describe('on /pricing', () => {
       beforeEach(() => history.replaceState(null, '', '/pricing'))
-      afterEach(() => history.replaceState(null, '', '/'))
+      afterEach(() => {
+        history.replaceState(null, '', '/')
+        document.querySelector('base')?.remove()
+      })
 
       it.each(['/pricing#plans', '/pricing#'])('sends none for a place on the same page: %s', href => {
         expect(click(link(href))).not.toHaveProperty('href')
@@ -357,7 +369,6 @@ describe('setupClickTracking', () => {
         base.href = '/'
         document.head.append(base)
         expect(click(link('#plans'))).toHaveProperty('href', `${location.origin}/`)
-        base.remove()
       })
     })
 
@@ -405,6 +416,38 @@ describe('setupClickTracking', () => {
     it('sends none when only the clicked part of the link is marked', () => {
       const a = link('/customers/jane', '<span data-pug-no-capture>Jane</span>')
       expect(click(a.querySelector('span') as Element)).not.toHaveProperty('href')
+    })
+
+    describe('shown by a web component', () => {
+      const attach = (host: Element, html: string): Element => {
+        const root = host.attachShadow({ mode: 'open' })
+        root.innerHTML = html
+        return root.firstElementChild as Element
+      }
+      const clickInside = (build: (card: Element) => void) => {
+        document.body.innerHTML = '<div><a href="/customers/jane"><b>Jane</b></a></div>'
+        build(document.body.firstElementChild as Element)
+        return click(document.querySelector('b') as Element)
+      }
+
+      it.each<[string, (card: Element) => void]>([
+        ['its slot', card => attach(card, '<div data-pug-no-capture><slot></slot></div>')],
+        [
+          'the slot of a component inside it',
+          card => attach(attach(card, '<section><slot></slot></section>'), '<p data-pug-no-capture><slot></slot></p>'),
+        ],
+      ])('sends neither href nor text when the marker is around %s', (_, build) => {
+        const props = clickInside(build)
+        expect(props).toMatchObject({ tag: 'B', text: '' })
+        expect(props).not.toHaveProperty('href')
+      })
+
+      it('sends both when the marker is elsewhere in the component', () => {
+        expect(clickInside(card => attach(card, '<div><slot></slot><p data-pug-no-capture></p></div>'))).toMatchObject({
+          text: 'Jane',
+          href: `${location.origin}/customers/jane`,
+        })
+      })
     })
   })
 })

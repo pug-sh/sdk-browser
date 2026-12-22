@@ -410,7 +410,7 @@ An invite or chat code in a WhatsApp or Telegram link is redacted the same way, 
 
 #### `data-pug-no-capture`: don't capture element text
 
-Add the `data-pug-no-capture` attribute to any element whose text should not be tracked, for cases the own-text rule doesn't already cover: the sensitive value sits directly in the clickable element. The trackers blank the captured `text` and leave out a link's `href` for that element and everything inside it, while still recording the structural fields (`tag`, `id`, `class`, coordinates) so the interaction is still counted.
+Add the `data-pug-no-capture` attribute to any element whose text should not be tracked, for cases the own-text rule doesn't already cover: the sensitive value sits directly in the clickable element. The trackers blank the captured `text` and leave out a link's `href` for that element and everything inside it, while still recording the structural fields (`tag`, `id`, `class`, coordinates) so the interaction is still counted. Around a web component's `<slot>`, it also covers what the page puts there, unless the component's shadow root is closed.
 
 ```html
 <!-- The click still counts, but "jane@example.com" is never captured. -->
@@ -423,7 +423,7 @@ Add the `data-pug-no-capture` attribute to any element whose text should not be 
 </div>
 ```
 
-Only free text is redacted; `id` and `class` are still sent, so keep PII out of those as well.
+Only the text and a link's `href` are left out; `id` and `class` are still sent, so keep PII out of those as well.
 
 #### `beforeSend`: redact, rewrite or drop any event
 

@@ -223,10 +223,19 @@ export const scrubUrl = (raw: string): string => {
  * True when `el` or any ancestor carries `data-pug-no-capture`, the marker integrators put on
  * sensitive DOM regions, covering everything inside it.
  *
- * Only free *text* is redacted; structural fields (`id`, `class`, `tag`, coordinates) are still sent
- * so the interaction keeps counting, so keep PII out of `id`/`class`.
+ * Only free *text* and a link's address are left out; structural fields (`id`, `class`, `tag`,
+ * coordinates) are still sent so the interaction keeps counting, so keep PII out of `id`/`class`.
  */
-export const isCaptureSuppressed = (el: Element | null): boolean => !!el?.closest('[data-pug-no-capture]')
+export const isCaptureSuppressed = (el: Element | null): boolean => {
+  for (let at = el; at; at = at.parentElement) {
+    // Not `closest`: a web component can show `at` in a slot, and the marker can be around that slot.
+    // A closed shadow root hides its slots, so a marker in one is not seen.
+    if (at.hasAttribute('data-pug-no-capture') || isCaptureSuppressed(at.assignedSlot)) {
+      return true
+    }
+  }
+  return false
+}
 
 // Not `instanceof Element`: that fails for an element created in another realm, such as a same-origin iframe.
 export const isElement = (target: EventTarget | null | undefined): target is Element =>
@@ -272,14 +281,16 @@ export const getSafeElementText = (el: Element | null, maxLength: number): strin
 // takes for a host, and a message to nobody can start at `&` or `;`, as in sms:&body=Look.
 const NAMES_SOMEBODY = /^(?:tel|sms|mailto|callto|facetime(?:-audio)?|skype|sips?):\/*[^/?#&;]/
 
-// These can name them in the query instead, as in mailto:?to= and whatsapp://send?phone=.
-const QUERY_NAMES_SOMEBODY = /^(?:mailto|whatsapp|tg):\?(?:.*&)?(?:to|b?cc|phone|invite)=[^&]/i
+// These can name them in a parameter instead: mailto:?to= is tested as mailto:to, and
+// whatsapp://send?phone= as whatsapp:phone.
+const QUERY_NAMES_SOMEBODY = /^(?:mailto|whatsapp|tg):(?:to|b?cc|phone|invite)$/i
 
 // WhatsApp and Telegram addresses whose path is a number, or a private code that reaches somebody or
-// lets its holder join a group. Telegram's public names start with a letter, and stay.
+// lets its holder join a group. Telegram's public names start with a letter, and stay. A `%` can hide
+// a private address, as in t.me/j%6Finchat/, and no public one on either site needs it.
 const WHATSAPP_PRIVATE =
-  /^(?:wa\.me|(?:call|chat)\.whatsapp\.com|(?:api|web)\.whatsapp\.com(?!\/+send\/?$)|whatsapp\.com\/+(?:catalog|product))\/+[^/]/
-const TELEGRAM_PRIVATE = /^(?:t\.me|telegram\.(?:me|dog))\/+(?:[^a-z@$/]|(?:joinchat|addlist|call|contact|m)\/)/i
+  /^(?:wa\.me|(?:call|chat)\.whatsapp\.com|(?:api|web)\.whatsapp\.com(?!\/+send\/?$)|whatsapp\.com(?:(?=.*%)|\/+(?:catalog|product)))\/+[^/]/i
+const TELEGRAM_PRIVATE = /^(?:t\.me|telegram\.(?:me|dog))\/+(?:.*%|[^a-z@$/]|(?:joinchat|addlist|call|contact|m)\/)/i
 
 /**
  * Where the link at or around `el` goes, or undefined when it leads nowhere else. The query and
@@ -306,7 +317,9 @@ export const getSafeLinkTarget = (el: Element): string | undefined => {
       return undefined
     }
     if (protocol !== 'https:' && protocol !== 'http:') {
-      const named = NAMES_SOMEBODY.test(url.href) || QUERY_NAMES_SOMEBODY.test(protocol + url.search)
+      const named =
+        NAMES_SOMEBODY.test(url.href) ||
+        [...searchParams].some(([name, value]) => value && QUERY_NAMES_SOMEBODY.test(protocol + name))
       return named ? `${protocol}${REDACTED}` : protocol
     }
     // `www.` and a dot after the host lead to the same place.
