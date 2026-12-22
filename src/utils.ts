@@ -242,8 +242,10 @@ export const isClickSuppressed = (event: Event): boolean =>
   event.composedPath().some(node => isElement(node) && isMarked(node))
 
 // Not `instanceof Element`: that fails for an element created in another realm, such as a same-origin iframe.
+// A form is told by its class too, because its field named `nodeType` replaces its own.
 export const isElement = (target: EventTarget | null | undefined): target is Element =>
-  (target as Node | null | undefined)?.nodeType === 1 /* ELEMENT_NODE */
+  (target as Node | null | undefined)?.nodeType === 1 /* ELEMENT_NODE */ ||
+  Object.prototype.toString.call(target) === '[object HTMLFormElement]'
 
 /**
  * `<textarea>` content is a child text node and `contenteditable` is user input; both are skipped.

@@ -453,6 +453,14 @@ describe('setupClickTracking', () => {
         expect(click(root.querySelector('i') as Element)).toHaveProperty('href', `${location.origin}/customers/jane`)
       })
 
+      it('counts a click on a link inside a component as one on the component', () => {
+        document.body.innerHTML = '<div>Menu</div>'
+        const root = attach(document.querySelector('div') as Element, '<a href="/pricing">Pricing</a><slot></slot>')
+        const props = click(root.querySelector('a') as Element)
+        expect(props).toMatchObject({ tag: 'DIV', text: 'Menu' })
+        expect(props).not.toHaveProperty('href')
+      })
+
       // The click is on another part of the component, so only the text itself is in the marked one.
       it.each<[string, (card: Element) => ShadowRoot, string]>([
         ['in a marked part', card => attach(card, '<p data-pug-no-capture><slot></slot></p><i>Open</i>'), ''],
@@ -500,6 +508,25 @@ describe('setupClickTracking', () => {
         root.innerHTML = '<form><slot></slot></form><i>Open</i>'
         nameFields(root.querySelector('form'), 'hasAttribute', 'parentElement', 'assignedSlot')
         expect(click(root.querySelector('i') as Element)).toMatchObject({ tag: 'DIV', text: 'Jane' })
+      })
+
+      it('reports a click on one itself', () => {
+        const form = document.body.appendChild(document.createElement('form'))
+        nameFields(form, 'nodeType')
+        expect(click(form)).toMatchObject({ tag: 'FORM' })
+      })
+
+      it('sends neither href nor text of a link that a component shows in a marked one', () => {
+        const a = link('/customers/jane', 'Jane')
+        const card = document.createElement('div')
+        document.body.append(card)
+        card.append(a)
+        const root = card.attachShadow({ mode: 'open' })
+        root.innerHTML = '<form data-pug-no-capture><slot></slot></form>'
+        nameFields(root.querySelector('form'), 'nodeType')
+        const props = click(a)
+        expect(props).toMatchObject({ tag: 'A', text: '' })
+        expect(props).not.toHaveProperty('href')
       })
 
       it('sends none in a marked one', () => {
