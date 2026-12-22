@@ -1,5 +1,5 @@
 import type { TrackFn, WellKnownEventName } from '../track.js'
-import { getSafeElementText, isElement } from '../utils.js'
+import { getSafeElementText, isClickSuppressed, isElement, native } from '../utils.js'
 import { createForwardedClickDetector } from './forwarded-click.js'
 
 const eventRageClick = 'rage_click' satisfies WellKnownEventName
@@ -45,7 +45,7 @@ export const setupRageClickTracking = (track: TrackFn) => {
       const target = event.target
       track(eventRageClick, {
         clickCount,
-        element: isElement(target) ? target.tagName : '',
+        element: isElement(target) ? native(target, 'tagName') : '',
         x: origin.x,
         y: origin.y,
       })
@@ -59,6 +59,7 @@ export const setupRageClickTracking = (track: TrackFn) => {
 
 type Gesture = {
   target: Element
+  suppressed: boolean
   x: number
   y: number
   url: string
@@ -81,12 +82,10 @@ export const setupDeadClickTracking = (track: TrackFn) => {
   // Selecting text is a response, but every click on text also moves the invisible caret, so only a
   // highlighted selection counts: one in the target, or a change to or from one.
   const hasSelection = () => document.getSelection()?.isCollapsed === false
-  const selectedTextIn = (target: Node) => {
+  const selectedTextIn = (target: Element) => {
     const selection = document.getSelection()
-    return (
-      selection?.isCollapsed === false &&
-      (target.contains(selection.anchorNode) || target.contains(selection.focusNode))
-    )
+    const contains = native(target, 'contains')
+    return selection?.isCollapsed === false && (contains(selection.anchorNode) || contains(selection.focusNode))
   }
   let hadSelection = hasSelection()
   const onSelectionChange = () => {
@@ -117,8 +116,8 @@ export const setupDeadClickTracking = (track: TrackFn) => {
     }
 
     track(eventDeadClick, {
-      element: current.target.tagName,
-      text: getSafeElementText(current.target, MAX_TEXT_LENGTH),
+      element: native(current.target, 'tagName'),
+      text: current.suppressed ? '' : getSafeElementText(current.target, MAX_TEXT_LENGTH),
       x: current.x,
       y: current.y,
     })
@@ -143,6 +142,7 @@ export const setupDeadClickTracking = (track: TrackFn) => {
     if (!gesture || event.detail <= 1) {
       gesture = {
         target,
+        suppressed: isClickSuppressed(event),
         x: event.clientX,
         y: event.clientY,
         url: window.location.href,

@@ -182,7 +182,7 @@ non-negative duration · `Duration` = `{ seconds, nanos }` with a `bigint` `seco
 
 | Event | Properties |
 | --- | --- |
-| `click` | `class` string · `id` string · `tag` string · `text` string · `x` number · `y` number |
+| `click` | `class` string · `id` string · `tag` string · `text` string · `x` number · `y` number · `href` string |
 | `dead_click` | `element` string · `text` string · `x` number · `y` number |
 | `page_view` | — |
 | `rage_click` | `clickCount` number ≥2 · `element` string · `x` number · `y` number |

@@ -211,6 +211,41 @@ describe('setupDeadClickTracking', () => {
     expect(track).toHaveBeenCalledWith('dead_click', expect.objectContaining({ element: 'DIV', text: '' }))
   })
 
+  // In a browser, a form's fields replace its own properties of the same name. jsdom's don't.
+  it('reports a dead click and a rage click on a form with fields named after its properties', async () => {
+    const track = vi.fn()
+    const cleanups = [setupRageClickTracking(track), setupDeadClickTracking(track)]
+    cleanup = () => cleanups.forEach(stop => stop())
+    const form = document.body.appendChild(withText(document.createElement('form'), 'Sign up'))
+    for (const name of ['childNodes', 'closest', 'contains', 'tagName']) {
+      Object.defineProperty(form, name, { value: document.createElement('input') })
+    }
+    await Promise.resolve()
+    document.getSelection()?.selectAllChildren(document.body.appendChild(withText(document.createElement('p'), 'x')))
+    await vi.advanceTimersByTimeAsync(0)
+
+    for (let i = 0; i < 5; i++) {
+      click(form, 1)
+    }
+    await vi.advanceTimersByTimeAsync(500)
+
+    expect(track).toHaveBeenCalledWith('rage_click', expect.objectContaining({ element: 'FORM' }))
+    expect(track).toHaveBeenCalledWith('dead_click', expect.objectContaining({ element: 'FORM', text: 'Sign up' }))
+  })
+
+  it('redacts text on a dead click that a web component shows in a marked part', async () => {
+    const track = vi.fn()
+    cleanup = setupDeadClickTracking(track)
+
+    const card = document.body.appendChild(document.createElement('div'))
+    const name = card.appendChild(withText(document.createElement('p'), 'jane@example.com'))
+    card.attachShadow({ mode: 'open' }).innerHTML = '<div data-pug-no-capture><slot></slot></div>'
+
+    await clickAndSettle(name)
+
+    expect(track).toHaveBeenCalledWith('dead_click', expect.objectContaining({ element: 'P', text: '' }))
+  })
+
   it('does not report a double-click that selects text', async () => {
     const track = vi.fn()
     cleanup = setupDeadClickTracking(track)
