@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { setupClickTracking } from './click.js'
 
-// textContent on a leaf creates exactly one child text node — real DOM, unlike the innerText stub
+// textContent on a leaf creates exactly one child text node: real DOM, unlike the innerText stub
 // this replaced, which faked a property jsdom does not implement and so never exercised the
 // subtree-vs-own-text distinction the capture depends on.
 const withText = <T extends HTMLElement>(el: T, text: string): T => {
@@ -40,7 +40,7 @@ describe('setupClickTracking', () => {
   })
 
   // The click target is often a wrapper rather than the leaf under the pointer, so a card wrapping
-  // personal data was captured whole — and a data-pug-no-capture marker on the sensitive leaf never
+  // personal data was captured whole, and a data-pug-no-capture marker on the sensitive leaf never
   // ran, because the read happened at the ancestor.
   it('captures the element own text only, never descendant text', () => {
     const track = vi.fn()
