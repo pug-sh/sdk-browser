@@ -485,10 +485,20 @@ describe('setupClickTracking', () => {
     describe('and forms with fields named after their properties', () => {
       // In a browser, such a field replaces the form's own property. jsdom's don't, so this does it. The
       // field is marked: code that reads one in place of the property leaves something out.
-      const nameFields = (form: Element | null, ...names: string[]) => {
+      const nameFields = (form: Element | null) => {
         const field = document.createElement('input')
         field.setAttribute('data-pug-no-capture', '')
-        for (const name of names) {
+        for (const name of [
+          'assignedSlot',
+          'childNodes',
+          'closest',
+          'getAttribute',
+          'hasAttribute',
+          'id',
+          'nodeType',
+          'parentElement',
+          'tagName',
+        ]) {
           Object.defineProperty(form, name, { value: field })
         }
       }
@@ -498,7 +508,7 @@ describe('setupClickTracking', () => {
         const form = document.createElement('form')
         document.body.append(form)
         form.append(a)
-        nameFields(form, 'hasAttribute', 'parentElement', 'assignedSlot')
+        nameFields(form)
         expect(click(a)).toMatchObject({ tag: 'A', text: 'Pricing', href: `${location.origin}/pricing` })
       })
 
@@ -506,14 +516,21 @@ describe('setupClickTracking', () => {
         document.body.innerHTML = '<div>Jane</div>'
         const root = (document.querySelector('div') as Element).attachShadow({ mode: 'open' })
         root.innerHTML = '<form><slot></slot></form><i>Open</i>'
-        nameFields(root.querySelector('form'), 'hasAttribute', 'parentElement', 'assignedSlot')
+        nameFields(root.querySelector('form'))
         expect(click(root.querySelector('i') as Element)).toMatchObject({ tag: 'DIV', text: 'Jane' })
       })
 
       it('reports a click on one itself', () => {
-        const form = document.body.appendChild(document.createElement('form'))
-        nameFields(form, 'nodeType')
-        expect(click(form)).toMatchObject({ tag: 'FORM' })
+        document.body.innerHTML = '<form id="signup" class="card">Sign up</form>'
+        const form = document.querySelector('form') as Element
+        nameFields(form)
+        expect(click(form)).toMatchObject({ tag: 'FORM', id: 'signup', class: 'card', text: 'Sign up' })
+      })
+
+      it('reports a click in an editable one, without its text', () => {
+        document.body.innerHTML = '<form contenteditable="true"><b>my draft</b></form>'
+        nameFields(document.querySelector('form'))
+        expect(click(document.querySelector('b') as Element)).toMatchObject({ tag: 'B', text: '' })
       })
 
       it('sends neither href nor text of a link that a component shows in a marked one', () => {
@@ -523,7 +540,7 @@ describe('setupClickTracking', () => {
         card.append(a)
         const root = card.attachShadow({ mode: 'open' })
         root.innerHTML = '<form data-pug-no-capture><slot></slot></form>'
-        nameFields(root.querySelector('form'), 'nodeType')
+        nameFields(root.querySelector('form'))
         const props = click(a)
         expect(props).toMatchObject({ tag: 'A', text: '' })
         expect(props).not.toHaveProperty('href')
@@ -535,7 +552,7 @@ describe('setupClickTracking', () => {
         form.setAttribute('data-pug-no-capture', '')
         document.body.append(form)
         form.append(a)
-        nameFields(form, 'nodeType')
+        nameFields(form)
         expect(click(a)).not.toHaveProperty('href')
       })
     })

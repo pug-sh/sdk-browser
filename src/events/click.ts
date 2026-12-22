@@ -1,5 +1,5 @@
 import type { TrackFn, WellKnownEventName } from '../track.js'
-import { getSafeElementText, getSafeLinkTarget, isClickSuppressed, isElement } from '../utils.js'
+import { getSafeElementText, getSafeLinkTarget, isClickSuppressed, isElement, native } from '../utils.js'
 
 const eventClick = 'click' satisfies WellKnownEventName
 
@@ -16,9 +16,9 @@ export const setupClickTracking = (track: TrackFn) => {
     const suppressed = isClickSuppressed(event)
     const href = suppressed ? undefined : getSafeLinkTarget(target)
     track(eventClick, {
-      class: target.getAttribute('class') ?? '',
-      id: target.id,
-      tag: target.tagName,
+      class: native(target, 'getAttribute')('class') ?? '',
+      id: native(target, 'id'),
+      tag: native(target, 'tagName'),
       // Own text only; structural fields still send so the click keeps counting.
       text: suppressed ? '' : getSafeElementText(target, MAX_TEXT_LENGTH),
       x: event.clientX,

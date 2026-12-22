@@ -220,17 +220,25 @@ export const scrubUrl = (raw: string): string => {
 }
 
 /**
+ * `el`'s own `key`. A form's fields replace its properties and methods of the same name, so that
+ * `form.id` is its `<input name="id">`, and any element a click goes through can be a form.
+ */
+export const native = <K extends keyof Element>(el: Element, key: K): Element[K] => {
+  const value: unknown = Reflect.get(Element.prototype, key, el)
+  return (typeof value === 'function' ? value.bind(el) : value) as Element[K]
+}
+
+/**
  * True when `el` or any ancestor carries `data-pug-no-capture`, the marker integrators put on
  * sensitive DOM regions, covering everything inside it.
  *
  * Only free *text* and a link's address are left out; structural fields (`id`, `class`, `tag`,
  * coordinates) are still sent so the interaction keeps counting, so keep PII out of `id`/`class`.
  */
-export const isCaptureSuppressed = (el: Element | null): boolean => !!el?.closest('[data-pug-no-capture]')
+export const isCaptureSuppressed = (el: Element | null): boolean =>
+  !!el && native(el, 'closest')('[data-pug-no-capture]') !== null
 
-// Read from the prototype, as in `isShownMarked`, because a form's fields replace its own properties of
-// the same name.
-const isMarked = (el: Element): boolean => Element.prototype.hasAttribute.call(el, 'data-pug-no-capture')
+const isMarked = (el: Element): boolean => native(el, 'hasAttribute')('data-pug-no-capture')
 
 /**
  * True when anything a click went through is marked. That finds a marker inside an open web component
@@ -242,7 +250,8 @@ export const isClickSuppressed = (event: Event): boolean =>
   event.composedPath().some(node => isElement(node) && isMarked(node))
 
 // Not `instanceof Element`: that fails for an element created in another realm, such as a same-origin iframe.
-// A form is told by its class too, because its field named `nodeType` replaces its own.
+// A form is told by its class too, because its field named `nodeType` replaces its own. Not `native`, which
+// throws for `window`.
 export const isElement = (target: EventTarget | null | undefined): target is Element =>
   (target as Node | null | undefined)?.nodeType === 1 /* ELEMENT_NODE */ ||
   Object.prototype.toString.call(target) === '[object HTMLFormElement]'
@@ -256,8 +265,8 @@ const holdsUserEnteredText = (el: Element): boolean => {
   if (el.tagName === 'TEXTAREA') {
     return true
   }
-  const editableHost = el.closest('[contenteditable]')
-  return editableHost !== null && editableHost.getAttribute('contenteditable')?.toLowerCase() !== 'false'
+  const editableHost = native(el, 'closest')('[contenteditable]')
+  return editableHost !== null && native(editableHost, 'getAttribute')('contenteditable')?.toLowerCase() !== 'false'
 }
 
 /**
@@ -265,8 +274,8 @@ const holdsUserEnteredText = (el: Element): boolean => {
  * shown by one of its slots, and a click elsewhere on the component does not go through that slot.
  */
 const isShownMarked = (slot: Element | null): boolean => {
-  for (let at = slot; at; at = Reflect.get(Node.prototype, 'parentElement', at)) {
-    if (isMarked(at) || isShownMarked(Reflect.get(Element.prototype, 'assignedSlot', at))) {
+  for (let at = slot; at; at = native(at, 'parentElement')) {
+    if (isMarked(at) || isShownMarked(native(at, 'assignedSlot'))) {
       return true
     }
   }
@@ -283,7 +292,7 @@ export const getSafeElementText = (el: Element | null, maxLength: number): strin
     return ''
   }
   let text = ''
-  for (const node of Array.from(el.childNodes)) {
+  for (const node of Array.from(native(el, 'childNodes'))) {
     if (node.nodeType === 3 /* TEXT_NODE */ && !isShownMarked((node as Text).assignedSlot)) {
       // Collapsed as we go so the bail is exact: appending never alters the trimmed prefix.
       text = `${text}${node.nodeValue ?? ''}`.replace(/\s+/g, ' ')
@@ -320,7 +329,7 @@ const TELEGRAM_PRIVATE =
  * names nobody.
  */
 export const getSafeLinkTarget = (el: Element): string | undefined => {
-  const link = el.closest('a[href], area[href]')
+  const link = native(el, 'closest')('a[href], area[href]')
   // The attribute, not `link.href`: that is an object on an SVG link.
   const href = link?.getAttribute('href')?.trim()
   // The guards look upward from the clicked element, so a marker between it and the link counts. An
