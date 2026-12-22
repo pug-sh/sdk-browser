@@ -242,7 +242,7 @@ const holdsUserEnteredText = (el: Element): boolean => {
     return true
   }
   const editableHost = el.closest('[contenteditable]')
-  return editableHost !== null && editableHost.getAttribute('contenteditable') !== 'false'
+  return editableHost !== null && editableHost.getAttribute('contenteditable')?.toLowerCase() !== 'false'
 }
 
 /**
@@ -272,21 +272,29 @@ export const getSafeElementText = (el: Element | null, maxLength: number): strin
 // takes for a host, and a message to nobody can start at `&` or `;`, as in sms:&body=Look.
 const NAMES_SOMEBODY = /^(?:tel|sms|mailto|callto|facetime(?:-audio)?|skype|sips?):\/*[^/?#&;]/
 
-// WhatsApp and Telegram addresses whose path is a number. A Telegram group's invite code looks the
-// same, and is redacted with it.
-const NUMBER_IN_PATH = /^(?:wa\.me\/.|(?:t\.me|telegram\.(?:me|dog))\/(?:\+|%2B))/i
+// These can name them in the query instead, as in mailto:?to= and whatsapp://send?phone=.
+const QUERY_NAMES_SOMEBODY = /^(?:mailto|whatsapp|tg):\?(?:.*&)?(?:to|b?cc|phone|invite)=[^&]/i
+
+// WhatsApp and Telegram addresses whose path is a number, or a private code that reaches somebody or
+// lets its holder join a group. Telegram's public names start with a letter, and stay.
+const WHATSAPP_PRIVATE =
+  /^(?:wa\.me|(?:call|chat)\.whatsapp\.com|(?:api|web)\.whatsapp\.com(?!\/+send\/?$)|whatsapp\.com\/+(?:catalog|product))\/+[^/]/
+const TELEGRAM_PRIVATE = /^(?:t\.me|telegram\.(?:me|dog))\/+(?:[^a-z@$/]|(?:joinchat|addlist|call|contact|m)\/)/i
 
 /**
  * Where the link at or around `el` goes, or undefined when it leads nowhere else. The query and
  * fragment of a web address can carry a token or somebody's details, so only its origin and path are
- * kept, and only the scheme of any other link. The number or address a link calls or writes to reads
- * `redacted`, which tells it from one that shares the page: `mailto:?subject=...` names nobody.
+ * kept, and only the scheme of any other link. The number, address or private code of whom a link
+ * reaches reads `redacted`, which tells it from one that shares the page: `mailto:?subject=...`
+ * names nobody.
  */
 export const getSafeLinkTarget = (el: Element): string | undefined => {
+  const link = el.closest('a[href], area[href]')
   // The attribute, not `link.href`: that is an object on an SVG link.
-  const href = el.closest('a[href], area[href]')?.getAttribute('href')?.trim()
-  // Both guards look upward from the clicked element, so a marker between it and the link counts.
-  if (!href || isCaptureSuppressed(el) || holdsUserEnteredText(el)) {
+  const href = link?.getAttribute('href')?.trim()
+  // The guards look upward from the clicked element, so a marker between it and the link counts. An
+  // uneditable part of a link the visitor typed passes the editor's, so the link is checked too.
+  if (!link || !href || isCaptureSuppressed(el) || holdsUserEnteredText(el) || holdsUserEnteredText(link)) {
     return undefined
   }
   try {
@@ -297,14 +305,16 @@ export const getSafeLinkTarget = (el: Element): string | undefined => {
     if (samePage || protocol === 'javascript:') {
       return undefined
     }
-    // Empty in a link that shares the page, as in https://api.whatsapp.com/send?phone=&text=Look.
-    const phone = searchParams.get('phone')
     if (protocol !== 'https:' && protocol !== 'http:') {
-      const named = protocol === 'whatsapp:' || protocol === 'tg:' ? phone : NAMES_SOMEBODY.test(url.href)
+      const named = NAMES_SOMEBODY.test(url.href) || QUERY_NAMES_SOMEBODY.test(protocol + url.search)
       return named ? `${protocol}${REDACTED}` : protocol
     }
-    const path = NUMBER_IN_PATH.test(hostname + pathname) ? `/${REDACTED}` : pathname
-    return `${origin}${path}${phone && hostname.endsWith('.whatsapp.com') ? `?phone=${REDACTED}` : ''}`
+    // `www.` and a dot after the host lead to the same place.
+    const address = hostname.replace(/^www\.|\.+$/g, '') + pathname
+    const path = WHATSAPP_PRIVATE.test(address) || TELEGRAM_PRIVATE.test(address) ? `/${REDACTED}` : pathname
+    // Empty in a link that shares the page, as in https://api.whatsapp.com/send?phone=&text=Look.
+    const phone = /^(?:\w+\.)?whatsapp\.com\//.test(address) && searchParams.get('phone')
+    return `${origin}${path}${phone ? `?phone=${REDACTED}` : ''}`
   } catch {
     return undefined
   }

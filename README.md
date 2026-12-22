@@ -406,7 +406,7 @@ A click on a link, or on anything inside one, also sends where the link goes, as
 | `https://api.whatsapp.com/send?phone=15550100&text=Hi` | `https://api.whatsapp.com/send?phone=redacted` |
 | `https://t.me/+15550100` | `https://t.me/redacted` |
 
-A Telegram group's invite code also follows a `+`, so it is redacted too, while a public name such as `https://t.me/pug_news` is kept. A link to a place on the same page (`#plans`) or to a script sends no `href`, and neither does one inside a `contenteditable` region. The path is kept, so use `beforeSend` if yours hold names or numbers.
+An invite or chat code in a WhatsApp or Telegram link is redacted the same way, while a public name such as `https://t.me/pug_news` is kept. A link to a place on the same page (`#plans`) or to a script sends no `href`, and neither does one inside a `contenteditable` region. The path is kept, so use `beforeSend` if yours hold names or numbers.
 
 #### `data-pug-no-capture`: don't capture element text
 
@@ -600,15 +600,18 @@ Several **runtime** changes affect every install, including JavaScript and one-t
 // Before
 init('p', { apiKey: 'k', sanitizeUrl: maskUrl })
 
-// After: note `action` on form_submit, which sanitizeUrl used to cover for you
+// After: note `action` on form_submit, which sanitizeUrl used to cover for you, and the newer `href` on click
 init('p', {
   apiKey: 'k',
   beforeSend: (event) => {
     event.autoProperties.$url = maskUrl(event.autoProperties.$url)
     event.autoProperties.$referrer = maskUrl(event.autoProperties.$referrer)
-    const action = event.customProperties.action
+    const { action, href } = event.customProperties
     if (event.kind === 'form_submit' && typeof action === 'string') {
       event.customProperties.action = maskUrl(action)
+    }
+    if (event.kind === 'click' && typeof href === 'string') {
+      event.customProperties.href = maskUrl(href)
     }
     return event
   },

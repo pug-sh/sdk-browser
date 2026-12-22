@@ -242,22 +242,61 @@ describe('setupClickTracking', () => {
       ['mailto://jane@example.com', 'mailto:redacted'],
       ['facetime-audio:jane@example.com', 'facetime-audio:redacted'],
       ['skype:jane?call', 'skype:redacted'],
+      ['mailto:?to=jane@example.com&subject=Hi', 'mailto:redacted'],
+      ['mailto:?cc=jane@example.com', 'mailto:redacted'],
+      ['mailto:?subject=Hi&Bcc=jane@example.com', 'mailto:redacted'],
       ['whatsapp://send?phone=15550100&text=Hi', 'whatsapp:redacted'],
       ['https://wa.me/15550100?text=Hi', 'https://wa.me/redacted'],
       ['https://api.whatsapp.com/send?phone=15550100&text=Hi', 'https://api.whatsapp.com/send?phone=redacted'],
+      ['https://api.whatsapp.com/send/?phone=15550100&text', 'https://api.whatsapp.com/send/?phone=redacted'],
+      ['https://api.whatsapp.com/send&phone=15550100', 'https://api.whatsapp.com/redacted'],
+      ['https://whatsapp.com/send?phone=15550100', 'https://whatsapp.com/send?phone=redacted'],
+      ['https://www.whatsapp.com/catalog/15550100/?app_absent=0', 'https://www.whatsapp.com/redacted'],
+      ['https://www.whatsapp.com/product/8817/15550100/', 'https://www.whatsapp.com/redacted'],
       ['tg://resolve?phone=15550100', 'tg:redacted'],
       ['https://t.me/+15550100?text=Hi', 'https://t.me/redacted'],
       ['https://t.me/+1 555 0100', 'https://t.me/redacted'],
       ['https://t.me/%2B15550100', 'https://t.me/redacted'],
+      ['https://t.me/15550100', 'https://t.me/redacted'], // wa.me takes no +, so this is an easy slip
       ['https://telegram.me/+15550100', 'https://telegram.me/redacted'],
-      ['https://t.me/+AbCd1234EfGh', 'https://t.me/redacted'], // a group's invite code
     ])('redacts who a link calls or writes to: %s', (href, want) => {
+      expect(click(link(href))).toHaveProperty('href', want)
+    })
+
+    // Whoever holds the code can join the group or write to its owner, as with a number.
+    it.each([
+      ['https://chat.whatsapp.com/AbCd1234EfGh', 'https://chat.whatsapp.com/redacted'],
+      ['https://call.whatsapp.com/video/AbCd1234EfGh', 'https://call.whatsapp.com/redacted'],
+      ['https://wa.me/message/AbCd1234EfGh', 'https://wa.me/redacted'],
+      ['https://api.whatsapp.com/message/AbCd1234EfGh?autoload=1', 'https://api.whatsapp.com/redacted'],
+      ['https://api.whatsapp.com/qr/AbCd1234EfGh', 'https://api.whatsapp.com/redacted'],
+      ['tg://join?invite=AbCd1234EfGh', 'tg:redacted'],
+      ['https://t.me/+AbCd1234EfGh', 'https://t.me/redacted'],
+      ['https://t.me/joinchat/AbCd1234EfGh', 'https://t.me/redacted'],
+      ['https://t.me/addlist/AbCd1234EfGh', 'https://t.me/redacted'],
+      ['https://t.me/call/AbCd1234EfGh', 'https://t.me/redacted'],
+      ['https://t.me/contact/AbCd1234EfGh', 'https://t.me/redacted'],
+      ['https://t.me/m/AbCd1234EfGh', 'https://t.me/redacted'],
+    ])('redacts the private code in a WhatsApp or Telegram link: %s', (href, want) => {
+      expect(click(link(href))).toHaveProperty('href', want)
+    })
+
+    // Other spellings of the same address.
+    it.each([
+      ['https://wa.me./15550100', 'https://wa.me./redacted'],
+      ['https://api.whatsapp.com./send?phone=15550100', 'https://api.whatsapp.com./send?phone=redacted'],
+      ['https://t.me./+15550100', 'https://t.me./redacted'],
+      ['https://www.t.me/+15550100', 'https://www.t.me/redacted'],
+      ['https://t.me//+15550100', 'https://t.me/redacted'],
+    ])('redacts it in any spelling of the address: %s', (href, want) => {
       expect(click(link(href))).toHaveProperty('href', want)
     })
 
     // "Share by email" or "Share on WhatsApp" contacts nobody, and must not read as if it did.
     it.each([
       ['mailto:?subject=Look&body=https://shop.example.com', 'mailto:'],
+      ['mailto:?to=&subject=Look', 'mailto:'],
+      ['mailto:?body=https://fly.example.com/?to=DEL', 'mailto:'],
       ['sms:?&body=Look', 'sms:'],
       ['sms:&body=Look', 'sms:'],
       ['whatsapp://send?text=Look', 'whatsapp:'],
@@ -277,6 +316,13 @@ describe('setupClickTracking', () => {
       ['myapp://open/orders/8817', 'myapp:'],
       ['https://shop.example.com/cases?phone=iphone-15', 'https://shop.example.com/cases'],
       ['https://t.me/pug_news', 'https://t.me/pug_news'],
+      ['https://t.me/Pug_News/12', 'https://t.me/Pug_News/12'],
+      ['https://t.me/@pug_news', 'https://t.me/@pug_news'],
+      ['https://t.me/addstickers/Pugs', 'https://t.me/addstickers/Pugs'],
+      ['https://whatsapp.com/channel/0029VaAbCd', 'https://whatsapp.com/channel/0029VaAbCd'],
+      ['https://notwa.me/15550100', 'https://notwa.me/15550100'],
+      ['https://best.me/15550100', 'https://best.me/15550100'],
+      ['https://notwhatsapp.com/send?phone=15550100', 'https://notwhatsapp.com/send'],
       ['tg://resolve?domain=pug_news', 'tg:'],
     ])('redacts nothing in a link with no number or address: %s', (href, want) => {
       expect(click(link(href))).toHaveProperty('href', want)
@@ -334,6 +380,25 @@ describe('setupClickTracking', () => {
     it('sends none for a link the visitor typed into an editor', () => {
       document.body.innerHTML = '<div contenteditable="true"><a href="/draft">my draft</a></div>'
       expect(click(document.querySelector('a') as Element)).not.toHaveProperty('href')
+    })
+
+    it('sends none for an uneditable part of a link the visitor typed', () => {
+      document.body.innerHTML =
+        '<div contenteditable="true"><a href="/draft">my <i contenteditable="false">draft</i></a></div>'
+      expect(click(document.querySelector('i') as Element)).not.toHaveProperty('href')
+    })
+
+    it('sends none for an editable part of a link', () => {
+      const a = link('/cards/8817', 'Card for <i contenteditable="true">Jane</i>')
+      expect(click(a.querySelector('i') as Element)).not.toHaveProperty('href')
+    })
+
+    it.each(['false', 'FALSE'])('sends a link in an uneditable part of an editor, and its text: %s', value => {
+      document.body.innerHTML = `<div contenteditable="true"><p contenteditable="${value}"><a href="/help">Help</a></p></div>`
+      expect(click(document.querySelector('a') as Element)).toMatchObject({
+        text: 'Help',
+        href: `${location.origin}/help`,
+      })
     })
 
     // The marker can sit between the link and the clicked element.
