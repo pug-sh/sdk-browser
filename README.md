@@ -392,9 +392,23 @@ The click and dead-click trackers capture the clicked element's **own** text (it
 
 Nested text is captured only when that element is itself what the user clicked. `<textarea>` and `contenteditable` regions never report text at all, since their content is whatever the user typed, including clicks that land on an element *inside* an editable region, which is what a rich-text editor's markup produces. An explicit `contenteditable="false"` island inside one is not user input, so its own text is still captured.
 
+#### A clicked link's address is cut short
+
+A click on a link, or on anything inside one, also sends where the link goes, as `href`. A web address loses its query and fragment, which can carry a token or somebody's details, and any other link sends only its scheme. The number or address a link calls or writes to is replaced with `redacted`:
+
+| Link | `href` |
+| --- | --- |
+| `/pricing?ref=nav#plans` | `https://shop.example.com/pricing` |
+| `tel:+15550100` | `tel:redacted` |
+| `mailto:jane@example.com?subject=Hi` | `mailto:redacted` |
+| `mailto:?subject=Look` (shares the page, names nobody) | `mailto:` |
+| `https://wa.me/15550100?text=Hi` | `https://wa.me/redacted` |
+
+A link to a place on the same page (`#plans`) or to a script sends no `href`, and neither does one inside a `contenteditable` region. The path is kept, so use `beforeSend` if yours hold names or numbers.
+
 #### `data-pug-no-capture`: don't capture element text
 
-Add the `data-pug-no-capture` attribute to any element whose text should not be tracked, for cases the own-text rule doesn't already cover: the sensitive value sits directly in the clickable element. The trackers blank the captured `text` for that element and everything inside it, while still recording the structural fields (`tag`, `id`, `class`, coordinates) so the interaction is still counted.
+Add the `data-pug-no-capture` attribute to any element whose text should not be tracked, for cases the own-text rule doesn't already cover: the sensitive value sits directly in the clickable element. The trackers blank the captured `text` and leave out a link's `href` for that element and everything inside it, while still recording the structural fields (`tag`, `id`, `class`, coordinates) so the interaction is still counted.
 
 ```html
 <!-- The click still counts, but "jane@example.com" is never captured. -->
@@ -437,7 +451,7 @@ init('your-project-id', {
 - **Fails closed:** if it throws or returns something malformed, the whole event is dropped rather than sent unredacted, and the SDK warns once per failure kind. When it throws, only the error's type is logged, never its message, so a hook that interpolates the value it was redacting can't re-surface it in the console.
 - Not available on the one-tag install: `data-options` is JSON, which can't carry a function. Passing a non-function `beforeSend` there drops **every** event. Use the [loader snippet](#script-tag-cdn) with a queued `init` call, or the npm package. One-tag pages still get the default param redaction above, which *is* JSON-configurable via `redactUrlParams`.
 
-Masking URLs is the common case: `redactUrlParams` has already stripped known-sensitive params, so what is left is structural (IDs in paths, whole URLs). `$url` and `$referrer` are auto-properties, and a form's `action` is a custom property on `form_submit`:
+Masking URLs is the common case: `redactUrlParams` has already stripped known-sensitive params, so what is left is structural (IDs in paths, whole URLs). `$url` and `$referrer` are auto-properties, and a form's `action` on `form_submit` and a link's `href` on `click` are custom properties:
 
 ```ts
 const maskUrl = (url: string) => {
@@ -453,9 +467,12 @@ init('your-project-id', {
   beforeSend: (event) => {
     event.autoProperties.$url = maskUrl(event.autoProperties.$url)
     event.autoProperties.$referrer = maskUrl(event.autoProperties.$referrer)
-    const action = event.customProperties.action
+    const { action, href } = event.customProperties
     if (event.kind === 'form_submit' && typeof action === 'string') {
       event.customProperties.action = maskUrl(action)
+    }
+    if (event.kind === 'click' && typeof href === 'string') {
+      event.customProperties.href = maskUrl(href)
     }
     return event
   },

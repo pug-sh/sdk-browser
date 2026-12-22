@@ -192,4 +192,101 @@ describe('setupClickTracking', () => {
 
     expect(track).not.toHaveBeenCalled()
   })
+
+  describe('href', () => {
+    const link = (href: string, inner = ''): HTMLAnchorElement => {
+      const a = document.createElement('a')
+      a.setAttribute('href', href)
+      a.innerHTML = inner
+      document.body.appendChild(a)
+      return a
+    }
+    const click = (el: Element) => {
+      const track = vi.fn()
+      cleanup = setupClickTracking(track)
+      el.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      return track.mock.calls[0]?.[1]
+    }
+
+    it('sends where a link goes, without credentials, query or fragment', () => {
+      expect(click(link('/pricing?email=jane@example.com#plans'))).toHaveProperty('href', `${location.origin}/pricing`)
+      cleanup?.()
+      expect(click(link('https://user:pass@shop.example.com/a/b?x=1'))).toHaveProperty(
+        'href',
+        'https://shop.example.com/a/b',
+      )
+    })
+
+    it('finds the link around the clicked element', () => {
+      const a = link('/pricing', '<span>See <b>plans</b></span>')
+      expect(click(a.querySelector('b') as Element)).toMatchObject({ tag: 'B', href: `${location.origin}/pricing` })
+    })
+
+    it('finds a link inside an SVG and an image map', () => {
+      const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+      svg.innerHTML = '<a href="/map"><circle r="4"/></a>'
+      document.body.appendChild(svg)
+      expect(click(svg.querySelector('circle') as Element)).toHaveProperty('href', `${location.origin}/map`)
+      cleanup?.()
+      document.body.innerHTML = '<map name="m"><area href="/north" shape="default"></map>'
+      expect(click(document.querySelector('area') as Element)).toHaveProperty('href', `${location.origin}/north`)
+    })
+
+    // On a site that lists its customers, the number or address is one of theirs.
+    it.each([
+      ['mailto:jane@example.com?subject=Hi', 'mailto:redacted'],
+      ['tel:+15550100', 'tel:redacted'],
+      ['sms:+15550100', 'sms:redacted'],
+      ['whatsapp://send?phone=15550100&text=Hi', 'whatsapp:redacted'],
+      ['https://wa.me/15550100?text=Hi', 'https://wa.me/redacted'],
+      ['https://api.whatsapp.com/send?phone=15550100&text=Hi', 'https://api.whatsapp.com/send?phone=redacted'],
+    ])('redacts who a link calls or writes to: %s', (href, want) => {
+      expect(click(link(href))).toHaveProperty('href', want)
+    })
+
+    // "Share by email" or "Share on WhatsApp" contacts nobody, and must not read as if it did.
+    it.each([
+      ['mailto:?subject=Look&body=https://shop.example.com', 'mailto:'],
+      ['sms:?&body=Look', 'sms:'],
+      ['whatsapp://send?text=Look', 'whatsapp:'],
+      ['https://wa.me/?text=Look', 'https://wa.me/'],
+      ['https://api.whatsapp.com/send?text=Look', 'https://api.whatsapp.com/send'],
+    ])('leaves a link that shares the page without one: %s', (href, want) => {
+      expect(click(link(href))).toHaveProperty('href', want)
+    })
+
+    it.each(['#plans', '', ' #plans', 'javascript:void(0)', 'JavaScript:open()', 'https://'])(
+      'sends none for a link that leads nowhere else: %j',
+      href => {
+        expect(click(link(href))).not.toHaveProperty('href')
+      },
+    )
+
+    it('sends none for a click on anything but a link', () => {
+      const a = document.createElement('a')
+      document.body.append(a, document.createElement('button'))
+      expect(click(a)).not.toHaveProperty('href')
+      cleanup?.()
+      expect(click(document.querySelector('button') as Element)).not.toHaveProperty('href')
+    })
+
+    it('sends none for a link under data-pug-no-capture, and still counts the click', () => {
+      const a = link('/orders/8817', 'Order')
+      a.setAttribute('data-pug-no-capture', '')
+      const props = click(a)
+      expect(props).toMatchObject({ tag: 'A', text: '' })
+      expect(props).not.toHaveProperty('href')
+    })
+
+    it('sends none for a link the visitor typed into an editor', () => {
+      document.body.innerHTML = '<div contenteditable="true"><a href="/draft">my draft</a></div>'
+      expect(click(document.querySelector('a') as Element)).not.toHaveProperty('href')
+    })
+
+    // The marker can sit between the link and the clicked element.
+    it('sends none when only the clicked part of the link is marked', () => {
+      const a = link('/customers/jane', '<span data-pug-no-capture>Jane</span>')
+      expect(click(a.querySelector('span') as Element)).not.toHaveProperty('href')
+    })
+  })
 })

@@ -269,6 +269,37 @@ export const getSafeElementText = (el: Element | null, maxLength: number): strin
 }
 
 /**
+ * Where the link at or around `el` goes, or undefined when it leads nowhere else. The query and
+ * fragment of a web address can carry a token or somebody's details, so only its origin and path are
+ * kept, and only the scheme of any other link. The number or address a link calls or writes to reads
+ * `redacted`, which tells it from one that shares the page: `mailto:?subject=...` names nobody.
+ */
+export const getSafeLinkTarget = (el: Element): string | undefined => {
+  // The attribute, not `link.href`: that is an object on an SVG link.
+  const href = el.closest('a[href], area[href]')?.getAttribute('href')?.trim()
+  // Both guards look upward from the clicked element, so a marker between it and the link counts.
+  if (!href || href.startsWith('#') || isCaptureSuppressed(el) || holdsUserEnteredText(el)) {
+    return undefined
+  }
+  try {
+    const { protocol, hostname, origin, pathname, searchParams } = new URL(href, document.baseURI)
+    if (protocol === 'javascript:') {
+      return undefined
+    }
+    const phone = searchParams.has('phone')
+    if (protocol !== 'https:' && protocol !== 'http:') {
+      // whatsapp://send has the number in its query, and older browsers read `//send` as its path.
+      const named = protocol === 'whatsapp:' ? phone : pathname !== ''
+      return named ? `${protocol}${REDACTED}` : protocol
+    }
+    const path = hostname === 'wa.me' && pathname !== '/' ? `/${REDACTED}` : pathname
+    return `${origin}${path}${phone ? `?phone=${REDACTED}` : ''}`
+  } catch {
+    return undefined
+  }
+}
+
+/**
  * JSON.stringify for log interpolation of untrusted values: the values being *rejected* are
  * exactly the ones most likely to make JSON.stringify itself throw (circular refs, bigint, a
  * throwing toJSON), which turned a validation warning into an exception out of the validator.
