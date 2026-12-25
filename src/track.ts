@@ -322,7 +322,8 @@ export const toEvent = (
     $lib: 'sdk-browser',
     $sdkVersion: SDK_VERSION,
     ...parseUserAgentData(),
-    ...parseUtmParams(window.location.search),
+    // Scrubbed too: in ?utm_campaign=spring?token=..., the token is part of the campaign.
+    ...parseUtmParams(scrubUrl(window.location.search)),
   }
 
   const shaped = applyBeforeSend(kind, rawAutoProperties, { ...props } as Record<string, PropValue>)
