@@ -6,10 +6,13 @@ import { createHash, createHmac } from 'node:crypto'
 // never change and browsers/edges may cache them forever.
 export const CACHE_CONTROL = 'public, max-age=31536000, immutable'
 
-// The artifacts scripts/build-cdn.mjs emits into dist/cdn/, in upload order. Content types are set
-// explicitly because R2 does not infer them: pug.min.js must serve as JavaScript, the sourcemap as
-// JSON, and the Apache-2.0 attribution sidecar as text.
+// The artifacts scripts/build-cdn.mjs emits into dist/cdn/, in upload order: the recorder before
+// pug.min.js, which loads it. Content types are set explicitly because R2 does not infer them: the
+// bundles must serve as JavaScript, their sourcemaps as JSON, and the attribution sidecars as text.
 export const CDN_ARTIFACTS = [
+  { name: 'pug-replay.min.js', contentType: 'text/javascript' },
+  { name: 'pug-replay.min.js.map', contentType: 'application/json' },
+  { name: 'pug-replay.min.js.LEGAL.txt', contentType: 'text/plain; charset=utf-8' },
   { name: 'pug.min.js', contentType: 'text/javascript' },
   { name: 'pug.min.js.map', contentType: 'application/json' },
   { name: 'pug.min.js.LEGAL.txt', contentType: 'text/plain; charset=utf-8' },

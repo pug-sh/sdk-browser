@@ -1,0 +1,729 @@
+import { randomBytes } from 'node:crypto'
+import { gunzipSync } from 'node:zlib'
+import { fromBinary } from '@bufbuild/protobuf'
+import { timestampMs } from '@bufbuild/protobuf/wkt'
+import type { eventWithTime } from '@rrweb/types'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { RecordingTrigger } from '../gen/common/v1/recording_pb.js'
+import { UploadRecordingChunkRequestSchema } from '../gen/sdk/recordings/v1/recordings_pb.js'
+import { GrpcCode, RpcError } from '../rpc.js'
+import { configureUrlRedaction, getSafeLinkTarget, scrubUrl } from '../utils.js'
+import { type RecordedSession, type Recorder, type ReplayHost, startRecording } from './recorder.js'
+import { EventType, IncrementalSource, record } from './vendor.js'
+
+// rrweb keeps the Date.now it finds when it loads, so the clock is faked before that, and for the whole file.
+vi.hoisted(() => vi.useFakeTimers())
+
+const START = new Date('2026-12-25T10:00:00Z').getTime()
+
+const FIRST: RecordedSession = {
+  sessionId: '00000000-0000-7000-8000-000000000001',
+  startTime: START - 60_000,
+  distinctId: 'anon-1',
+  trigger: RecordingTrigger.SHARE,
+}
+const SECOND: RecordedSession = {
+  sessionId: '00000000-0000-7000-8000-000000000002',
+  startTime: START,
+  distinctId: 'anon-2',
+  trigger: RecordingTrigger.EVENT,
+}
+
+let session: RecordedSession | null
+let recorder: Recorder | undefined
+const upload = vi.fn((_body: Uint8Array<ArrayBuffer>, _keepalive: boolean) => Promise.resolve())
+const log = { debug: vi.fn(), warn: vi.fn(), error: vi.fn() }
+
+const start = (host: Partial<ReplayHost> = {}): void => {
+  recorder = startRecording({
+    session: () => session,
+    upload,
+    scrubUrl,
+    getSafeLinkTarget,
+    maskAllText: false,
+    log,
+    ...host,
+  })
+}
+
+const chunks = () =>
+  upload.mock.calls.map(([body, keepalive]) => {
+    const message = fromBinary(UploadRecordingChunkRequestSchema, body)
+    const text = gunzipSync(message.data).toString()
+    return { message, keepalive, text, events: JSON.parse(text) as eventWithTime[] }
+  })
+
+const isSnapshot = ([meta, snapshot]: eventWithTime[]) =>
+  meta?.type === EventType.Meta && snapshot?.type === EventType.FullSnapshot
+
+/** Mutation observers report in a microtask, which advancing the clock lets run. */
+const advance = (ms = 0) => vi.advanceTimersByTimeAsync(ms)
+
+const changePage = async (text: string): Promise<void> => {
+  ;(document.querySelector('p') as HTMLElement).textContent = text
+  await advance()
+}
+
+const click = async (): Promise<void> => {
+  document.querySelector('button')?.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: 1, clientY: 1 }))
+  await advance()
+}
+
+const hidePage = async (): Promise<void> => {
+  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+  document.dispatchEvent(new Event('visibilitychange'))
+  await advance()
+}
+
+const addStyle = (css = ''): CSSStyleSheet => {
+  const style = document.head.appendChild(document.createElement('style'))
+  style.textContent = css
+  return style.sheet as CSSStyleSheet
+}
+
+/** rrweb asks a marked element for its size, and gets the field of that name. */
+const breakSnapshots = (): void => {
+  const form = document.body.appendChild(document.createElement('form'))
+  form.setAttribute('data-pug-no-capture', '')
+  Object.defineProperty(form, 'getBoundingClientRect', { value: document.createElement('input') })
+}
+
+beforeEach(() => {
+  vi.setSystemTime(START)
+  upload.mockReset()
+  session = FIRST
+  document.head.replaceChildren()
+  document.body.innerHTML = '<p>first</p><button>go</button>'
+})
+
+afterEach(() => {
+  recorder?.stop(true)
+  recorder = undefined
+  vi.restoreAllMocks()
+  vi.clearAllMocks()
+  vi.clearAllTimers()
+  history.replaceState(null, '', '/')
+})
+
+describe('startRecording', () => {
+  it('uploads the page at once, as the first chunk of a stream', async () => {
+    history.replaceState(null, '', '/cart?token=abc')
+    start()
+    await advance()
+
+    expect(upload).toHaveBeenCalledOnce()
+    const [{ message, events, keepalive }] = chunks()
+    expect(isSnapshot(events)).toBe(true)
+    expect(keepalive).toBe(false)
+    expect(message).toMatchObject({
+      sessionId: FIRST.sessionId,
+      sequenceNumber: 0,
+      distinctId: FIRST.distinctId,
+      trigger: FIRST.trigger,
+      pageUrl: 'http://localhost:3000/cart?token=redacted',
+    })
+    expect(message.sessionStartTime && timestampMs(message.sessionStartTime)).toBe(FIRST.startTime)
+    expect(message.streamStartTime).toEqual(message.firstEventTime)
+  })
+
+  it('waits for the DOM of a page that is still loading, but not for its images', async () => {
+    const readyState = vi.spyOn(document, 'readyState', 'get').mockReturnValue('loading')
+    start()
+    await advance()
+    expect(upload).not.toHaveBeenCalled()
+
+    readyState.mockReturnValue('interactive')
+    document.dispatchEvent(new Event('DOMContentLoaded'))
+    await advance()
+    expect(chunks()[0].events.map(({ type }) => type)).toEqual([EventType.Meta, EventType.FullSnapshot])
+  })
+
+  it('cuts the page address to what the server takes', async () => {
+    history.replaceState(null, '', `/?q=${'a'.repeat(3000)}`)
+    start()
+    await advance()
+
+    expect(chunks()[0].message.pageUrl).toHaveLength(2048)
+  })
+
+  it('names each session it records in the debug log', async () => {
+    start()
+    await changePage('a')
+    session = SECOND
+    await changePage('b')
+    await changePage('c')
+
+    expect(log.debug.mock.calls).toEqual([
+      [`Session replay is recording session ${FIRST.sessionId}.`],
+      [`Session replay is recording session ${SECOND.sessionId}.`],
+    ])
+  })
+
+  it('then uploads what happens in ten-second chunks', async () => {
+    start()
+    await advance(1000)
+    await changePage('second')
+    await advance(9999)
+    expect(upload).toHaveBeenCalledOnce()
+
+    await advance(1)
+    const [first, second] = chunks()
+    expect(second.text).toContain('second')
+    expect(second.message).toMatchObject({ streamId: first.message.streamId, sequenceNumber: 1, pageUrl: '' })
+    expect(second.message.streamStartTime).toEqual(first.message.streamStartTime)
+
+    await advance(60_000)
+    expect(upload).toHaveBeenCalledTimes(2)
+  })
+
+  it('cuts a chunk early once it holds four million characters', async () => {
+    start()
+    await advance()
+    await changePage('a'.repeat(4_000_001))
+
+    expect(upload).toHaveBeenCalledTimes(2)
+
+    await changePage('b')
+    await changePage('c')
+    expect(upload).toHaveBeenCalledTimes(2)
+  })
+
+  it('files what happened before a new session under the old one', async () => {
+    start()
+    await advance()
+    await changePage('before')
+    session = SECOND
+    await changePage('after')
+
+    const [first, old, fresh] = chunks()
+    expect(old.message).toMatchObject({ sessionId: FIRST.sessionId, distinctId: FIRST.distinctId, sequenceNumber: 1 })
+    expect(old.text).toContain('before')
+    expect(old.text).not.toContain('after')
+    expect(fresh.message).toMatchObject({
+      sessionId: SECOND.sessionId,
+      distinctId: SECOND.distinctId,
+      trigger: SECOND.trigger,
+      sequenceNumber: 0,
+      pageUrl: 'http://localhost:3000/',
+    })
+    expect(fresh.message.streamId).not.toBe(first.message.streamId)
+    expect(isSnapshot(fresh.events)).toBe(true)
+    expect(fresh.text).toContain('after')
+
+    // The snapshot shows the change already.
+    await advance(10_000)
+    expect(fresh.events).toHaveLength(2)
+    expect(upload).toHaveBeenCalledTimes(3)
+  })
+
+  it('begins a new session with the rule that its first event inserted', async () => {
+    const sheet = addStyle('.a { color: red }')
+    start()
+    await advance()
+    session = SECOND
+    sheet.insertRule('.b { color: blue }')
+    await advance()
+
+    const fresh = chunks()[1]
+    expect(fresh.message.sessionId).toBe(SECOND.sessionId)
+    expect(fresh.text).toContain('.b { color: blue; }')
+  })
+
+  it('keeps the distinct id that a chunk was started under', async () => {
+    start()
+    await advance()
+    await changePage('anonymous')
+    session = { ...FIRST, distinctId: 'user-7' }
+    await changePage('known')
+    await advance(10_000)
+    await changePage('later')
+    await advance(10_000)
+
+    expect(chunks().map(({ message }) => [message.sequenceNumber, message.distinctId])).toEqual([
+      [0, 'anon-1'],
+      [1, 'anon-1'],
+      [2, 'user-7'],
+    ])
+  })
+
+  it('records nothing while there is no session, and picks the stream up again when it is back', async () => {
+    start()
+    await advance()
+    session = null
+    await changePage('unseen')
+    await advance(20_000)
+    expect(upload).toHaveBeenCalledOnce()
+
+    session = FIRST
+    await changePage('seen')
+    const [first, second] = chunks()
+    expect(second.message).toMatchObject({ streamId: first.message.streamId, sequenceNumber: 1 })
+    expect(isSnapshot(second.events)).toBe(true)
+    expect(upload.mock.calls.length).toBe(2)
+    expect(chunks().some(({ text }) => text.includes('unseen'))).toBe(false)
+  })
+
+  it('starts with the first session when there was none yet', async () => {
+    session = null
+    start()
+    await advance(1000)
+    expect(upload).not.toHaveBeenCalled()
+
+    session = FIRST
+    await changePage('now')
+    expect(isSnapshot(chunks()[0].events)).toBe(true)
+  })
+
+  it('pauses after five minutes without input, and resumes with a snapshot', async () => {
+    start()
+    await advance(1000)
+    await click()
+    await advance(5 * 60_000 + 1)
+    await changePage('nobody is looking')
+    await advance(20_000)
+    const before = upload.mock.calls.length
+    expect(chunks().some(({ text }) => text.includes('nobody'))).toBe(false)
+
+    await click()
+    const [resumed] = chunks().slice(before)
+    expect(isSnapshot(resumed.events)).toBe(true)
+    expect(resumed.text).toContain('nobody is looking')
+    expect(resumed.message.streamId).toBe(chunks()[0].message.streamId)
+  })
+
+  it.each([
+    ['moving the mouse', () => document.body.dispatchEvent(new MouseEvent('mousemove', { bubbles: true })), true],
+    ['scrolling', () => document.dispatchEvent(new Event('scroll')), true],
+    [
+      'typing',
+      () => {
+        const field = document.querySelector('input') as HTMLInputElement
+        field.value += 'a'
+        field.dispatchEvent(new Event('input', { bubbles: true }))
+      },
+      true,
+    ],
+    ['a video starting over', () => document.querySelector('video')?.dispatchEvent(new Event('play')), false],
+  ])('takes %s for input: %#', async (_name, act, isInput) => {
+    document.body.innerHTML = '<p>first</p><input><video></video>'
+    start()
+    for (let minute = 0; minute < 6; minute++) {
+      await advance(60_000)
+      act()
+      await advance(1000)
+    }
+    await changePage('watched')
+    await advance(10_000)
+
+    expect(chunks().some(({ text }) => text.includes('watched'))).toBe(isInput)
+  })
+
+  it.each(['visibilitychange', 'pagehide'])('sends the rest as a keepalive on %s', async type => {
+    start()
+    await advance()
+    await changePage('last')
+    if (type === 'pagehide') {
+      window.dispatchEvent(new Event('pagehide'))
+    } else {
+      void hidePage()
+    }
+
+    // By the time the listener returns: a page that closes runs nothing more.
+    expect(chunks().map(({ keepalive }) => keepalive)).toEqual([false, true])
+    expect(chunks()[1].text).toContain('last')
+  })
+
+  it('counts rage and dead clicks in the chunk they happen in', async () => {
+    start()
+    await advance()
+    await click()
+    recorder?.onTrack('click')
+    recorder?.onTrack('rage_click')
+    recorder?.onTrack('dead_click')
+    recorder?.onTrack('dead_click')
+    await advance(10_000)
+    await click()
+    await advance(10_000)
+
+    expect(chunks().map(({ message }) => [message.rageClickCount, message.deadClickCount])).toEqual([
+      [0, 0],
+      [1, 2],
+      [0, 0],
+    ])
+  })
+
+  it('does not carry a click over to the next session', async () => {
+    start()
+    await advance()
+    recorder?.onTrack('rage_click')
+    session = SECOND
+    recorder?.onTrack('dead_click')
+    await changePage('after')
+
+    const { message } = chunks()[1]
+    expect(message).toMatchObject({ sessionId: SECOND.sessionId, rageClickCount: 0, deadClickCount: 1 })
+  })
+
+  describe('stop', () => {
+    it('sends what is left, then records nothing', async () => {
+      start()
+      await advance()
+      await changePage('last')
+      recorder?.stop(false)
+      await changePage('gone')
+      await hidePage()
+      await advance(20_000)
+
+      expect(chunks().map(({ keepalive }) => keepalive)).toEqual([false, true])
+      expect(chunks()[1].text).toContain('last')
+    })
+
+    it('drops what is left when told to discard it', async () => {
+      start()
+      await advance()
+      await changePage('last')
+      recorder?.stop(true)
+      recorder?.stop(false)
+      await hidePage()
+      await advance(20_000)
+
+      expect(upload).toHaveBeenCalledOnce()
+    })
+
+    it.each([[[true]], [[false, true]]])('drops what waits to be sent again, stopped with %j', async calls => {
+      upload.mockRejectedValue(new RpcError('down', GrpcCode.Unavailable))
+      start()
+      await advance()
+      await changePage('last')
+      for (const discard of calls) {
+        recorder?.stop(discard)
+      }
+      const sent = upload.mock.calls.length
+      await advance(120_000)
+
+      expect(upload).toHaveBeenCalledTimes(sent)
+      expect(log.warn).not.toHaveBeenCalled()
+    })
+
+    it('puts back the DOM methods it wrapped', () => {
+      const { insertRule } = CSSStyleSheet.prototype
+      start()
+      expect(CSSStyleSheet.prototype.insertRule).not.toBe(insertRule)
+
+      recorder?.stop(false)
+      expect(CSSStyleSheet.prototype.insertRule).toBe(insertRule)
+    })
+
+    it('never starts on a page that was still loading', async () => {
+      vi.spyOn(document, 'readyState', 'get').mockReturnValue('loading')
+      start()
+      recorder?.stop(false)
+      const listen = vi.spyOn(document, 'addEventListener')
+      document.dispatchEvent(new Event('DOMContentLoaded'))
+      await advance()
+
+      expect(upload).not.toHaveBeenCalled()
+      expect(listen).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('giving up', () => {
+    it.each([
+      ['quietly when the server refuses', GrpcCode.FailedPrecondition, 'debug'],
+      ['with a warning when the upload is at fault', GrpcCode.InvalidArgument, 'warn'],
+    ] as const)('stops %s', async (_name, code, level) => {
+      upload.mockRejectedValue(new RpcError('no', code))
+      start()
+      await advance()
+      await changePage('more')
+      await hidePage()
+      await advance(20_000)
+
+      expect(upload).toHaveBeenCalledOnce()
+      expect(log[level]).toHaveBeenLastCalledWith(expect.stringContaining('stopped'), expect.any(RpcError))
+      expect(log.debug).toHaveBeenCalledTimes(level === 'debug' ? 2 : 1) // the first says what is recorded
+      expect(log.warn).toHaveBeenCalledTimes(level === 'warn' ? 1 : 0)
+    })
+
+    it('stops on a page too large to upload, sending none of it', async () => {
+      start()
+      await advance()
+      await changePage(randomBytes(900_000).toString('base64'))
+      await hidePage()
+      expect(upload).toHaveBeenCalledTimes(2)
+
+      await changePage(randomBytes(1_100_000).toString('base64'))
+      await changePage('after')
+      await hidePage()
+      expect(upload).toHaveBeenCalledTimes(2)
+      expect(log.warn).toHaveBeenCalledExactlyOnceWith(expect.any(String), new Error('it is too large'))
+    })
+
+    it('does not claim to record the next session once it has given up on this one', async () => {
+      let isBroken = false
+      start({
+        scrubUrl: url => {
+          if (isBroken) {
+            throw new Error('boom')
+          }
+          return url
+        },
+      })
+      isBroken = true
+      session = SECOND
+      await changePage('next')
+
+      expect(log.warn).toHaveBeenCalledOnce()
+      expect(log.debug.mock.calls.flat().join()).not.toContain(SECOND.sessionId)
+    })
+
+    it('does not let its own failure reach the page', async () => {
+      start({
+        scrubUrl: () => {
+          throw new Error('boom')
+        },
+      })
+      await changePage('fine')
+
+      expect(upload).not.toHaveBeenCalled()
+      expect(log.warn).toHaveBeenCalledExactlyOnceWith(expect.any(String), new Error('boom'))
+    })
+
+    it('lets go of a page whose first snapshot it cannot redact', () => {
+      const { insertRule } = CSSStyleSheet.prototype
+      start({
+        scrubUrl: () => {
+          throw new Error('boom')
+        },
+      })
+
+      expect(log.warn).toHaveBeenCalledOnce()
+      expect(CSSStyleSheet.prototype.insertRule).toBe(insertRule)
+    })
+
+    it.each(['loading', 'complete'] as const)('says so when rrweb cannot take a snapshot of a %s page', state => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const onError = vi.fn()
+      window.addEventListener('error', onError)
+      const readyState = vi.spyOn(document, 'readyState', 'get').mockReturnValue(state)
+      breakSnapshots()
+      start()
+      readyState.mockReturnValue('interactive')
+      document.dispatchEvent(new Event('DOMContentLoaded'))
+      window.removeEventListener('error', onError)
+
+      expect(warn).toHaveBeenCalledOnce()
+      expect(log.warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('stopped'), expect.any(Error))
+      expect(onError).not.toHaveBeenCalled()
+    })
+
+    it('gives up when a later snapshot fails', async () => {
+      start()
+      await advance()
+      session = SECOND
+      breakSnapshots()
+      await advance()
+      await changePage('after')
+
+      expect(upload).toHaveBeenCalledOnce()
+      expect(log.warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('stopped'), expect.any(TypeError))
+    })
+
+    it('gives up quietly once uploads have not got through for too long', async () => {
+      start()
+      await advance()
+      upload.mockImplementation(() => new Promise(() => {}))
+      for (let i = 0; i < 6; i++) {
+        await changePage(randomBytes(700_000).toString('base64'))
+        await advance(10_000)
+      }
+      const sent = upload.mock.calls.length
+      await changePage('after')
+      await hidePage()
+
+      expect(upload).toHaveBeenCalledTimes(sent)
+      expect(log.debug).toHaveBeenLastCalledWith(
+        'Session replay stopped recording this page:',
+        new Error('uploads are not getting through'),
+      )
+      expect(log.warn).not.toHaveBeenCalled()
+    })
+
+    it('says that the end is lost when it was stopped before', async () => {
+      upload.mockRejectedValue(new RpcError('no', GrpcCode.InvalidArgument))
+      start()
+      recorder?.stop(false)
+      await advance()
+
+      expect(log.warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('lost the end'), expect.any(RpcError))
+    })
+  })
+
+  describe("the page's own calls", () => {
+    it('are left to catch what they throw', async () => {
+      const page = document.body.appendChild(document.createElement('iframe')).contentDocument as Document
+      page.head.innerHTML = '<style></style>'
+      const sheet = addStyle()
+      start()
+      await advance()
+
+      for (const own of [sheet, page.styleSheets[0]]) {
+        expect(() => own.deleteRule(99)).toThrow('99')
+      }
+      expect(log.debug).toHaveBeenCalledOnce() // says what is recorded
+    })
+
+    it('are carried out even when recording them fails', async () => {
+      const sheet = addStyle()
+      let isBroken = false
+      start({
+        scrubUrl: url => {
+          if (isBroken) {
+            throw new Error('boom')
+          }
+          return url
+        },
+      })
+      await advance()
+      isBroken = true
+      sheet.insertRule('.a { background: url(/a.png) }')
+
+      expect(sheet.cssRules).toHaveLength(1)
+      expect(log.warn).toHaveBeenCalledExactlyOnceWith(expect.any(String), new Error('boom'))
+    })
+
+    it('do not see an error of rrweb, which a new snapshot makes up for, once a minute at most', async () => {
+      const sheet = addStyle()
+      start()
+      await advance()
+      const getId = vi.spyOn(record.mirror, 'getId')
+      const missChange = async () => {
+        getId.mockImplementationOnce(() => {
+          throw new TypeError('rrweb')
+        })
+        expect(() => sheet.insertRule('.a { color: red }')).not.toThrow()
+        await advance()
+      }
+      const snapshots = () => chunks().filter(({ events }) => isSnapshot(events)).length
+
+      await missChange()
+      expect(log.debug).toHaveBeenLastCalledWith(expect.stringContaining('missed a change'), new TypeError('rrweb'))
+      expect(snapshots()).toBe(2)
+      await missChange()
+      await missChange()
+      await advance(59_000)
+      expect(snapshots()).toBe(2)
+      await advance(2000)
+      expect(snapshots()).toBe(3)
+      await advance(120_000)
+      expect(snapshots()).toBe(3)
+      expect(log.warn).not.toHaveBeenCalled()
+    })
+  })
+
+  it('splits a chunk that compresses to more than the server takes', async () => {
+    start()
+    await advance()
+    const [a, b] = [randomBytes(600_000).toString('base64'), randomBytes(600_000).toString('base64')]
+    await changePage(a)
+    await changePage(b)
+    await hidePage()
+
+    const [, first, second] = chunks()
+    expect([first.text.includes(a), second.text.includes(b)]).toEqual([true, true])
+    expect([first.message.sequenceNumber, second.message.sequenceNumber]).toEqual([1, 2])
+    expect(upload).toHaveBeenCalledTimes(3)
+  })
+
+  it('drops small inline images too when a snapshot would not fit otherwise', async () => {
+    for (let i = 0; i < 60; i++) {
+      const image = new Image()
+      image.src = `data:image/png;base64,${randomBytes(20_000).toString('base64')}`
+      document.body.append(image)
+    }
+    start()
+    await advance()
+
+    const snapshot = chunks().flatMap(({ events }) => events)[1]
+    expect(snapshot.type).toBe(EventType.FullSnapshot)
+    expect(JSON.stringify(snapshot).match(/data:image\/gif/g)).toHaveLength(60)
+  })
+
+  it('leaves out a large inline file, such as the preview of a photo just picked', async () => {
+    start()
+    await advance()
+    const photo = randomBytes(30_000).toString('base64')
+    document.body.append(Object.assign(new Image(), { src: `data:image/jpeg;base64,${photo}` }))
+    await advance(10_000)
+
+    expect(chunks()[1].text).toContain('data:image/gif')
+    expect(chunks()[1].text).not.toContain(photo)
+  })
+
+  it('takes the earliest and the latest time in a chunk, as the clock can be set back', async () => {
+    start()
+    await advance(5000)
+    await changePage('one')
+    vi.setSystemTime(START + 1000)
+    await changePage('two')
+    await hidePage()
+
+    const { message } = chunks()[1]
+    expect(message.firstEventTime && timestampMs(message.firstEventTime)).toBe(START + 1000)
+    expect(message.lastEventTime && timestampMs(message.lastEventTime)).toBe(START + 5000)
+  })
+
+  it('leaves out marked regions, hidden and file inputs, and what is typed', async () => {
+    document.body.innerHTML = `<p>shown</p><div data-pug-no-capture><i>SECRET-marked</i></div>
+      <input type="hidden" value="SECRET-hidden"><input type="file"><input id="name"><input id="card" type="password">`
+    start()
+    await advance()
+    const file = document.querySelector('[type="file"]') as HTMLInputElement
+    Object.defineProperty(file, 'value', { value: 'SECRET-file' })
+    for (const field of document.querySelectorAll<HTMLInputElement>('#name, #card, [type="hidden"]')) {
+      field.value = 'SECRET-typed'
+    }
+    for (const field of document.querySelectorAll('input')) {
+      field.dispatchEvent(new Event('input', { bubbles: true }))
+    }
+    // Not even read: the redactor would hide it as well, but only once rrweb has gone through all of it.
+    expect(record.mirror.hasNode(document.querySelector('i') as Element)).toBe(false)
+    await advance()
+    await hidePage()
+
+    const text = chunks()
+      .map(chunk => chunk.text)
+      .join()
+    expect(text).toContain('shown')
+    expect(text).not.toContain('SECRET')
+    const typed = chunks()
+      .flatMap(({ events }) => events)
+      .filter(({ type, data }) => type === EventType.IncrementalSnapshot && data.source === IncrementalSource.Input)
+    expect(typed).toHaveLength(2)
+  })
+})
+
+describe('the recorder as the second file it is on the CDN', () => {
+  it("redacts by the SDK's settings, not by those of its own copy of the modules", async () => {
+    vi.resetModules()
+    const copy = await import('./recorder.js')
+    configureUrlRedaction(['voucher'])
+    history.replaceState(null, '', '/?voucher=SECRET-page')
+    document.body.innerHTML = '<p>shown</p><img src="/a.png?voucher=SECRET-image">'
+    recorder = copy.startRecording({
+      session: () => session,
+      upload,
+      scrubUrl,
+      getSafeLinkTarget,
+      maskAllText: false,
+      log,
+    })
+    await advance()
+    configureUrlRedaction(undefined)
+
+    const [{ message, text }] = chunks()
+    expect(message.pageUrl).toBe('http://localhost:3000/?voucher=redacted')
+    expect(text).toContain('shown')
+    expect(text).not.toContain('SECRET')
+  })
+})

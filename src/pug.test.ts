@@ -9,7 +9,15 @@ import {
   markIdentified,
   resolveDistinctId,
 } from './profile.js'
-import { clearSession, configureSession, onConsentGranted, resetIdentity, resolveSessionId } from './session.js'
+import {
+  clearSession,
+  configureSession,
+  destroySession,
+  onConsentGranted,
+  resetIdentity,
+  resolveSessionId,
+} from './session.js'
+import { createSessionReplay } from './session-replay.js'
 import { expiryOf, persisted, storedValue } from './storage-envelope.test-utils.js'
 import { makeStorageKey, scrubUrl } from './utils.js'
 
@@ -96,6 +104,16 @@ vi.mock('./session.js', () => ({
   onConsentGranted: vi.fn(),
   resetIdentity: vi.fn(() => true),
   resolveSessionId: vi.fn(() => '01234567-0123-7123-8123-012345678901'),
+}))
+
+const replaySpies = {
+  onTrack: vi.fn(() => Promise.resolve()),
+  stop: vi.fn(),
+  destroy: vi.fn(),
+}
+
+vi.mock('./session-replay.js', () => ({
+  createSessionReplay: vi.fn(() => replaySpies),
 }))
 
 vi.mock('./profile.js', () => ({
@@ -1390,7 +1408,7 @@ describe('teardown failures surface in the returned boolean', () => {
   })
 })
 
-// The three gated factories throw a TypeError at the head on a non-function gate, deliberately, to
+// The gated factories throw a TypeError at the head on a non-function gate, deliberately, to
 // fail loud for untyped callers. What makes that loud rather than fatal is init()'s handling, and
 // nothing pinned it: every guard test calls its factory directly, so neither the routing nor the
 // containment was covered. Reverting reportInitFailure to a single log.warn — the exact state the
@@ -1416,6 +1434,22 @@ describe('init() handling of a throwing gated factory', () => {
     expect(logSpies.error).toHaveBeenCalledWith(expect.stringContaining('wiring error'), expect.any(TypeError))
     // And not as an environment failure, which is the level it used to arrive at.
     expect(logSpies.warn).not.toHaveBeenCalledWith(expect.stringContaining('wiring error'), expect.anything())
+  })
+
+  it('tracks without session replay when that is the one that throws', async () => {
+    const { init, track } = await importPug()
+    vi.mocked(createSessionReplay).mockImplementationOnce(() => {
+      throw new TypeError('createSessionReplay requires the isGranted consent gate')
+    })
+
+    init('proj', { apiKey: 'k', autoCapture: false, trackingConsent: 'granted', sessionReplay: true })
+    track('x')
+
+    expect(logSpies.error).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining('wiring error'),
+      expect.any(TypeError),
+    )
+    expect(transportSpies.send).toHaveBeenCalledOnce()
   })
 
   it('still reports a genuine environment failure at warn', async () => {
@@ -1457,6 +1491,97 @@ describe('the identity-retained warning on a non-authoritative init', () => {
     init('proj', { apiKey: 'k' })
 
     expect(logSpies.warn).not.toHaveBeenCalledWith(expect.stringContaining('NOT removed'))
+  })
+})
+
+describe('session replay', () => {
+  const options = { apiKey: 'api-key', autoCapture: false, trackingConsent: 'granted', sessionReplay: true } as const
+
+  it.each([undefined, false, 'true', 1, {}])('is off for %j', async sessionReplay => {
+    const { init, track } = await importPug()
+    init('project-id', { ...options, sessionReplay: sessionReplay as boolean })
+    track('x')
+
+    expect(createSessionReplay).not.toHaveBeenCalled()
+  })
+
+  it('is off in a dry run', async () => {
+    const { init } = await importPug()
+    init('project-id', { ...options, dryRun: true })
+
+    expect(createSessionReplay).not.toHaveBeenCalled()
+  })
+
+  it('is set up with the endpoint, the key and the full-consent gate', async () => {
+    const { init, setTrackingConsent } = await importPug()
+    init('project-id', { ...options, endpoint: 'https://pug.example.com' })
+
+    expect(createSessionReplay).toHaveBeenCalledExactlyOnceWith(
+      'https://pug.example.com',
+      'api-key',
+      expect.any(Function),
+    )
+    const isGranted = vi.mocked(createSessionReplay).mock.calls[0][2]
+    expect(isGranted()).toBe(true)
+    setTrackingConsent('cookieless')
+    expect(isGranted()).toBe(false)
+  })
+
+  it('is told of each event sent with full consent, and of no other', async () => {
+    const { init, setTrackingConsent, track } = await importPug()
+    init('project-id', { ...options, beforeSend: event => (event.kind === 'dropped' ? null : event) })
+    track('sent')
+    track('dropped')
+    setTrackingConsent('cookieless')
+    track('cookieless')
+    setTrackingConsent('denied')
+    track('denied')
+
+    expect(replaySpies.onTrack.mock.calls).toEqual([['sent']])
+  })
+
+  it('is told of the page view that init() captures', async () => {
+    trackerSpies.pageView.mockImplementation(((track: (kind: string) => void) => {
+      track('page_view')
+      return cleanupSpies.pageView
+    }) as never)
+    const { init } = await importPug()
+    init('project-id', { ...options, autoCapture: true })
+
+    expect(replaySpies.onTrack.mock.calls).toEqual([['page_view']])
+  })
+
+  it.each(['denied', 'cookieless'] as const)('discards the recording when consent turns %s', async consent => {
+    const { init, setTrackingConsent } = await importPug()
+    init('project-id', options)
+    setTrackingConsent('granted')
+    expect(replaySpies.stop).not.toHaveBeenCalled()
+
+    setTrackingConsent(consent)
+    expect(replaySpies.stop).toHaveBeenCalledExactlyOnceWith(true)
+    expect(replaySpies.stop).toHaveBeenCalledBefore(vi.mocked(clearSession))
+  })
+
+  it('is torn down with the SDK, while there still is a session', async () => {
+    const { destroy, init } = await importPug()
+    init('project-id', options)
+    destroy()
+
+    expect(replaySpies.destroy).toHaveBeenCalledOnce()
+    expect(replaySpies.destroy).toHaveBeenCalledBefore(vi.mocked(destroySession))
+    // Both send as the page may be closing, and the events come first.
+    expect(transportSpies.destroy).toHaveBeenCalledBefore(replaySpies.destroy)
+  })
+
+  it('logs its own failure and lets track() carry on', async () => {
+    replaySpies.onTrack.mockRejectedValueOnce(new Error('boom'))
+    const { init, track } = await importPug()
+    init('project-id', options)
+    track('x')
+    await Promise.resolve()
+
+    expect(transportSpies.send).toHaveBeenCalledOnce()
+    expect(logSpies.error).toHaveBeenCalledExactlyOnceWith('Session replay failed:', new Error('boom'))
   })
 })
 
@@ -1623,11 +1748,14 @@ describe('automated browsers', () => {
   })
 
   // Untrusted: a one-tag install supplies this as JSON, where the string "true" is the mistake.
-  it.each(['debug', 'dryRun', 'excludeAutomatedBrowsers'])('warns when %s is not a boolean', async key => {
-    const { init } = await importPug()
+  it.each(['debug', 'dryRun', 'excludeAutomatedBrowsers', 'sessionReplay'])(
+    'warns when %s is not a boolean',
+    async key => {
+      const { init } = await importPug()
 
-    init('project-id', { apiKey: 'api-key', autoCapture: false, [key]: 'true' } as never)
+      init('project-id', { apiKey: 'api-key', autoCapture: false, [key]: 'true' } as never)
 
-    expect(logSpies.warn).toHaveBeenCalledWith(expect.stringContaining(`${key} must be a boolean; received string`))
-  })
+      expect(logSpies.warn).toHaveBeenCalledWith(expect.stringContaining(`${key} must be a boolean; received string`))
+    },
+  )
 })

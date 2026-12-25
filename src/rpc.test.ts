@@ -2,7 +2,7 @@ import { create, toBinary } from '@bufbuild/protobuf'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BatchCreateRequestSchema, BatchCreateResponseSchema, EventsService } from './gen/sdk/events/v1/events_pb.js'
 import { log } from './logger.js'
-import { RpcError, unaryCall } from './rpc.js'
+import { connectFetch, RpcError, unaryCall } from './rpc.js'
 
 const ENDPOINT = 'https://api.example.com'
 const API_KEY = 'test-key'
@@ -209,5 +209,41 @@ describe('unaryCall', () => {
 
     expect(clearSpy).toHaveBeenCalled()
     clearSpy.mockRestore()
+  })
+})
+
+describe('connectFetch', () => {
+  const get = (read: (res: Response) => Promise<unknown>, timeoutMs?: number) =>
+    connectFetch(`${ENDPOINT}/`, API_KEY, 'a.v1.Service/Get?encoding=json', { keepalive: true }, read, timeoutMs)
+
+  it('requests the path with its query, the given options and the key, and returns what `read` makes of it', async () => {
+    fetchMock.mockResolvedValue(new Response('{"a":1}'))
+
+    await expect(get(res => res.json())).resolves.toEqual({ a: 1 })
+    const [url, init] = fetchMock.mock.calls[0]
+    expect(url).toBe(`${ENDPOINT}/a.v1.Service/Get?encoding=json`)
+    expect(init).toMatchObject({ keepalive: true, headers: { 'x-api-key': API_KEY } })
+  })
+
+  it('does not read a rejection as an answer', async () => {
+    fetchMock.mockResolvedValue(new Response(JSON.stringify({ code: 'failed_precondition' }), { status: 400 }))
+    const read = vi.fn()
+
+    await expect(get(read)).rejects.toMatchObject({ name: 'RpcError', code: 9 })
+    expect(read).not.toHaveBeenCalled()
+  })
+
+  it('times out while the body is still being read', async () => {
+    vi.useFakeTimers()
+    fetchMock.mockImplementation(async (_url, { signal }: RequestInit) => {
+      const body = new Promise((_resolve, reject) => {
+        signal?.addEventListener('abort', () => reject(signal.reason))
+      })
+      return { ok: true, json: () => body }
+    })
+    const result = expect(get(res => res.json(), 100)).rejects.toMatchObject({ name: 'RpcError', code: 4 })
+    await vi.advanceTimersByTimeAsync(100)
+    await result
+    vi.useRealTimers()
   })
 })

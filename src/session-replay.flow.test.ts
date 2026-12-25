@@ -1,0 +1,161 @@
+import { gunzipSync } from 'node:zlib'
+import { create, fromBinary, toBinary } from '@bufbuild/protobuf'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { RecordingTrigger } from './gen/common/v1/recording_pb.js'
+import { BatchCreateRequestSchema, BatchCreateResponseSchema } from './gen/sdk/events/v1/events_pb.js'
+import { UploadRecordingChunkRequestSchema } from './gen/sdk/recordings/v1/recordings_pb.js'
+import { destroy, init, reset, setTrackingConsent, track } from './pug.js'
+import { currentSession, rotate } from './session.js'
+
+// From init() to the network, with nothing of the SDK's replaced. rrweb keeps the Date.now it finds when it loads.
+vi.hoisted(() => vi.useFakeTimers())
+
+let settings: object
+let isDown: boolean
+const uploads: { sessionId: string; distinctId: string; trigger: number; keepalive: boolean; text: string }[] = []
+const events: { sessionId: string; distinctId: string }[] = []
+
+const fetchMock = vi.fn(async (input: string | Request, { body, keepalive = false }: RequestInit = {}) => {
+  const url = typeof input === 'string' ? input : input.url
+  if (url.includes('GetRecordingSettings')) {
+    return new Response(JSON.stringify(settings))
+  }
+  if (url.includes('UploadRecordingChunk')) {
+    const { sessionId, distinctId, trigger, data } = fromBinary(UploadRecordingChunkRequestSchema, body as Uint8Array)
+    uploads.push({ sessionId, distinctId, trigger, keepalive, text: gunzipSync(data).toString() })
+    return isDown ? new Response('{"code":"unavailable"}', { status: 503 }) : new Response()
+  }
+  const batch = fromBinary(BatchCreateRequestSchema, body as Uint8Array)
+  events.push(...batch.events)
+  const answer = create(BatchCreateResponseSchema, { accepted: batch.events.length })
+  return new Response(toBinary(BatchCreateResponseSchema, answer) as BodyInit, {
+    headers: { 'content-type': 'application/proto' },
+  })
+})
+
+const advance = (ms = 0) => vi.advanceTimersByTimeAsync(ms)
+
+/** The recorder is loaded with a real import(), which no clock advances. */
+const settle = async (): Promise<void> => {
+  for (let i = 0; i < 10; i++) {
+    await advance()
+    await vi.dynamicImportSettled()
+  }
+}
+
+const changePage = async (text: string): Promise<void> => {
+  ;(document.querySelector('p') as HTMLElement).textContent = text
+  await advance()
+}
+
+const isInHalf = () => Number.parseInt(`${currentSession()?.sessionId}`.slice(-8), 16) < 2 ** 31
+const rotateUntil = (inHalf: boolean): void => {
+  do {
+    rotate()
+  } while (isInHalf() !== inHalf)
+}
+
+const start = (options: Partial<Parameters<typeof init>[1]> = {}): void => {
+  init('p', {
+    apiKey: 'k',
+    endpoint: 'https://api.example.com',
+    autoCapture: false,
+    trackingConsent: 'granted',
+    sessionReplay: true,
+    ...options,
+  })
+}
+
+beforeEach(() => {
+  settings = { enabled: true, share: 1, maskAllText: false }
+  isDown = false
+  uploads.length = 0
+  events.length = 0
+  vi.stubGlobal('fetch', fetchMock)
+  document.body.innerHTML = '<p>first</p>'
+})
+
+afterEach(() => {
+  setTrackingConsent('denied')
+  destroy()
+  localStorage.clear()
+  vi.clearAllTimers()
+  vi.unstubAllGlobals()
+})
+
+describe('session replay, from init() to the network', () => {
+  it('files a recording under the ids that its events carry', async () => {
+    start()
+    track('page_view')
+    await settle()
+    await advance(10_000)
+
+    expect(events).toHaveLength(1)
+    const { sessionId, distinctId } = events[0]
+    expect(uploads).toEqual([expect.objectContaining({ sessionId, distinctId, trigger: RecordingTrigger.SHARE })])
+    expect(uploads[0].text).toContain('first')
+  })
+
+  it("follows the SDK's redactUrlParams and the project's masking", async () => {
+    settings = { enabled: true, share: 1, maskAllText: true }
+    document.body.innerHTML = '<p>SECRET-text</p><img src="https://e.com/a.png?ref=SECRET-ref">'
+    start({ redactUrlParams: ['ref'] })
+    track('page_view')
+    await settle()
+
+    expect(uploads[0].text).toContain('?ref=redacted')
+    expect(uploads[0].text).not.toContain('SECRET')
+  })
+
+  it.each(['denied', 'cookieless'] as const)('sends nothing of any session once consent is %s', async consent => {
+    settings = { enabled: true, share: 0.5, maskAllText: false }
+    start()
+    rotateUntil(true)
+    track('page_view')
+    await settle()
+    isDown = true
+    await changePage('SECRET')
+    await advance(10_000)
+    expect(uploads).toHaveLength(2)
+
+    // This session is not recorded, but the last one still waits to be sent again.
+    rotateUntil(false)
+    track('page_view')
+    await settle()
+    const sent = uploads.length
+    setTrackingConsent(consent)
+    isDown = false
+    await advance(10 * 60_000)
+
+    expect(uploads).toHaveLength(sent)
+  })
+
+  it('does not record the visitor after the one whose event asked for it', async () => {
+    settings = { enabled: true, share: 0, triggers: { eventNames: ['signed_out'] }, maskAllText: false }
+    start()
+    track('page_view')
+    await settle()
+    track('signed_out')
+    reset()
+    await settle()
+    track('page_view')
+    await changePage('next visitor')
+    await settle()
+
+    expect(uploads).toEqual([])
+  })
+
+  it('sends the last of it when the SDK is destroyed, and nothing after', async () => {
+    start()
+    track('page_view')
+    await settle()
+    await changePage('last')
+    destroy()
+    await settle()
+    await changePage('after')
+    await advance(60_000)
+
+    expect(uploads.map(({ keepalive }) => keepalive)).toEqual([false, true])
+    expect(uploads[1].text).toContain('last')
+  })
+})

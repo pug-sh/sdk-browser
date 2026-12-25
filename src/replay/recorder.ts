@@ -1,0 +1,329 @@
+import type { eventWithTime } from '@rrweb/types'
+import { uuidv7 } from 'uuidv7'
+import type { RecordingTrigger } from '../gen/common/v1/recording_pb.js'
+import type { log } from '../logger.js'
+import { type ChunkMessage, encodeChunk } from './encode.js'
+import { createRedactor, dropInlineFiles, MARKED, type RedactedJson } from './redact.js'
+import { createUploadQueue } from './upload-queue.js'
+import { EventType, gzipSync, IncrementalSource, record, strToU8 } from './vendor.js'
+
+const CHUNK_MS = 10_000
+const IDLE_MS = 5 * 60 * 1000
+const RESYNC_MS = 60_000
+// Compresses to well under the server's limit on all but unusual pages.
+const MAX_CHUNK_CHARS = 4_000_000
+const MAX_DATA_BYTES = 1024 * 1024
+const MAX_PAGE_URL_LENGTH = 2048
+const MAX_INLINE_FILE_CHARS = 32 * 1024
+
+const BLOCKED = `${MARKED},input[type="hidden" i],input[type="file" i],noscript`
+
+const VISITOR_SOURCES: ReadonlySet<IncrementalSource> = new Set([
+  IncrementalSource.MouseMove,
+  IncrementalSource.MouseInteraction,
+  IncrementalSource.Scroll,
+  IncrementalSource.Input,
+  IncrementalSource.TouchMove,
+  IncrementalSource.Drag,
+])
+
+export interface RecordedSession {
+  readonly sessionId: string
+  readonly startTime: number
+  readonly distinctId: string
+  readonly trigger: RecordingTrigger
+}
+
+/**
+ * All the recorder needs of the SDK. Passed in rather than imported: on the CDN the recorder is a second
+ * file, with its own copy of every module it imports and none of their state.
+ */
+export interface ReplayHost {
+  /** The session to record, or null while there is none, which includes consent being withdrawn. */
+  readonly session: () => RecordedSession | null
+  readonly upload: (body: Uint8Array<ArrayBuffer>, keepalive: boolean) => Promise<void>
+  readonly scrubUrl: (url: string) => string
+  readonly getSafeLinkTarget: (el: Element) => string | undefined
+  readonly maskAllText: boolean
+  readonly log: typeof log
+}
+
+export interface Recorder {
+  /** Told of every event the SDK tracks, to count the session's rage and dead clicks. */
+  readonly onTrack: (kind: string) => void
+  /** Stops for good. `discard` drops what is not uploaded yet instead of sending it, also after an earlier stop. */
+  readonly stop: (discard: boolean) => void
+}
+
+interface RecordedEvent {
+  readonly json: RedactedJson
+  readonly at: number
+}
+
+type Stream = Pick<ChunkMessage, 'sessionId' | 'streamId' | 'sequenceNumber' | 'streamStartTime'>
+
+export const startRecording = (host: ReplayHost): Recorder => {
+  const redact = createRedactor(host.scrubUrl, host.getSafeLinkTarget, host.maskAllText)
+
+  let stream: Stream | null = null
+  let events: RecordedEvent[] = []
+  let chars = 0
+  // Whose events these are, fixed at the first of them, so that a later identify() or reset() cannot relabel them.
+  let owner: RecordedSession | null = null
+  let rageClickCount = 0
+  let deadClickCount = 0
+  let cutTimer: ReturnType<typeof setTimeout> | undefined
+  // Nothing can be played before a full snapshot, so nothing that comes ahead of one is kept.
+  let needsSnapshot = true
+  let isSnapshotQueued = false
+  let resyncTimer: ReturnType<typeof setTimeout> | undefined
+  let isBehind = false
+  let lastVisitorInput = Date.now()
+  let stopRrweb: (() => void) | undefined
+  let stopped = false
+
+  const stop = (discard: boolean): void => {
+    if (discard) {
+      clearTimeout(cutTimer)
+      events = []
+      // Also ends an enqueue() that is halfway through a split chunk.
+      stream = null
+      queue.clear()
+    }
+    if (stopped) {
+      return
+    }
+    stopped = true
+    document.removeEventListener('visibilitychange', onVisibilityChange)
+    window.removeEventListener('pagehide', leave)
+    document.removeEventListener('DOMContentLoaded', start)
+    stopRrweb?.()
+    if (!discard) {
+      leave()
+    }
+  }
+
+  const giveUp = (reason: unknown, isOrdinary = false): void => {
+    const what = stopped ? 'lost the end of a recording' : 'stopped recording this page'
+    host.log[isOrdinary ? 'debug' : 'warn'](`Session replay ${what}:`, reason)
+    stop(true)
+  }
+
+  // rrweb calls back from the page's event handlers and from DOM methods it patches, where a throw of ours
+  // would become the page's.
+  const guarded =
+    <A extends unknown[]>(fn: (...args: A) => void) =>
+    (...args: A): void => {
+      try {
+        fn(...args)
+      } catch (err) {
+        giveUp(err)
+      }
+    }
+
+  const queue = createUploadQueue(host.upload, giveUp)
+
+  const enqueue = (part: readonly RecordedEvent[]): void => {
+    if (!stream || !owner) {
+      return
+    }
+    let data = gzipSync(strToU8(`[${part.map(event => event.json).join(',')}]`))
+    if (data.length > MAX_DATA_BYTES && part.length > 1) {
+      const middle = part.length >> 1
+      enqueue(part.slice(0, middle))
+      enqueue(part.slice(middle))
+      return
+    }
+    if (data.length > MAX_DATA_BYTES) {
+      data = gzipSync(strToU8(`[${dropInlineFiles(part[0].json, 1024)}]`))
+    }
+    if (data.length > MAX_DATA_BYTES) {
+      giveUp(new Error('it is too large'))
+      return
+    }
+    // Not simply the first and the last: the device's clock can be set back.
+    const firstEventTime = part.reduce((time, { at }) => Math.min(time, at), Number.POSITIVE_INFINITY)
+    const lastEventTime = part.reduce((time, { at }) => Math.max(time, at), 0)
+    const isFirst = stream.sequenceNumber === 0
+    const streamStartTime = isFirst ? firstEventTime : stream.streamStartTime
+    const chunk = encodeChunk({
+      ...stream,
+      streamStartTime,
+      distinctId: owner.distinctId,
+      sessionStartTime: owner.startTime,
+      firstEventTime,
+      lastEventTime,
+      pageUrl: isFirst ? host.scrubUrl(location.href).slice(0, MAX_PAGE_URL_LENGTH) : '',
+      trigger: owner.trigger,
+      rageClickCount,
+      deadClickCount,
+      data,
+    })
+    rageClickCount = 0
+    deadClickCount = 0
+    stream = { ...stream, streamStartTime, sequenceNumber: stream.sequenceNumber + 1 }
+    // Last, because it can give up, which ends the stream.
+    queue.add(chunk)
+  }
+
+  const cut = guarded((): void => {
+    clearTimeout(cutTimer)
+    const part = events
+    events = []
+    chars = 0
+    if (part.length > 0) {
+      enqueue(part)
+    }
+  })
+
+  const leave = (): void => {
+    cut()
+    queue.flush()
+  }
+
+  const onVisibilityChange = (): void => {
+    if (document.visibilityState === 'hidden') {
+      leave()
+    }
+  }
+
+  // Moves on to the session events now carry. A new one gets its own stream.
+  const follow = (): RecordedSession | null => {
+    const session = host.session()
+    if (session && session.sessionId === stream?.sessionId) {
+      return session
+    }
+    cut()
+    needsSnapshot = true
+    // cut() can have given up.
+    if (!session || stopped) {
+      return null
+    }
+    stream = { sessionId: session.sessionId, streamId: uuidv7(), sequenceNumber: 0, streamStartTime: 0 }
+    rageClickCount = 0
+    deadClickCount = 0
+    host.log.debug(`Session replay is recording session ${session.sessionId}.`)
+    return session
+  }
+
+  // Not at once: rrweb reports a change to a style sheet before it is made, and the snapshot would miss it.
+  const queueSnapshot = (): void => {
+    needsSnapshot = true
+    if (!isSnapshotQueued) {
+      isSnapshotQueued = true
+      queueMicrotask(takeSnapshot)
+    }
+  }
+
+  const takeSnapshot = guarded((): void => {
+    isSnapshotQueued = false
+    if (!stopped) {
+      record.takeFullSnapshot()
+    }
+  })
+
+  // Makes up for a change that rrweb missed. Once a minute at most, because a snapshot blocks the page for a
+  // moment and the same error can come with every change.
+  const resync = (): void => {
+    if (resyncTimer !== undefined) {
+      isBehind = true
+      return
+    }
+    isBehind = false
+    queueSnapshot()
+    resyncTimer = setTimeout(() => {
+      resyncTimer = undefined
+      if (isBehind) {
+        resync()
+      }
+    }, RESYNC_MS)
+  }
+
+  const onEvent = (event: eventWithTime): void => {
+    if (stopped) {
+      return
+    }
+    const session = follow()
+    if (!session) {
+      return
+    }
+    if (event.type === EventType.IncrementalSnapshot && VISITOR_SOURCES.has(event.data.source)) {
+      lastVisitorInput = event.timestamp
+    } else if (event.timestamp - lastVisitorInput > IDLE_MS) {
+      cut()
+      needsSnapshot = true
+      return
+    }
+    if (needsSnapshot && event.type === EventType.IncrementalSnapshot) {
+      queueSnapshot() // shows what this one changed
+      return
+    }
+    const redacted = redact(event)
+    if (!redacted) {
+      return
+    }
+    const json = dropInlineFiles(redacted, MAX_INLINE_FILE_CHARS)
+    if (events.length === 0) {
+      owner = session
+      cutTimer = setTimeout(cut, CHUNK_MS)
+    }
+    events.push({ json, at: event.timestamp })
+    chars += json.length
+    if (event.type === EventType.FullSnapshot) {
+      needsSnapshot = false
+      // Uploaded at once, or a visitor who leaves within seconds leaves nothing to play.
+      clearTimeout(cutTimer)
+      cutTimer = setTimeout(cut, 0)
+    } else if (chars > MAX_CHUNK_CHARS) {
+      cut()
+    }
+  }
+
+  const start = guarded((): void => {
+    stopRrweb = record({
+      emit: guarded(onEvent),
+      maskAllInputs: true,
+      blockSelector: BLOCKED,
+      slimDOMOptions: 'all',
+      errorHandler: err => {
+        // From the page's own insertRule() or the like, which rrweb wraps: the page's to catch. Told by its tag,
+        // because one from a frame is not of this window's class.
+        if (Object.prototype.toString.call(err) === '[object DOMException]') {
+          return false
+        }
+        host.log.debug('Session replay missed a change to the page:', err)
+        resync()
+        return true
+      },
+    })
+    if (!stopRrweb) {
+      throw new Error('rrweb could not take the first snapshot, and has logged why')
+    }
+    // Given up while taking the first snapshot, before there was anything to stop.
+    if (stopped) {
+      stopRrweb()
+    }
+  })
+
+  document.addEventListener('visibilitychange', onVisibilityChange)
+  window.addEventListener('pagehide', leave)
+  // rrweb can wait for this by itself, but then lets an error in the first snapshot reach the page.
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', start, { once: true })
+  } else {
+    start()
+  }
+
+  return {
+    onTrack: guarded((kind: string): void => {
+      if (!stopped && (kind === 'rage_click' || kind === 'dead_click') && follow()) {
+        if (kind === 'rage_click') {
+          rageClickCount++
+        } else {
+          deadClickCount++
+        }
+      }
+    }),
+    stop,
+  }
+}

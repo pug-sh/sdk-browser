@@ -4,6 +4,7 @@
 // package surface (unreachable via the exports map): importing the SDK stays side-effect free —
 // only executing this file as a script installs the global.
 import { autoInitFromScript, installPug, type PugStub, replayQueue, type StubMethod } from './cdn-install.js'
+import { readCurrentScript } from './current-script.js'
 import {
   destroy,
   getTrackingConsent,
@@ -58,17 +59,6 @@ const api = {
   },
   version: SDK_VERSION,
 } satisfies Record<StubMethod, (...args: never[]) => unknown> & { version: string }
-
-// Not document.currentScript: Document is [LegacyOverrideBuiltIns], so <img name="currentScript">
-// shadows it. A lookup that starts at the prototype skips those named properties.
-const readCurrentScript = (): Element | null => {
-  try {
-    return Reflect.get(Object.getPrototypeOf(document), 'currentScript', document)
-  } catch {
-    // A micro-frontend sandbox's Proxy document fails the getter's brand check.
-    return null
-  }
-}
 
 if (typeof window !== 'undefined') {
   const installed = installPug(window as { pug?: PugStub }, api)

@@ -33,7 +33,7 @@
   },
   "scripts": {
     "prebuild": "echo \"export const SDK_VERSION = '$(bun --print \"require('./package.json').version\")'\" > src/version.ts",
-    "build": "rm -rf dist && bun --bun tsc && bun scripts/build-cdn.mjs",
+    "build": "rm -rf dist && bun --bun tsc && bun scripts/build-vendor.mjs && bun scripts/build-cdn.mjs",
     "prepare": "bun run build",
     "prepublishOnly": "make check-proto-pin && bun run build",
     "publish:dist": "bun run scripts/publish-dist-branch.mjs",
@@ -79,7 +79,10 @@
   "devDependencies": {
     "@biomejs/biome": "2.6.9",
     "@bufbuild/protoc-gen-es": "^2.12.1",
+    "@rrweb/record": "2.4.2",
+    "@rrweb/types": "2.4.2",
     "esbuild": "0.28.2",
+    "fflate": "0.8.4",
     "jsdom": "^31.0.0",
     "knip": "^6.32.2",
     "pkg-pr-new": "^0.0.95",

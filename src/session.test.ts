@@ -1,8 +1,17 @@
 import { CookieJar, JSDOM } from 'jsdom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { GRANTED } from './consent-gate.test-utils.js'
+import { DENIED, GRANTED } from './consent-gate.test-utils.js'
 import type { PersistentStore } from './persistence.js'
-import { clearSession, configureSession, destroySession, resetIdentity, resolveSessionId, rotate } from './session.js'
+import {
+  clearSession,
+  configureSession,
+  currentSession,
+  destroySession,
+  resetIdentity,
+  resolveSessionId,
+  rotate,
+  setReplayTrigger,
+} from './session.js'
 import { persisted, storedValue } from './storage-envelope.test-utils.js'
 import { makeStorageKey } from './utils.js'
 
@@ -178,6 +187,67 @@ describe('resolveSessionId', () => {
     const id = resolveSessionId()
     expect(id).toBeTruthy()
     spy.mockRestore()
+  })
+})
+
+describe('currentSession', () => {
+  it('is the session events carry, and null before the first event', () => {
+    expect(currentSession()).toBeNull()
+
+    const id = resolveSessionId()
+    expect(currentSession()?.sessionId).toBe(id)
+  })
+
+  it('is null once the session expired, and neither starts nor extends one', () => {
+    const id = resolveSessionId()
+    const now = Date.now()
+    const clock = vi.spyOn(Date, 'now')
+    clock.mockReturnValue(now + 29 * 60 * 1000)
+    expect(currentSession()?.sessionId).toBe(id)
+
+    clock.mockReturnValue(now + 31 * 60 * 1000)
+    expect(currentSession()).toBeNull()
+    expect(resolveSessionId()).not.toBe(id)
+  })
+})
+
+describe('setReplayTrigger', () => {
+  it('stays with the session through its later events, pages and tabs', () => {
+    resolveSessionId()
+    setReplayTrigger(3)
+    expect(currentSession()?.replayTrigger).toBe(3)
+
+    // Forgets all but what is stored, and keeps another tab open so the session goes on.
+    const tabs = mockStorage.getItem(TABS_KEY) ?? ''
+    destroySession()
+    mockStorage.setItem(TABS_KEY, tabs)
+    configureSession(PROJECT_ID, undefined, undefined, GRANTED)
+    resolveSessionId()
+    expect(currentSession()?.replayTrigger).toBe(3)
+  })
+
+  it.each([
+    ['rotate()', rotate],
+    ['resetIdentity()', resetIdentity],
+  ])('ends with the session on %s', (_name, end) => {
+    resolveSessionId()
+    setReplayTrigger(3)
+    end()
+    resolveSessionId()
+
+    expect(currentSession()?.replayTrigger).toBeUndefined()
+  })
+
+  it('writes nothing to the device without full consent, or without a session', () => {
+    setReplayTrigger(3)
+    expect(mockStorage.getItem(SESSION_KEY)).toBeNull()
+
+    destroySession()
+    configureSession(PROJECT_ID, undefined, undefined, DENIED)
+    rotate()
+    setReplayTrigger(3)
+    expect(currentSession()?.replayTrigger).toBe(3)
+    expect(mockStorage.getItem(SESSION_KEY)).toBeNull()
   })
 })
 

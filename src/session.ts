@@ -9,6 +9,8 @@ interface StoredState {
   readonly startTime: number
   readonly lastActivityTime: number
   readonly deviceId: string
+  /** The `RecordingTrigger` that started recording this session, when the project's share did not pick it. */
+  readonly replayTrigger?: number
 }
 
 export interface SessionConfig {
@@ -343,6 +345,23 @@ export const resolveSessionId = (): string => {
   } catch (err) {
     log.warn('Failed to resolve session ID:', err)
     return state?.sessionId ?? fallbackSessionId
+  }
+}
+
+/**
+ * The session events are carrying, or null before the first event and once it has expired. Never
+ * starts, extends or re-reads one, so recording a session cannot keep it alive.
+ */
+export const currentSession = (): StoredState | null => (state && !isExpired(state) ? state : null)
+
+/** Kept in the session itself, so its other pages and tabs record too and every teardown clears it. */
+export const setReplayTrigger = (replayTrigger: number): void => {
+  if (!state) {
+    return
+  }
+  state = { ...state, replayTrigger }
+  if (mayWriteToDevice()) {
+    write(state)
   }
 }
 
