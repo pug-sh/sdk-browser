@@ -106,7 +106,7 @@ const reportDropped = (res: BatchCreateResponse, batch: readonly Event[]) => {
   )
 }
 
-const isPermanentError = (err: unknown) => {
+export const isPermanentError = (err: unknown) => {
   if (err instanceof RpcError) {
     return PERMANENT_GRPC_CODES.has(err.code)
   }
