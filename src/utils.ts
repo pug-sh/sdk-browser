@@ -65,38 +65,22 @@ export const decodeStored = (raw: string | null): { value: string; expiresAt: nu
 }
 
 /**
- * Query params whose values are redacted out of captured URLs by default: credentials and direct
+ * Names of the params whose values are redacted out of captured URLs by default: credentials and direct
  * identifiers that ride reset links, magic links and OAuth callbacks. Without this, PII reaches
  * analytics because of how a URL was built, not because anyone decided to collect it.
+ *
+ * Tested on a name's letters alone, so resetToken and reset-token are one spelling, and user[token] ends in `token`.
  */
-const DEFAULT_REDACTED_URL_PARAMS = [
-  'access_token',
-  'api_key',
-  'apikey',
-  'auth',
-  'authorization',
-  'code',
-  'email',
-  'id_token',
-  'otp',
-  'passwd',
-  'password',
-  'phone',
-  'pwd',
-  'refresh_token',
-  'secret',
-  'sig',
-  'signature',
-  'ssn',
-  'token',
-] as const
+const REDACTED_NAME =
+  /passw(?:or)?d|secret|(?:token(?:hash|hint)?|pwd|otp(?:code)?|jwt|apikey|sig(?:nature)?|email(?:address)?|phone(?:number)?|ssn)$/
+
+// Only as the whole name: promo_code and require_auth hold no credential.
+const REDACTED_WHOLE_NAME = /^(?:auth(?:orization)?|(?:oob)?code)$/
 
 const REDACTED = 'redacted'
 
-const DEFAULT_REDACTED_SET: ReadonlySet<string> = new Set(DEFAULT_REDACTED_URL_PARAMS)
-
-// null disables redaction entirely.
-let redactedParams: ReadonlySet<string> | null = DEFAULT_REDACTED_SET
+// undefined is the default list, and false disables redaction entirely.
+let redactedParams: ReadonlySet<string> | false | undefined
 
 /**
  * Wired from `init({ redactUrlParams })`: `undefined` restores the default list, `false` disables
@@ -110,114 +94,75 @@ export const configureUrlRedaction = (params?: readonly string[] | false): void 
   // silently. init() owns the warning for that case; this module imports nothing and cannot log.
   redactedParams =
     params === false
-      ? null
+      ? false
       : !Array.isArray(params) || params.length === 0
-        ? DEFAULT_REDACTED_SET
+        ? undefined
         : new Set(params.map(p => String(p).toLowerCase()))
 }
 
-// The `_token` suffix rides the default list only: a replacement list is the integrator's exact
-// statement, and widening it behind their back would redact params they deliberately kept. The
-// suffix catches the framework-generated reset-link names (reset_password_token,
-// confirmation_token, invite_token and so on) no finite list keeps up with.
-const isRedactedKey = (lowerKey: string): boolean =>
-  redactedParams !== null &&
-  (redactedParams.has(lowerKey) || (redactedParams === DEFAULT_REDACTED_SET && lowerKey.endsWith('_token')))
+// A replacement list is the integrator's exact statement, so only the default one sees past spelling:
+// widening theirs behind their back would redact params they deliberately kept.
+const isRedactedName = (raw: string): boolean => {
+  // Not decodeURIComponent, which throws on a malformed escape. Not a spread, which Babel's loose ES5 output
+  // cannot do on an iterator: no name would match.
+  const name = new URLSearchParams(raw.replace(/%(?:25)+/g, '%')).keys().next().value ?? ''
+  if (redactedParams) {
+    return redactedParams.has(name.toLowerCase())
+  }
+  // `issn` is a journal's number. Looked for before the case goes, because apiSsn is not one.
+  const letters = name
+    .replace(/[iI]ssn|ISSN/g, 'i')
+    .toLowerCase()
+    .replace(/[^a-z]/g, '')
+  return REDACTED_NAME.test(letters) || REDACTED_WHOLE_NAME.test(letters)
+}
 
-/** Redacts matching params in a query string; null when nothing matched (leave the original alone). */
-const redactQuery = (query: string): string | null => {
-  const params = new URLSearchParams(query)
-  let changed = false
-  // Iterated live, no array copy: set() replaces the pair at the cursor in place and only splices
-  // away *later* duplicates of the same name, so no distinct key is skipped (fuzzed over 50k
-  // query strings against a copying implementation, 0 divergences).
-  for (const key of params.keys()) {
-    if (isRedactedKey(key.toLowerCase())) {
-      params.set(key, REDACTED)
-      changed = true
+// Everything a param can start after. A URL inside another param's value has them percent-encoded, once for
+// each URL it is inside: %3D, then %253D.
+const DELIMITER = /([?&#;/=]|%(?:25)*(?:3f|26|23|3b|2f|3d))/i
+
+const WHOLE_PARAM = /(^[^?&=]*\?|^#|&)([^&=]*)=[^&]*/g
+
+/**
+ * Redacts the params of a query or a fragment. A redacted value ends at the next `&` only, because a token can
+ * hold any other delimiter, and an `&` encoded more often than the param's own `=` is part of the value.
+ */
+const redactParams = (part: string): string => {
+  // A listed name can hold a delimiter itself: `Order #`, `d[/data/phone]`.
+  const listed = redactedParams
+    ? part.replace(WHOLE_PARAM, (param, start, name) => (isRedactedName(name) ? `${start}${name}=${REDACTED}` : param))
+    : part
+  const pieces = listed.split(DELIMITER)
+  let out = ''
+  // How often the `=` before the value being dropped is encoded. Infinity between values.
+  let dropping = Infinity
+  for (let i = 0; i < pieces.length; i += 2) {
+    const delimiter = pieces[i + 1] ?? ''
+    // `=` is 0, `%3D` is 1, `%253D` is 2.
+    const depth = delimiter.length >> 1
+    if (dropping === Infinity) {
+      out += pieces[i] + delimiter
+    } else if (depth <= dropping && /&|26/.test(delimiter)) {
+      out += delimiter
+      dropping = Infinity
+    }
+    // Looked for inside a dropped value too: one that is encoded less often ends later.
+    if (depth < dropping && /=|3d/i.test(delimiter) && isRedactedName(pieces[i])) {
+      out += dropping === Infinity ? REDACTED : ''
+      dropping = depth
     }
   }
-  return changed ? params.toString() : null
+  return out
 }
 
 /**
- * Fragments are never sent to a server by the browser, but they are part of location.href, so an
- * implicit-flow `#access_token=...` would reach the backend through analytics and nothing else.
- * Null when nothing matched, matching redactQuery, so the caller has one "unchanged" protocol.
+ * Redacts sensitive query/fragment params out of a captured URL, and leaves every other byte as it was. Never
+ * throws. It reads the string rather than a parsed URL, so one too malformed to parse (a form's `action` with a
+ * template bug in the host) does not pass through carrying a live token.
  */
-const redactFragment = (fragment: string): string | null => {
-  const queryStart = fragment.indexOf('?')
-  // A hash route's query (#/orders?token=...) or a bare implicit-flow fragment (#access_token=...);
-  // anything else has no `=` and carries no param. Deliberately not also skipping on '/': a
-  // route-shaped *value* like `&state=/dashboard` is the ordinary shape of an OIDC callback, so
-  // that guard disabled redaction in exactly the case this exists for.
-  if (queryStart < 0 && !fragment.includes('=')) {
-    return null
-  }
-  // slice(0, 0) / slice(0) when there is no '?', so both shapes share one path.
-  const redacted = redactQuery(fragment.slice(queryStart + 1))
-  return redacted === null ? null : `${fragment.slice(0, queryStart + 1)}${redacted}`
-}
-
-/**
- * String-level redaction for input `new URL` cannot parse: split at the first `#`, then the first
- * `?` before it, and run the same matchers over the slices. This is the fail-closed arm of
- * scrubUrl: a privacy control must not fail toward leaking, so a URL too malformed to parse
- * (a form's `action` with a template bug in the host, handed over as raw attribute text) still has
- * its params redacted rather than passing through carrying a live token. Shares redactQuery /
- * redactFragment and their null "unchanged" protocol, so a no-match input stays byte-identical.
- */
-const scrubOpaque = (raw: string): string => {
-  const hashAt = raw.indexOf('#')
-  const head = hashAt < 0 ? raw : raw.slice(0, hashAt)
-  const fragment = hashAt < 0 ? null : raw.slice(hashAt + 1)
-  const queryAt = head.indexOf('?')
-  const query = queryAt < 0 ? null : redactQuery(head.slice(queryAt + 1))
-  const frag = fragment ? redactFragment(fragment) : null
-  if (query === null && frag === null) {
-    return raw
-  }
-  const newHead = query === null ? head : `${head.slice(0, queryAt + 1)}${query}`
-  return fragment === null ? newHead : `${newHead}#${frag ?? fragment}`
-}
-
-/**
- * Redacts sensitive query/fragment params out of a captured URL. Never throws; returns the input
- * unchanged when nothing matched, so URLs are not re-encoded for no reason.
- */
-export const scrubUrl = (raw: string): string => {
-  // `typeof` first: DOM-derived input is not reliably a string: a form control named "action"
-  // shadows `form.action` with the element itself, and the `includes` probes sit outside the try.
-  if (typeof raw !== 'string' || !redactedParams || !raw || (!raw.includes('?') && !raw.includes('#'))) {
-    return raw
-  }
-  try {
-    // No base URL: the three inputs are always absolute, and resolving a relative one would rewrite
-    // it into something the page never navigated to.
-    const url = new URL(raw)
-    const hash = url.hash.slice(1)
-    const query = url.search ? redactQuery(url.search.slice(1)) : null
-    const fragment = hash ? redactFragment(hash) : null
-    if (query === null && fragment === null) {
-      return raw
-    }
-    if (query !== null) {
-      url.search = query
-    }
-    if (fragment !== null) {
-      url.hash = fragment
-    }
-    return url.toString()
-  } catch {
-    // Unparseable is not a pass: fall back to string-level redaction. The nested guard keeps the
-    // never-throws promise ranked above fail-closed if both are ever threatened at once.
-    try {
-      return scrubOpaque(raw)
-    } catch {
-      return raw
-    }
-  }
-}
+export const scrubUrl = (raw: string): string =>
+  // Not always a string: a form control named "action" shadows `form.action` with the element itself.
+  typeof raw !== 'string' || redactedParams === false ? raw : raw.replace(/\?[^#]*|#[^]*/g, redactParams)
 
 /**
  * `el`'s own `key`. A form's fields replace its properties and methods of the same name, so that

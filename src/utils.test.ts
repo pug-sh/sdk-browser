@@ -69,13 +69,15 @@ describe('scrubUrl', () => {
     expect(scrubUrl('https://x.com/?Access_Token=abc')).toBe('https://x.com/?Access_Token=redacted')
   })
 
-  it('redacts every distinct key when a sensitive param appears more than once', () => {
-    // Pins the live params.keys() iteration: set() replaces the pair at the cursor and splices away
-    // later duplicates of the same name, so no *distinct* key may be skipped. A "tidy" rewrite to
-    // copied or index-based iteration can get this wrong silently — the fuzz run that validated it
-    // does not survive into the suite, this does.
+  it('redacts every sensitive param, repeated ones too', () => {
     expect(scrubUrl('https://x.com/?token=a&token=b&email=c&keep=1')).toBe(
-      'https://x.com/?token=redacted&email=redacted&keep=1',
+      'https://x.com/?token=redacted&token=redacted&email=redacted&keep=1',
+    )
+  })
+
+  it('changes nothing but the redacted values', () => {
+    expect(scrubUrl('https://x.com/?q=a%20b+c&flag&token=abc&bad=%E0%A4%A&empty=')).toBe(
+      'https://x.com/?q=a%20b+c&flag&token=redacted&bad=%E0%A4%A&empty=',
     )
   })
 
@@ -93,6 +95,9 @@ describe('scrubUrl', () => {
     expect(scrubUrl('https://x.com/#/settings/billing')).toBe('https://x.com/#/settings/billing')
     expect(scrubUrl('https://x.com/#section')).toBe('https://x.com/#section')
     expect(scrubUrl('https://x.com/#!/legacy/hashbang')).toBe('https://x.com/#!/legacy/hashbang')
+    expect(scrubUrl('https://x.com/?code&next=/auth/login#/password/reset')).toBe(
+      'https://x.com/?code&next=/auth/login#/password/reset',
+    )
     // No redacted key, so it comes back untouched via the same path a token-bearing one takes.
     expect(scrubUrl('https://x.com/#/search/q=shoes/page=2')).toBe('https://x.com/#/search/q=shoes/page=2')
   })
@@ -102,17 +107,15 @@ describe('scrubUrl', () => {
     // OIDC callback. Skipping the whole fragment whenever it contained a '/' — on the theory that a
     // slash meant "route, not query" — disabled redaction in exactly the case it exists for.
     expect(scrubUrl('https://x.com/cb#access_token=abc&state=/dashboard')).toBe(
-      'https://x.com/cb#access_token=redacted&state=%2Fdashboard',
+      'https://x.com/cb#access_token=redacted&state=/dashboard',
     )
     expect(scrubUrl('https://x.com/cb#id_token=abc&redirect_uri=https://x.com/next')).toBe(
-      'https://x.com/cb#id_token=redacted&redirect_uri=https%3A%2F%2Fx.com%2Fnext',
+      'https://x.com/cb#id_token=redacted&redirect_uri=https://x.com/next',
     )
   })
 
-  // Query and fragment are redacted by two separate matchers joined by one "unchanged" protocol, and
-  // every case above exercises exactly one of them — so returning early after the first match, or
-  // dropping either call, passed the whole suite. An OIDC callback that carries both is the real
-  // shape: the authorization code in the query, the token in the fragment.
+  // The fragment ends a value in the query, and every case above has only one of the two. An OIDC
+  // callback that carries both is the real shape: the code in the query, the token in the fragment.
   it('redacts query and fragment in the same URL', () => {
     expect(scrubUrl('https://x.com/cb?code=abc&page=2#access_token=xyz&state=ok')).toBe(
       'https://x.com/cb?code=redacted&page=2#access_token=redacted&state=ok',
@@ -124,8 +127,6 @@ describe('scrubUrl', () => {
     expect(scrubUrl('https://x.com/cb?token=abc#/orders/42')).toBe('https://x.com/cb?token=redacted#/orders/42')
   })
 
-  // The same combination on the fail-closed path — scrubOpaque has its own pair of calls, so the
-  // parseable case above pins neither of them.
   it('redacts query and fragment together when the URL does not parse', () => {
     expect(scrubUrl('http://ex ample.com/cb?code=abc&page=2#access_token=xyz')).toBe(
       'http://ex ample.com/cb?code=redacted&page=2#access_token=redacted',
@@ -137,9 +138,9 @@ describe('scrubUrl', () => {
   })
 
   // Fail closed: this is a privacy control, so input too malformed for `new URL` still gets its
-  // params redacted at the string level rather than passing through raw. The reachable funnel is
-  // form.action — when the browser cannot parse the attribute against the base URL, the IDL getter
-  // returns the raw attribute text, template bugs (a space in the host) included.
+  // params redacted rather than passing through raw. The reachable funnel is form.action: when the browser
+  // cannot parse the attribute against the base URL, the IDL getter returns the raw attribute text,
+  // template bugs (a space in the host) included.
   it('redacts query params even when the URL does not parse', () => {
     expect(scrubUrl('not a url ?token=abc')).toBe('not a url ?token=redacted')
     expect(scrubUrl('http://ex ample.com/reset?token=s3cr3t')).toBe('http://ex ample.com/reset?token=redacted')
@@ -148,11 +149,89 @@ describe('scrubUrl', () => {
   it('redacts fragment params even when the URL does not parse', () => {
     expect(scrubUrl('bad url#access_token=abc')).toBe('bad url#access_token=redacted')
     expect(scrubUrl('bad url#/route?token=a&page=2')).toBe('bad url#/route?token=redacted&page=2')
+    expect(scrubUrl('bad url?a=1\n&token=a#b\n&token=a')).toBe('bad url?a=1\n&token=redacted#b\n&token=redacted')
   })
 
   it('returns unparseable input byte-identical when nothing matches', () => {
     expect(scrubUrl('not a url ?page=2')).toBe('not a url ?page=2')
     expect(scrubUrl('bad url#/settings/billing')).toBe('bad url#/settings/billing')
+  })
+
+  it.each([
+    // The first `?` belongs to another param's value.
+    ['#access_token=s3cr3t&state=/orders?page=2', '#access_token=redacted&state=/orders?page=2'],
+    ['#access_token=s3cr3t?utm_source=news', '#access_token=redacted'],
+    // A provider appended its own fragment to a hash route.
+    ['#/welcome?x=1#access_token=s3cr3t&expires_in=3600', '#/welcome?x=1#access_token=redacted&expires_in=3600'],
+  ])('redacts a param wherever it sits in the fragment: %s', (raw, redacted) => {
+    expect(scrubUrl(`https://x.com/cb${raw}`)).toBe(`https://x.com/cb${redacted}`)
+    expect(scrubUrl(`http://ex ample.com/cb${raw}`)).toBe(`http://ex ample.com/cb${redacted}`)
+  })
+
+  it.each([
+    // A mailer appended to a link that had a query already, or escaped its `&` twice.
+    ['?lang=en?token=s3cr3t', '?lang=en?token=redacted'],
+    ['?id=7&amp;token=s3cr3t&amp;page=2', '?id=7&amp;token=redacted&amp;page=2'],
+    ['?id=7;token=s3cr3t', '?id=7;token=redacted'],
+    ['#/reset;token=s3cr3t', '#/reset;token=redacted'],
+    ['#/token=s3cr3t', '#/token=redacted'],
+  ])('redacts a param of a badly joined URL: %s', (raw, redacted) => {
+    expect(scrubUrl(`https://x.com/reset${raw}`)).toBe(`https://x.com/reset${redacted}`)
+  })
+
+  // `code`, because it matches only as a whole name: `token` would match with the delimiter left on it.
+  it.each(['?', '&', '&amp;', '#', ';', '/', '='])('redacts a param after %s, raw or encoded', delimiter => {
+    const param = `x${delimiter}code=`
+    expect(scrubUrl(`https://x.com/#a=${param}s3cr3t`)).toBe(`https://x.com/#a=${param}redacted`)
+    const encoded = encodeURIComponent(param)
+    expect(scrubUrl(`https://x.com/?a=${encoded}s3cr3t`)).toBe(`https://x.com/?a=${encoded}redacted`)
+  })
+
+  it.each([
+    [
+      '?next=%2Finvite%3Ftoken%3Ds3cr3t%26plan%3Dpro&lang=en',
+      '?next=%2Finvite%3Ftoken%3Dredacted%26plan%3Dpro&lang=en',
+    ],
+    ['?next=/invite?token=s3cr3t&lang=en', '?next=/invite?token=redacted&lang=en'],
+    ['?state=token%3ds3cr3t%26next%3d%2fdash', '?state=token%3dredacted%26next%3d%2fdash'],
+    ['?state=token=s3cr3t', '?state=token=redacted'],
+    ['#/login?returnTo=%2Fcb%23access_token%3Ds3cr3t', '#/login?returnTo=%2Fcb%23access_token%3Dredacted'],
+    // A login redirect to a login redirect.
+    [
+      '?next=%2Flogin%3Fnext%3D%252Finvite%253Ftoken%253Ds3cr3t%2526plan%253Dpro%26lang%3Den',
+      '?next=%2Flogin%3Fnext%3D%252Finvite%253Ftoken%253Dredacted%2526plan%253Dpro%26lang%3Den',
+    ],
+    ['?next=%2Fa%3Fuser%255Bemail%255D%3Ds3cr3t', '?next=%2Fa%3Fuser%255Bemail%255D%3Dredacted'],
+  ])("redacts a param inside another one's value: %s", (raw, redacted) => {
+    expect(scrubUrl(`https://x.com/login${raw}`)).toBe(`https://x.com/login${redacted}`)
+  })
+
+  it('redacts a param however many URLs it is inside', () => {
+    const inside = (value: string) =>
+      [1, 2, 3].reduce(url => `/a?next=${encodeURIComponent(url)}&lang=en`, `/a?user%5Bemail%5D=${value}&page=2`)
+    expect(scrubUrl(inside('a%26b'))).toBe(inside('redacted'))
+  })
+
+  it.each([
+    ['?token=a/b+c==;d?e&page=2', '?token=redacted&page=2'],
+    ['#/login?password=a#b&page=2', '#/login?password=redacted&page=2'],
+    ['?ReturnUrl=%2fcb%3fcode%3da%2fb%3d%3d%3bc%3fd%23e&lang=en', '?ReturnUrl=%2fcb%3fcode%3dredacted&lang=en'],
+    // `code` is encoded more often than `token`, so its `%26` does not end the token.
+    ['?token=a%3Fcode%3Db%26c&page=2', '?token=redacted&page=2'],
+    // Encoded more often than the param's own `=`, so part of the value.
+    ['?password=a%26b&page=2', '?password=redacted&page=2'],
+    ['?next=%2Fa%3Fpassword%3Da%2526b%26page%3D2', '?next=%2Fa%3Fpassword%3Dredacted%26page%3D2'],
+    // `code` starts inside the token's value and ends after it.
+    ['?next=%2Fa%3Ftoken%3Da?code=b%26c&page=2', '?next=%2Fa%3Ftoken%3Dredacted&page=2'],
+  ])('leaves no part of a redacted value behind: %s', (raw, redacted) => {
+    expect(scrubUrl(`https://x.com/${raw}`)).toBe(`https://x.com/${redacted}`)
+  })
+
+  it('reads a very long URL without stalling', () => {
+    // CPU time, because a busy machine stretches wall-clock time past any limit.
+    const start = process.cpuUsage()
+    scrubUrl(`https://x.com/?${'a='.repeat(50_000)}&%${'25'.repeat(200_000)}=#${'/'.repeat(100_000)}`)
+    expect(process.cpuUsage(start).user / 1000).toBeLessThan(1000)
   })
 
   it('passes a non-string value through instead of throwing', () => {
@@ -198,11 +277,110 @@ describe('scrubUrl', () => {
     expect(scrubUrl('https://x.com/?CONFIRMATION_TOKEN=abc')).toBe('https://x.com/?CONFIRMATION_TOKEN=redacted')
   })
 
-  it('applies the *_token suffix rule only to the default list', () => {
+  it.each(['password', 'passwd', 'secret'])('redacts a name with %s anywhere in it', name => {
+    expect(scrubUrl(`https://x.com/?old_${name}_x=s3cr3t`)).toBe(`https://x.com/?old_${name}_x=redacted`)
+  })
+
+  it.each([
+    'api_key',
+    'email',
+    'email_address',
+    'jwt',
+    'otp',
+    'otp_code',
+    'phone',
+    'phone_number',
+    'pwd',
+    'sig',
+    'signature',
+    'ssn',
+    'token',
+    'token_hash',
+    'token_hint',
+  ])('redacts a name ending in %s, digits aside, and keeps one that only starts with it', name => {
+    expect(scrubUrl(`https://x.com/?user[${name}_1]=s3cr3t&${name}_x=7`)).toBe(
+      `https://x.com/?user[${name}_1]=redacted&${name}_x=7`,
+    )
+  })
+
+  it.each(['auth', 'authorization', 'code', 'oob_code'])('redacts %s only as the whole name', name => {
+    expect(scrubUrl(`https://x.com/?${name}=s3cr3t&x_${name}=7&${name}_x=7`)).toBe(
+      `https://x.com/?${name}=redacted&x_${name}=7&${name}_x=7`,
+    )
+  })
+
+  it.each([
+    'accessToken',
+    'resetToken',
+    'resettoken',
+    'reset-token',
+    'token_hash',
+    'tokenHash',
+    'oobCode',
+    'client_secret',
+    'payment_intent_client_secret',
+    'secret_key',
+    'user[password]',
+    'user%5Bpassword%5D',
+    'password_confirmation',
+    'new_password1',
+    'user[email]',
+    'e-mail',
+    'emailAddress',
+    'phoneNumber',
+    'user[ssn]',
+    'api_ssn',
+    'apiSsn',
+    'id_token_hint',
+    'otpCode',
+    'jwt',
+    'x-api-key',
+    'X-Amz-Signature',
+    'ph_sig',
+    // decodeURIComponent throws on this one.
+    '%zz%74oken',
+  ])('redacts %s, however the name is written', param => {
+    expect(scrubUrl(`https://x.com/?${param}=s3cr3t`)).toBe(`https://x.com/?${param}=redacted`)
+  })
+
+  it.each([
+    'token_type',
+    'max_tokens',
+    'promo_code',
+    'zipCode',
+    'code_challenge',
+    'require_auth',
+    'email_campaign',
+    'ticket',
+    'issn',
+    'e-issn',
+    'journalIssn',
+    'printISSN',
+    'issn_code',
+  ])('keeps %s, which only resembles a sensitive name', param => {
+    expect(scrubUrl(`https://x.com/?${param}=7`)).toBe(`https://x.com/?${param}=7`)
+  })
+
+  it('matches a replacement list by exact name', () => {
     // A replacement list is the integrator's exact statement; widening it behind their back would
     // redact params they deliberately kept.
     configureUrlRedaction(['email'])
-    expect(scrubUrl('https://x.com/?reset_password_token=abc')).toBe('https://x.com/?reset_password_token=abc')
+    const url = 'https://x.com/?reset_password_token=abc&user[email]=a&work_email=b&emailAddress=c&e-mail=d'
+    expect(scrubUrl(url)).toBe(url)
+  })
+
+  it('looks for a replacement list in the same places as the default one', () => {
+    configureUrlRedaction(['orderId', 'Order ID', 'user[id]'])
+    expect(scrubUrl('https://x.com/?a=1;orderId=7&next=%2Fa%3ForderId%3D8&Order+ID=9&user%5Bid%5D=10')).toBe(
+      'https://x.com/?a=1;orderId=redacted&next=%2Fa%3ForderId%3Dredacted&Order+ID=redacted&user%5Bid%5D=redacted',
+    )
+  })
+
+  it('redacts a listed name that holds a delimiter itself', () => {
+    configureUrlRedaction(['Order #', 'user/id', 'd[/data/phone]'])
+    expect(scrubUrl('https://x.com/?Order+%23=7&user%2Fid=8&d[/data/phone]=9&page=2')).toBe(
+      'https://x.com/?Order+%23=redacted&user%2Fid=redacted&d[/data/phone]=redacted&page=2',
+    )
   })
 
   it('honors a replacement list', () => {

@@ -161,7 +161,7 @@ optOutTracking()
 | `trackingConsent` | `'granted' \| 'cookieless' \| 'denied' \| TrackingConsentConfig` | `'cookieless'` | Initial consent. **Defaults to `'cookieless'`** (events flow, no identifier is written to the device), so the out-of-the-box install stores nothing before the user answers. While denied, automatic listeners stay off and `track()` / `identify()` are ignored; `'cookieless'` keeps events flowing without identity. Object form: `initial` seeds the state used until the user answers, `onReject` sets what `optOutTracking()` applies (`'denied'` by default, or `'cookieless'`), `persist: true` remembers the choice across reloads, `respectGpc: true` honors the browser's [Global Privacy Control](#global-privacy-control) signal. |
 | `crossSubdomainTracking` | `boolean \| { domain: string }` | `false` | **Off by default**: sharing identity across subdomains weakens browser isolation from same-origin to same-site, so it is an explicit opt-in. `false` keeps persistence origin-scoped in `localStorage`; `true` shares identity (anonymous ID, external ID, session, consent) across subdomains via a first-party cookie on the auto-discovered registrable domain, and `{ domain }` pins that cookie domain explicitly. See [Cross-subdomain tracking](#cross-subdomain-tracking) for fallback behavior and the multi-tenant caveat. |
 | `maxAgeDays` | `number` | `365` | How long the SDK's stored identifiers are kept. The deadline is **absolute**: stamped at first write, never extended by later visits. See [Retention](#retention). |
-| `redactUrlParams` | `readonly string[] \| false` | built-in list | Query and fragment params whose values are replaced with `redacted` in `$url`, `$referrer` and a form's `action`. See [Privacy controls](#privacy-controls). |
+| `redactUrlParams` | `readonly string[] \| false` | built-in list | Query and fragment params whose values are replaced with `redacted` in `$url`, `$referrer`, `$utm*` and a form's `action`. See [Privacy controls](#privacy-controls). |
 | `beforeSend` | `(event) => event \| null \| void` | | Redact, rewrite or drop any event before it's sent: mask URLs, strip PII from properties. See [Privacy controls](#privacy-controls). |
 
 #### Automated browsers
@@ -358,24 +358,28 @@ Four device-side controls keep PII out of captured events. All run in the browse
 
 #### Sensitive URL params are redacted
 
-`$url`, `$referrer` and a form's `action` have known-sensitive query and fragment params replaced with `redacted` before anything else sees them, including `beforeSend`. The default list covers credentials and direct identifiers that ride reset links, magic links and OAuth callbacks:
+`$url`, `$referrer` and a form's `action` have known-sensitive query and fragment params replaced with `redacted` before anything else sees them, including `beforeSend`. The `$utm*` properties are read from the redacted URL. The default list covers credentials and direct identifiers that ride reset links, magic links and OAuth callbacks. Names are compared without their case, punctuation and digits:
 
-`access_token`, `api_key`, `apikey`, `auth`, `authorization`, `code`, `email`, `id_token`, `otp`, `passwd`, `password`, `phone`, `pwd`, `refresh_token`, `secret`, `sig`, `signature`, `ssn`, `token`, plus any param ending in `_token`, which covers framework reset-link names like `reset_password_token`, `confirmation_token` and `invite_token`
+| Matches | Names | So it covers |
+| --- | --- | --- |
+| Anywhere in a name | `password`, `passwd`, `secret` | `user[password]`, `password_confirmation`, `payment_intent_client_secret` |
+| At the end of a name | `api_key`, `email`, `email_address`, `jwt`, `otp`, `otp_code`, `phone`, `phone_number`, `pwd`, `sig`, `signature`, `ssn`, `token`, `token_hash`, `token_hint` | `access_token`, `resetToken`, `user[email]`, but not `token_type` or `issn` |
+| Only a whole name | `auth`, `authorization`, `code`, `oobCode` | `code`, but not `promo_code` |
 
 ```text
 before: https://app.example.com/reset?token=s3cr3t&plan=pro
 after:  https://app.example.com/reset?token=redacted&plan=pro
 ```
 
-Matching is case-insensitive, and the fragment is covered too: an OAuth implicit-flow `#access_token=...` never reaches a server *except* through analytics. URLs with nothing to redact are passed through byte for byte. When something *is* redacted, the whole query is re-serialized in standard form (`%20` becomes `+`, a bare `?flag` becomes `flag=`), so joining a redacted `$url` against raw server logs may need form-decoding-aware comparison. Redaction also fails closed: a URL too malformed to parse (a template bug in a form's `action`) still gets its query and fragment params redacted at the string level rather than passing through carrying a live token.
+The fragment is covered too: an OAuth implicit-flow `#access_token=...` never reaches a server *except* through analytics. So is a URL carried in another param, as in `/login?next=%2Finvite%3Ftoken%3Ds3cr3t`, and a param that follows a `;`, a second `?` or an escaped `&amp;`. A redacted value ends at the next `&`, because a token can hold any other delimiter. Every other byte is sent as it was, and a URL too malformed to parse (a template bug in a form's `action`) is redacted the same way.
 
-Pass `redactUrlParams` an array to replace the list (matched case-insensitively by exact name; the `_token` suffix rule rides the default list, never a replacement), or `false` to capture URLs verbatim:
+Pass `redactUrlParams` an array to replace the list (matched case-insensitively by exact name), or `false` to capture URLs verbatim:
 
 ```ts
 init('your-project-id', { apiKey: 'your-api-key', redactUrlParams: ['token', 'orderId'] })
 ```
 
-This is a floor, not a full masking solution: it cannot know that `/orders/8817` is an order ID. Use `beforeSend` for anything structural.
+This is a floor, not a full masking solution: it cannot know that `/orders/8817` is an order ID, and it does not look for params in a path (`/reset;token=...`) or inside a JSON or base64 value. Use `beforeSend` for those.
 
 #### Element text is the element's own text
 
