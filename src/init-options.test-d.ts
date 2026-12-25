@@ -29,6 +29,7 @@ const options: InitOptions = {
   excludeAutomatedBrowsers: flag,
   debug: flag,
   autoCapture: undefined,
+  sessionReplay: flag,
   crossSubdomainTracking: undefined,
   maxAgeDays: days,
   redactUrlParams: list,

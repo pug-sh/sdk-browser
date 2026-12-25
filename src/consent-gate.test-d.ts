@@ -10,6 +10,7 @@
 import { createCookieLayer } from './cookie.js'
 import { configureProfile } from './profile.js'
 import { configureSession } from './session.js'
+import { createSessionReplay } from './session-replay.js'
 import type { GrantedGate, TrackingGate } from './tracking-consent.js'
 
 declare const bare: () => boolean
@@ -34,7 +35,7 @@ const ok1: GrantedGate = granted
 const ok2: TrackingGate = tracking
 
 /**
- * Arity, not just the brand. All three factories throw a TypeError at the head on a non-function
+ * Arity, not just the brand. All four factories throw a TypeError at the head on a non-function
  * gate — uniform fail-loud, each pinned in its own runtime suite — but that guard is reachable
  * only by callers typecheck never sees; for typed code, omission must be a compile error.
  * Reverting any one parameter to optional changes no runtime behavior (the guard throws
@@ -56,6 +57,8 @@ const arity = (): void => {
   // @ts-expect-error createCookieLayer's gate is required — it guards the twin promotion, the one
   // identity write that happens on a *read*
   createCookieLayer(true)
+  // @ts-expect-error createSessionReplay's gate is required — without it a visitor who never agreed is recorded
+  createSessionReplay('https://e', 'k')
 }
 void arity
 

@@ -1,8 +1,11 @@
 # `cdn.ts` / `cdn-install.ts` — the script-tag install
 
-`scripts/build-cdn.mjs` (plain node — `npm publish` runs `prepublishOnly` under node, not bun) bundles
-`src/cdn.ts` with esbuild into `dist/cdn/pug.min.js`, prints gzip size + SRI hash, and **fails the build
-over `GZIP_BUDGET_KB`** (52; ~50.7 KB today). Raising it is a deliberate, reviewable change.
+`scripts/build-cdn.mjs` bundles `src/cdn.ts` with esbuild into `dist/cdn/pug.min.js`, and the session replay
+recorder into `dist/cdn/pug-replay.min.js`, which the first
+[loads on demand](session-replay.md#why-the-recorder-is-a-second-file-on-the-cdn). It prints each file's gzip
+size and SRI hash, and **fails the build over `GZIP_BUDGET_KB`** (54 and 36; ~52.8 KB and ~34.3 KB today).
+Raising either is a deliberate, reviewable change. Judge a tight fit by CI's numbers: zlib differs between
+runtimes, and the same `pug.min.js` came out 640 B larger under bun 1.4.4, which CI pins, than under 1.5.0.
 
 ---
 

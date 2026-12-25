@@ -3,6 +3,8 @@
   "entry": [
     // Declared so the CDN bundle's entry point isn't reachable only via cdn.test.ts.
     "src/cdn.ts",
+    // The CDN build puts it in the place of load.ts.
+    "src/replay/load-cdn.ts",
     // Makefile-invoked. Listed one by one on purpose: a `scripts/*.mjs` glob would also mark
     // legal.mjs and publish-cdn.lib.mjs as entries, exempting their exports from the gate.
     "scripts/gen-well-known-events.mjs",
