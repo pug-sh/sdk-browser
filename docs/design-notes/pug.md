@@ -105,7 +105,7 @@ reachable harm from the no-op the level was chosen for.
 
 `setTrackingConsent(state)` wraps `set()` with side effects, **consent effects first**:
 
-- entering `'granted'` → re-arm the tab registry (`onConsentGranted()`)
+- entering `'granted'` → arm the tab registry (`onConsentGranted()`)
 - entering any non-granted state → identity teardown (`clearProfile()` + `clearSession()`)
 
 The identity removals are required when leaving `'granted'`, and idempotent **in end state** from any

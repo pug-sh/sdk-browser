@@ -186,13 +186,13 @@ re-reading storage.
 - `resolveSessionId()`: called on every allowed non-cookieless event.
 - `rotate()` / `resetIdentity()`: **consent-gated**; while not granted they rotate in memory and clear
   rather than write.
-- `onConsentGranted()`: re-arms the tab registry without re-running the "rotate when all tabs closed"
-  heuristic.
+- `onConsentGranted()`: arms the tab registry when consent is granted after `init()`.
 - `destroySession()` (runtime teardown, leaves the persisted session) vs `clearSession()` (privacy
   teardown, removes it **and the whole tab registry**).
 
-The tab registry stays on raw `localStorage` and is skipped in cross-subdomain mode and while consent
-is not granted.
+A session ends by the idle timeout or the maximum length only, **never** by the tab registry: `pagehide`
+fires on every navigation, so a lone tab looks closed at each page load. The registry stays on raw
+`localStorage` and is skipped in cross-subdomain mode and while consent is not granted.
 
 ### `src/profile.ts`: identity ([design note](docs/design-notes/profile.md))
 

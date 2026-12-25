@@ -154,6 +154,7 @@ optOutTracking()
 | `apiKey` | `string` | | **Required.** API key. |
 | `endpoint` | `string` | `https://api.pugs.dev` | Backend base URL. |
 | `batch` | `BatchOptions` | | Batching overrides (`maxSize`, `maxWaitMs`, `maxQueueSize`). |
+| `session` | `SessionConfig` | | When a session ends: `idleTimeoutMinutes` after the last event (default 30), or `maxSessionMinutes` after it began (default 1440, a day). Closing the tab or the browser does not end it. |
 | `debug` | `boolean` | `false` | Logs internal activity (each event tracked, plus the consent-denied and `dryRun` drops) to `console.debug`. Turn it on when events aren't arriving. Warnings and errors are always logged regardless, so this can only widen what you see. See [Debugging](#debugging). |
 | `dryRun` | `boolean` | `false` | Builds events as normal but never sends them. Does not change consent, or what `isTrackingEnabled()` reports. |
 | `excludeAutomatedBrowsers` | `boolean` | `false` | Send nothing from browsers driven by automation (Playwright, Puppeteer, Selenium, headless Chrome). See [Automated browsers](#automated-browsers). |
@@ -182,7 +183,7 @@ Detection is `navigator.webdriver`, plus the `HeadlessChrome` token in the user 
 
 #### Cross-subdomain tracking
 
-With `crossSubdomainTracking: true`, identity is written to a first-party cookie on the registrable domain (e.g. `.example.com`), auto-discovered with a write-probe. It degrades to a host-only cookie on localhost and IP hosts, and to `localStorage` when cookies are blocked; cookies set from HTTPS carry `Secure`, so identity is shared only among HTTPS subdomains. Sessions end by idle/max timeout only; the "rotate when all tabs closed" heuristic is origin-scoped and is disabled in this mode.
+With `crossSubdomainTracking: true`, identity is written to a first-party cookie on the registrable domain (e.g. `.example.com`), auto-discovered with a write-probe. It degrades to a host-only cookie on localhost and IP hosts, and to `localStorage` when cookies are blocked; cookies set from HTTPS carry `Secure`, so identity is shared only among HTTPS subdomains.
 
 **Warning:** on a custom multi-tenant domain not on the [Public Suffix List](https://publicsuffix.org/) (e.g. `a.myplatform.com` and `b.myplatform.com` as separate tenants), the write-probe returns the shared `myplatform.com`, letting sibling tenants read each other's identity; pin an explicit `{ domain }` there.
 

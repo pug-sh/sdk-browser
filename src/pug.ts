@@ -128,9 +128,6 @@ export interface InitOptions {
    *   when the browser rejects it or it does not cover the current host).
    *
    * Cookie lifetime comes from the top-level `maxAgeDays`, which bounds every storage mode.
-   *
-   * With cross-subdomain sessions, the "rotate when all tabs closed" heuristic is disabled — sessions
-   * end by idle/max timeout only, since tab liveness is unknowable across subdomains.
    */
   readonly crossSubdomainTracking?: CrossSubdomainConfig | undefined
   /**
@@ -576,9 +573,7 @@ export const setTrackingConsent = (consent: TrackingConsent): boolean => {
   // ever loosens, purging after apply() would destroy the newly-armed tracker's synchronous
   // page_view — the first event of every mid-page cookieless session — unsent.
   if (resolved === 'granted') {
-    // Re-arm the tab-liveness registry configureSession() skipped while consent withheld it.
-    // Without this the "all tabs closed → rotate" heuristic stays dead for the page's life — and
-    // under the README's consent-first flow it would never arm at all.
+    // Arm the tab-liveness registry configureSession() skipped while consent withheld it.
     try {
       onConsentGranted()
     } catch (err) {
