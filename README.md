@@ -362,8 +362,8 @@ Four device-side controls keep PII out of captured events. All run in the browse
 
 | Matches | Names | So it covers |
 | --- | --- | --- |
-| Anywhere in a name | `password`, `passwd`, `secret` | `user[password]`, `password_confirmation`, `payment_intent_client_secret` |
-| At the end of a name | `api_key`, `email`, `email_address`, `jwt`, `otp`, `otp_code`, `phone`, `phone_number`, `pwd`, `sig`, `signature`, `ssn`, `token`, `token_hash`, `token_hint` | `access_token`, `resetToken`, `user[email]`, but not `token_type` or `issn` |
+| Anywhere in a name | `password`, `passwd`, `secret` | `user[password]`, `password_confirmation`, `payment_intent_client_secret`, but not `passwordless` or `secretary` |
+| At the end of a name | `api_key`, `email`, `email_address`, `jwt`, `otp`, `otp_code`, `phone`, `phone_number`, `pwd`, `sig`, `signature`, `ssn`, `token`, `token_hash`, `token_hint` | `access_token`, `resetToken`, `user[email]`, but not `token_type`, `microphone` or `issn` |
 | Only a whole name | `auth`, `authorization`, `code`, `oobCode` | `code`, but not `promo_code` |
 
 ```text
@@ -371,7 +371,7 @@ before: https://app.example.com/reset?token=s3cr3t&plan=pro
 after:  https://app.example.com/reset?token=redacted&plan=pro
 ```
 
-The fragment is covered too: an OAuth implicit-flow `#access_token=...` never reaches a server *except* through analytics. So is a URL carried in another param, as in `/login?next=%2Finvite%3Ftoken%3Ds3cr3t`, and a param that follows a `;`, a second `?` or an escaped `&amp;`. A redacted value ends at the next `&`, because a token can hold any other delimiter. Every other byte is sent as it was, and a URL too malformed to parse (a template bug in a form's `action`) is redacted the same way.
+The fragment is covered too: an OAuth implicit-flow `#access_token=...` never reaches a server *except* through analytics. So is a URL carried in the path or in another param, as in `/login?next=%2Finvite%3Ftoken%3Ds3cr3t`, and a param that follows a `;`, a second `?` or an escaped `&amp;`. A redacted value ends at the next `&`, because a token can hold any other delimiter. Every other byte is sent as it was, and a URL too malformed to parse (a template bug in a form's `action`) is redacted the same way.
 
 Pass `redactUrlParams` an array to replace the list (matched case-insensitively by exact name), or `false` to capture URLs verbatim:
 
@@ -379,7 +379,7 @@ Pass `redactUrlParams` an array to replace the list (matched case-insensitively 
 init('your-project-id', { apiKey: 'your-api-key', redactUrlParams: ['token', 'orderId'] })
 ```
 
-This is a floor, not a full masking solution: it cannot know that `/orders/8817` is an order ID, and it does not look for params in a path (`/reset;token=...`) or inside a JSON or base64 value. Use `beforeSend` for those.
+This is a floor, not a full masking solution: it cannot know that `/orders/8817` is an order ID, and it does not look for the path's own params (`/reset;token=...`) or inside a JSON or base64 value. Use `beforeSend` for those.
 
 #### Element text is the element's own text
 

@@ -71,6 +71,10 @@ So `DELIMITER` lists everything a param can start after, raw or percent-encoded 
 URL inside another param's value is encoded once for each URL around it, so matching the encoded forms
 reads it at any depth without decoding and re-encoding.
 
+A URL can also be encoded into the path, as in `/go/https%3A%2F%2Fx.com%2Finvite%3Ftoken%3DT`, so the scan
+starts at an encoded `?` or `#` too. That stretch stops at the page's own query. If it ran on,
+`/go/%2Fa%3Ftoken%3DT?lang=en` would lose its `lang` with the token.
+
 This also made the parse-and-reserialize path and its string-level fallback one path. A `form.action`
 the browser cannot parse comes back as raw attribute text, template bugs and live reset tokens included,
 and it is now read like any other URL. Nothing but the redacted values changes, so a redacted `$url` can
@@ -108,6 +112,8 @@ rule did. Test data aside, what it added was nearly all credentials, identifiers
 - `code` and `auth` match only as the whole name, because of `promo_code`, `country_code` and
   `require_auth`. `oobCode` (Firebase) is listed.
 - `ticket` (CAS) is left out: `ticket_id` and `ticket` are ordinary params on support and event sites.
+- `passwordless`, `secretary` and `microphone` are ordinary words with a listed name in them, and are passed
+  over. `passwordless_token` still ends in `token`.
 - `issn`, a journal's number, ends in `ssn` and is passed over. `api_ssn` and `apiSsn` are not, so it is
   looked for in the name as it was written.
 
@@ -118,7 +124,7 @@ the part after the delimiter, so `WHOLE_PARAM` compares each name between a raw 
 
 ### What it does not see
 
-Params in a path (`/reset;token=...`), and anything inside a JSON or base64 value.
+The path's own params (`/reset;token=...`), and anything inside a JSON or base64 value.
 
 ### Non-string input passes through untouched
 

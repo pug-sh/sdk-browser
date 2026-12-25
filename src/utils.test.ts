@@ -206,6 +206,20 @@ describe('scrubUrl', () => {
     expect(scrubUrl(`https://x.com/login${raw}`)).toBe(`https://x.com/login${redacted}`)
   })
 
+  it.each([
+    [
+      '/go/https%3A%2F%2Fb.com%2Fcb%3Fcode%3Ds3cr3t%26plan%3Dpro',
+      '/go/https%3A%2F%2Fb.com%2Fcb%3Fcode%3Dredacted%26plan%3Dpro',
+    ],
+    ['/go/%2Fcb%23code%3Ds3cr3t', '/go/%2Fcb%23code%3Dredacted'],
+    ['/go/%252fcb%253fcode%253ds3cr3t', '/go/%252fcb%253fcode%253dredacted'],
+    // The page's own query is no part of the value.
+    ['/go/%2Fcb%3Fcode%3Ds3cr3t?lang=en&code=s3cr3t#top', '/go/%2Fcb%3Fcode%3Dredacted?lang=en&code=redacted#top'],
+    ['/files/50%25%3Fdraft%3D1', '/files/50%25%3Fdraft%3D1'],
+  ])('redacts a param of a URL inside the path: %s', (raw, redacted) => {
+    expect(scrubUrl(`https://x.com${raw}`)).toBe(`https://x.com${redacted}`)
+  })
+
   it('redacts a param however many URLs it is inside', () => {
     const inside = (value: string) =>
       [1, 2, 3].reduce(url => `/a?next=${encodeURIComponent(url)}&lang=en`, `/a?user%5Bemail%5D=${value}&page=2`)
@@ -230,7 +244,9 @@ describe('scrubUrl', () => {
   it('reads a very long URL without stalling', () => {
     // CPU time, because a busy machine stretches wall-clock time past any limit.
     const start = process.cpuUsage()
-    scrubUrl(`https://x.com/?${'a='.repeat(50_000)}&%${'25'.repeat(200_000)}=#${'/'.repeat(100_000)}`)
+    scrubUrl(
+      `https://x.com/${'%3f'.repeat(50_000)}?${'a='.repeat(50_000)}&%${'25'.repeat(200_000)}=#${'/'.repeat(100_000)}`,
+    )
     expect(process.cpuUsage(start).user / 1000).toBeLessThan(1000)
   })
 
@@ -328,6 +344,8 @@ describe('scrubUrl', () => {
     'e-mail',
     'emailAddress',
     'phoneNumber',
+    'telephone',
+    'passwordless_token',
     'user[ssn]',
     'api_ssn',
     'apiSsn',
@@ -351,6 +369,10 @@ describe('scrubUrl', () => {
     'code_challenge',
     'require_auth',
     'email_campaign',
+    'passwordless',
+    'secretary_id',
+    'secretariat',
+    'microphone',
     'ticket',
     'issn',
     'e-issn',
@@ -374,6 +396,7 @@ describe('scrubUrl', () => {
     expect(scrubUrl('https://x.com/?a=1;orderId=7&next=%2Fa%3ForderId%3D8&Order+ID=9&user%5Bid%5D=10')).toBe(
       'https://x.com/?a=1;orderId=redacted&next=%2Fa%3ForderId%3Dredacted&Order+ID=redacted&user%5Bid%5D=redacted',
     )
+    expect(scrubUrl('https://x.com/go/%2Fa%3ForderId%3D7')).toBe('https://x.com/go/%2Fa%3ForderId%3Dredacted')
   })
 
   it('redacts a listed name that holds a delimiter itself', () => {

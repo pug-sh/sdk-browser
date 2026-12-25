@@ -70,9 +70,10 @@ export const decodeStored = (raw: string | null): { value: string; expiresAt: nu
  * analytics because of how a URL was built, not because anyone decided to collect it.
  *
  * Tested on a name's letters alone, so resetToken and reset-token are one spelling, and user[token] ends in `token`.
+ * passwordless, secretary and microphone are passed over, without lookbehind, which Safari before 16.4 can't compile.
  */
 const REDACTED_NAME =
-  /passw(?:or)?d|secret|(?:token(?:hash|hint)?|pwd|otp(?:code)?|jwt|apikey|sig(?:nature)?|email(?:address)?|phone(?:number)?|ssn)$/
+  /passw(?:or)?d(?!less)|secret(?!ar[iy])|(?:token(?:hash|hint)?|pwd|otp(?:code)?|jwt|apikey|sig(?:nature)?|email(?:address)?|ssn)$|^(?!.*microphone$).*phone(?:number)?$/
 
 // Only as the whole name: promo_code and require_auth hold no credential.
 const REDACTED_WHOLE_NAME = /^(?:auth(?:orization)?|(?:oob)?code)$/
@@ -117,9 +118,13 @@ const isRedactedName = (raw: string): boolean => {
   return REDACTED_NAME.test(letters) || REDACTED_WHOLE_NAME.test(letters)
 }
 
-// Everything a param can start after. A URL inside another param's value has them percent-encoded, once for
-// each URL it is inside: %3D, then %253D.
+// Everything a param can start after. A URL inside the path or another param's value has them percent-encoded,
+// once for each URL it is inside: %3D, then %253D.
 const DELIMITER = /([?&#;/=]|%(?:25)*(?:3f|26|23|3b|2f|3d))/i
+
+// The first alternative is the query of a URL encoded into the path. It stops at the page's own query, so that a
+// value redacted in it does not take that along.
+const QUERY_OR_FRAGMENT = /%(?:25)*(?:3f|23)[^?#]*|\?[^#]*|#[^]*/gi
 
 const WHOLE_PARAM = /(^[^?&=]*\?|^#|&)([^&=]*)=[^&]*/g
 
@@ -162,7 +167,7 @@ const redactParams = (part: string): string => {
  */
 export const scrubUrl = (raw: string): string =>
   // Not always a string: a form control named "action" shadows `form.action` with the element itself.
-  typeof raw !== 'string' || redactedParams === false ? raw : raw.replace(/\?[^#]*|#[^]*/g, redactParams)
+  typeof raw !== 'string' || redactedParams === false ? raw : raw.replace(QUERY_OR_FRAGMENT, redactParams)
 
 /**
  * `el`'s own `key`. A form's fields replace its properties and methods of the same name, so that
