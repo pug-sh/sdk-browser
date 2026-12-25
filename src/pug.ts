@@ -457,6 +457,7 @@ export const init = (projectId: string, options: InitOptions) => {
     }
   }
 
+  window.addEventListener('storage', onStorage)
   state.autoCapture.setDesired(options.autoCapture)
 
   log.debug('Initialized.')
@@ -467,6 +468,7 @@ export const setAutoCapture = (autoCapture: AutoCaptureConfig): void => {
     reportNoState('setAutoCapture', 'setAutoCapture() called before init().')
     return
   }
+  adoptStoredWithdrawal()
   state.autoCapture.setDesired(autoCapture)
   // isTracking, not isGranted: the controller attaches listeners whenever events flow, which
   // includes cookieless. Keying this on full consent printed "activate after opt-in" in cookieless
@@ -604,6 +606,25 @@ export const setTrackingConsent = (consent: TrackingConsent): boolean => {
   return ok
 }
 
+/**
+ * Applies a withdrawal made in another tab or on another subdomain. A storage event brings it to tabs on
+ * this origin at once; the public calls that send, store or attach ask first, for a page that got none.
+ * @see docs/design-notes/tracking-consent.md#stored-withdrawal
+ */
+const adoptStoredWithdrawal = (): void => {
+  const withdrawn = state?.trackingConsent.storedWithdrawal()
+  if (withdrawn) {
+    log.debug('Tracking consent was withdrawn in another tab or on another subdomain.')
+    setTrackingConsent(withdrawn)
+  }
+}
+
+const onStorage = (event: StorageEvent): void => {
+  if (event.key === state?.trackingConsent.storageKey) {
+    adoptStoredWithdrawal()
+  }
+}
+
 export const optInTracking = (): boolean => {
   if (!state) {
     // Guarded so the warning names this function rather than setTrackingConsent, matching optOut.
@@ -685,6 +706,7 @@ export const destroy = () => {
     return
   }
 
+  window.removeEventListener('storage', onStorage)
   state.autoCapture.destroy()
 
   try {
@@ -724,6 +746,7 @@ export const reset = (): boolean => {
     reportNoState('reset', 'reset() called but SDK is not initialized.')
     return false
   }
+  adoptStoredWithdrawal()
   let ok = true
   try {
     // Aggregated, not merely called: resetIdentity()'s failure arms log and return rather than
@@ -774,6 +797,7 @@ export const identify = async (externalId: string, traits?: Record<string, JsonV
       )
       return
     }
+    adoptStoredWithdrawal()
     if (!state.trackingConsent.isGranted()) {
       if (state.trackingConsent.getConsent() === 'cookieless') {
         // Warn, not debug: isTrackingEnabled() is true in cookieless, so the obvious pre-flight
@@ -839,6 +863,7 @@ export const track: TrackFn = (kind: string, props?: Record<string, unknown>, op
       return
     }
 
+    adoptStoredWithdrawal()
     const consent = state.trackingConsent.getConsent()
 
     // An allow-list, not a deny-check: written the other way an unhandled state fell through to the

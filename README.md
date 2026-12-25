@@ -128,6 +128,8 @@ Tracking consent starts at `'cookieless'` by default: events flow, but the SDK w
 
 `persist: true` is recommended for consent-first flows. Once a visitor has actually made a choice, that recorded choice is what `init()` resolves, so if it is no longer `'granted'`, `init()` clears identity left over from an earlier consented visit. It leaves stored **identity** alone when the state came from your `initial` seed rather than from a stored choice, in either direction: adding a `'denied'` default to an existing site does not delete your existing visitors' identities, and a placeholder `'denied'` corrected by a later `optInTracking()` does not mint a new identity on every page load. (Queued events from a prior visit are still dropped unsent on any non-granted init, seed or not; see the [breaking-changes note](#v010-breaking-changes).)
 
+It also keeps open tabs in step. When a visitor withdraws consent in one tab, the site's other open tabs follow at once and, with `crossSubdomainTracking`, a page open on another subdomain follows at its next event. New consent reaches other tabs at their next page load. Without `persist: true` there is no stored choice for them to see, so each open tab has to be told itself.
+
 ```ts
 import { init, optInTracking, optOutTracking, setAutoCapture } from '@pug-sh/browser'
 

@@ -125,6 +125,9 @@ A single nullable module-scoped `state` object enforces single initialization.
 - `init()` creates the consent controller **before** `configureProfile`, so the latter's expiry
   refresh can be gated.
 - Consent effects run **before** auto-capture reconciles, matching `init()`'s order.
+- A withdrawal made in another tab is taken over by `adoptStoredWithdrawal()`: on the record's `storage`
+  event, and at the start of every public call that sends, stores or attaches something. A new one must ask
+  too.
 - `track()` and `identify()` **must never throw**; see Design Invariants below.
 - The public booleans (`reset`, `setTrackingConsent`, `optInTracking`, `optOutTracking`) mean "did it
   fully land", and after `init()` false never means "nothing happened", with one exception, the
@@ -144,6 +147,8 @@ the device until the user has answered.
   gated factory throws a `TypeError` at its head on a non-function gate.
 - Unrecognized config keys and out-of-domain values **fail closed to `'denied'`** and log `log.error`.
 - `isPending()` (has the user answered?) is not `isAuthoritative()` (may we destroy identity?).
+- `storedWithdrawal()` only ever tightens consent, and only for a record that changed. It compares positions
+  in `CONSENT_STATES`, so that array stays ordered from most to least permissive.
 - The consent record under `persist: true` is the one deliberate device write in cookieless mode.
 
 ### `src/persistence.ts`: layered storage ([design note](docs/design-notes/persistence.md))

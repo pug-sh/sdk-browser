@@ -112,6 +112,9 @@ The identity removals are required when leaving `'granted'`, and idempotent **in
 other state — though not side-effect-free: they still issue removals, which are cookie deletions in
 cross-subdomain mode, and may log on an unconfirmed one.
 
+A withdrawal recorded by another tab goes through the same function, see
+[tracking-consent.md](tracking-consent.md#stored-withdrawal).
+
 Auto-capture reconciles only **after** the consent effects, matching `init()`'s order. Defense in
 depth now, since no consent-reducing transition arms a tracker — but if the drop predicate ever
 loosens, purging after `apply()` would destroy the newly-armed tracker's synchronous `page_view`.
