@@ -120,7 +120,8 @@ rule did. Test data aside, what it added was nearly all credentials, identifiers
 A *replacement* list is exact-match by name, still case-insensitive, being the integrator's own
 statement. It is looked for in all the same places, except that a listed name holding a delimiter itself,
 such as `Order #` or `d[/data/phone]`, is not found inside another param's value. The scan would only see
-the part after the delimiter, so `WHOLE_PARAM` compares each name between a raw `&` and `=` first.
+the part after the delimiter, so `WHOLE_PARAM` compares each name between a raw `&` and `=` first, and
+`ROUTE_QUERY_PARAM` the one after a fragment's first `?`, as in `#a=1?user/id=7`.
 
 ### What it does not see
 

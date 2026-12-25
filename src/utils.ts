@@ -101,14 +101,17 @@ export const configureUrlRedaction = (params?: readonly string[] | false): void 
         : new Set(params.map(p => String(p).toLowerCase()))
 }
 
+// Not decodeURIComponent, which throws on a malformed escape. Not a spread, which Babel's loose ES5 output
+// cannot do on an iterator: no name would match.
+const decodeName = (raw: string): string => new URLSearchParams(raw).keys().next().value ?? ''
+
 // A replacement list is the integrator's exact statement, so only the default one sees past spelling:
 // widening theirs behind their back would redact params they deliberately kept.
 const isRedactedName = (raw: string): boolean => {
-  // Not decodeURIComponent, which throws on a malformed escape. Not a spread, which Babel's loose ES5 output
-  // cannot do on an iterator: no name would match.
-  const name = new URLSearchParams(raw.replace(/%(?:25)+/g, '%')).keys().next().value ?? ''
+  const name = decodeName(raw.replace(/%(?:25)+/g, '%'))
   if (redactedParams) {
-    return redactedParams.has(name.toLowerCase())
+    // Decoded once as well: a listed name can hold a literal `%74`.
+    return redactedParams.has(name.toLowerCase()) || redactedParams.has(decodeName(raw).toLowerCase())
   }
   // `issn` is a journal's number. Looked for before the case goes, because apiSsn is not one.
   const letters = name
@@ -126,7 +129,13 @@ const DELIMITER = /([?&#;/=]|%(?:25)*(?:3f|26|23|3b|2f|3d))/i
 // value redacted in it does not take that along.
 const QUERY_OR_FRAGMENT = /%(?:25)*(?:3f|23)[^?#]*|\?[^#]*|#[^]*/gi
 
-const WHOLE_PARAM = /(^[^?&=]*\?|^#|&)([^&=]*)=[^&]*/g
+const WHOLE_PARAM = /(^[?#]|&)([^&=]*)=[^&]*/g
+
+// The first param of a hash route's query, which WHOLE_PARAM takes for part of the route or of a param before it.
+const ROUTE_QUERY_PARAM = /(^[^?]*\?)([^&=]*)=[^&]*/
+
+const redactListed = (param: string, start: string, name: string): string =>
+  isRedactedName(name) ? `${start}${name}=${REDACTED}` : param
 
 /**
  * Redacts the params of a query or a fragment. A redacted value ends at the next `&` only, because a token can
@@ -135,7 +144,7 @@ const WHOLE_PARAM = /(^[^?&=]*\?|^#|&)([^&=]*)=[^&]*/g
 const redactParams = (part: string): string => {
   // A listed name can hold a delimiter itself: `Order #`, `d[/data/phone]`.
   const listed = redactedParams
-    ? part.replace(WHOLE_PARAM, (param, start, name) => (isRedactedName(name) ? `${start}${name}=${REDACTED}` : param))
+    ? part.replace(WHOLE_PARAM, redactListed).replace(ROUTE_QUERY_PARAM, redactListed)
     : part
   const pieces = listed.split(DELIMITER)
   let out = ''

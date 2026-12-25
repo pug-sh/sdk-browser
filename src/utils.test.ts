@@ -406,6 +406,21 @@ describe('scrubUrl', () => {
     )
   })
 
+  it.each([
+    ['#/route?user/id=s3cr3t', '#/route?user/id=redacted'],
+    ['#a=1?user/id=s3cr3t&page=2', '#a=1?user/id=redacted&page=2'],
+    ['#a=1&b=2?user/id=s3cr3t', '#a=1&b=2?user/id=redacted'],
+    ['#user/id=s3?cr3t&page=2', '#user/id=redacted&page=2'],
+  ])('redacts a listed name that holds a delimiter in the fragment %s', (fragment, expected) => {
+    configureUrlRedaction(['user/id'])
+    expect(scrubUrl(`https://x.com/${fragment}`)).toBe(`https://x.com/${expected}`)
+  })
+
+  it('redacts a listed name that holds a literal percent escape', () => {
+    configureUrlRedaction(['%74oken'])
+    expect(scrubUrl('https://x.com/?%2574oken=s3cr3t')).toBe('https://x.com/?%2574oken=redacted')
+  })
+
   it('honors a replacement list', () => {
     configureUrlRedaction(['orderid'])
     expect(scrubUrl('https://x.com/?orderId=7&token=abc')).toBe('https://x.com/?orderId=redacted&token=abc')
