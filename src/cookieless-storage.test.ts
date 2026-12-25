@@ -706,6 +706,36 @@ describe('consent withdrawn in another tab', () => {
   })
 })
 
+describe('identify() in flight during an opt-out', () => {
+  const identifyAndThen = async (p: string, during: () => void) => {
+    let answer: () => void = () => {}
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        () =>
+          new Promise(resolve => {
+            answer = () => resolve(new Response(new Uint8Array(), { headers: { 'content-type': 'application/proto' } }))
+          }),
+      ),
+    )
+    init(p, { apiKey: 'k', autoCapture: false, trackingConsent: 'granted' })
+    const identifying = identify('user-1')
+    during()
+    answer()
+    await identifying
+    return storedValue(localStorage.getItem(makeStorageKey(p, 'external_id')))
+  }
+
+  it('leaves the user off the device', async () => {
+    expect(await identifyAndThen('proj-identify-optout', () => optOutTracking())).toBeNull()
+    expect(storedKeys()).toEqual([])
+  })
+
+  it('stores the user when nothing happened meanwhile (control)', async () => {
+    expect(await identifyAndThen('proj-identify-control', () => {})).toBe('user-1')
+  })
+})
+
 describe('tab registry re-arm guard', () => {
   // armTabRegistry()'s `if (tabId) return` guard exists solely for a re-grant after a grant. G->G is
   // covered in pug.test.ts, but that file mocks ./session.js wholesale so it never reaches the real

@@ -205,6 +205,9 @@ let state: PugState | null = null
 // One-shot so a cookieless site calling identify() on every page doesn't spam the console.
 let cookielessIdentifyWarned = false
 
+// Bumped whenever this page's identity is dropped, so an identify() still in flight can tell.
+let identityEpoch = 0
+
 // A suppressed init() also leaves no state, so "called before init()" would send an integrator
 // hunting for a call they made. Debug: the bail already warned, and a suite may call these per page.
 
@@ -525,6 +528,7 @@ const purgeQueuedEvents = ({ send }: { send: boolean }): PurgeResult => {
  * @see docs/design-notes/pug.md#dropqueue
  */
 const purgePersistedIdentity = ({ dropQueue }: { dropQueue: boolean }): boolean => {
+  identityEpoch += 1
   // Runs first, while those events still exist.
   let purged = dropQueue ? purgeQueuedEvents({ send: false }).ok : true
   try {
@@ -722,6 +726,7 @@ export const destroy = () => {
   setDebugLogging(false)
 
   cookielessIdentifyWarned = false
+  identityEpoch += 1
   setAutomationSuppressed(false)
   state = null
 }
@@ -747,6 +752,7 @@ export const reset = (): boolean => {
     return false
   }
   adoptStoredWithdrawal()
+  identityEpoch += 1
   let ok = true
   try {
     // Aggregated, not merely called: resetIdentity()'s failure arms log and return rather than
@@ -837,8 +843,14 @@ export const identify = async (externalId: string, traits?: Record<string, JsonV
       ...(deviceId && { deviceId }),
     })
 
+    const epoch = identityEpoch
     try {
       await unaryCall(state.config.endpoint, state.apiKey, ProfilesSDKService.method.identify, req, ONE_SHOT_TIMEOUT_MS)
+      // An opt-out, a logout or destroy() while this was in flight dropped the identity it belonged to.
+      if (identityEpoch !== epoch) {
+        log.debug('identify() was answered after the identity was cleared; the external ID was not stored.')
+        return
+      }
       markIdentified(externalId)
     } catch (err) {
       // The server is the sole validator by design, so a rejection here is the only signal that a

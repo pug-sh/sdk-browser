@@ -38,6 +38,16 @@ the server derives for cookieless and `crawler_request` events. The server's Ide
 (`external_id.reserved_prefix`, `external_id.reserved_crawler_prefix`) before `markIdentified()` stores
 anything, so this check only fails fast, with a message naming the prefix.
 
+## <a id="identify-in-flight"></a>An `identify()` still in flight
+
+`markIdentified()` runs once the server has answered. When the visitor opted out or logged out during the
+request, storing the external ID brought back an identity that had just been cleared: after an opt-out it was
+on the device again, and after a logout the next person on it was tracked as the one before.
+
+`identityEpoch` in `pug.ts` is bumped whenever the identity is dropped (a consent withdrawal, `reset()`,
+`destroy()`), and `identify()` stores nothing if it changed during the request. Asking `isGranted()` there
+instead would miss a logout, and an opt-out followed by a new opt-in.
+
 ## `clearProfile()` vs `destroyProfile()`
 
 `clearProfile()` clears storage (both anonymous and external ID) and resets identified state, logging an

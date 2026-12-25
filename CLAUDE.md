@@ -128,6 +128,7 @@ A single nullable module-scoped `state` object enforces single initialization.
 - A withdrawal made in another tab is taken over by `adoptStoredWithdrawal()`: on the record's `storage`
   event, and at the start of every public call that sends, stores or attaches something. A new one must ask
   too.
+- Whatever drops the identity bumps `identityEpoch`, so an `identify()` still in flight stores nothing.
 - `track()` and `identify()` **must never throw**; see Design Invariants below.
 - The public booleans (`reset`, `setTrackingConsent`, `optInTracking`, `optOutTracking`) mean "did it
   fully land", and after `init()` false never means "nothing happened", with one exception, the

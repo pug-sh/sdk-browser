@@ -157,6 +157,9 @@ The queue survives only a transition that reduces nothing: a re-assert of an unc
 | non-granted transition | cleared | dropped iff `dropQueue` | cleared | kept |
 | `destroy()` | left | transport destroyed | this tab's entry | kept |
 
+All four also bump `identityEpoch`, so an `identify()` whose request is still in flight stores nothing. See
+[profile.md](profile.md#identify-in-flight).
+
 `reset()` is the only `send: true` — a logout leaves consent untouched, and on a shared device the next
 user must not inherit the previous one's queued events, whose `distinctId` is their `externalId` after
 `identify()`.
