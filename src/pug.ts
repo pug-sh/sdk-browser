@@ -128,9 +128,6 @@ export interface InitOptions {
    *   when the browser rejects it or it does not cover the current host).
    *
    * Cookie lifetime comes from the top-level `maxAgeDays`, which bounds every storage mode.
-   *
-   * With cross-subdomain sessions, the "rotate when all tabs closed" heuristic is disabled — sessions
-   * end by idle/max timeout only, since tab liveness is unknowable across subdomains.
    */
   readonly crossSubdomainTracking?: CrossSubdomainConfig | undefined
   /**
@@ -207,6 +204,9 @@ let state: PugState | null = null
 
 // One-shot so a cookieless site calling identify() on every page doesn't spam the console.
 let cookielessIdentifyWarned = false
+
+// Bumped whenever this page's identity is dropped, so an identify() still in flight can tell.
+let identityEpoch = 0
 
 // A suppressed init() also leaves no state, so "called before init()" would send an integrator
 // hunting for a call they made. Debug: the bail already warned, and a suite may call these per page.
@@ -460,6 +460,7 @@ export const init = (projectId: string, options: InitOptions) => {
     }
   }
 
+  window.addEventListener('storage', onStorage)
   state.autoCapture.setDesired(options.autoCapture)
 
   log.debug('Initialized.')
@@ -470,6 +471,7 @@ export const setAutoCapture = (autoCapture: AutoCaptureConfig): void => {
     reportNoState('setAutoCapture', 'setAutoCapture() called before init().')
     return
   }
+  adoptStoredWithdrawal()
   state.autoCapture.setDesired(autoCapture)
   // isTracking, not isGranted: the controller attaches listeners whenever events flow, which
   // includes cookieless. Keying this on full consent printed "activate after opt-in" in cookieless
@@ -526,6 +528,7 @@ const purgeQueuedEvents = ({ send }: { send: boolean }): PurgeResult => {
  * @see docs/design-notes/pug.md#dropqueue
  */
 const purgePersistedIdentity = ({ dropQueue }: { dropQueue: boolean }): boolean => {
+  identityEpoch += 1
   // Runs first, while those events still exist.
   let purged = dropQueue ? purgeQueuedEvents({ send: false }).ok : true
   try {
@@ -576,9 +579,7 @@ export const setTrackingConsent = (consent: TrackingConsent): boolean => {
   // ever loosens, purging after apply() would destroy the newly-armed tracker's synchronous
   // page_view — the first event of every mid-page cookieless session — unsent.
   if (resolved === 'granted') {
-    // Re-arm the tab-liveness registry configureSession() skipped while consent withheld it.
-    // Without this the "all tabs closed → rotate" heuristic stays dead for the page's life — and
-    // under the README's consent-first flow it would never arm at all.
+    // Arm the tab-liveness registry configureSession() skipped while consent withheld it.
     try {
       onConsentGranted()
     } catch (err) {
@@ -607,6 +608,25 @@ export const setTrackingConsent = (consent: TrackingConsent): boolean => {
   }
   log.debug(`Tracking consent set to "${resolved}".`)
   return ok
+}
+
+/**
+ * Applies a withdrawal made in another tab or on another subdomain. A storage event brings it to tabs on
+ * this origin at once; the public calls that send, store or attach ask first, for a page that got none.
+ * @see docs/design-notes/tracking-consent.md#stored-withdrawal
+ */
+const adoptStoredWithdrawal = (): void => {
+  const withdrawn = state?.trackingConsent.storedWithdrawal()
+  if (withdrawn) {
+    log.debug('Tracking consent was withdrawn in another tab or on another subdomain.')
+    setTrackingConsent(withdrawn)
+  }
+}
+
+const onStorage = (event: StorageEvent): void => {
+  if (event.key === state?.trackingConsent.storageKey) {
+    adoptStoredWithdrawal()
+  }
 }
 
 export const optInTracking = (): boolean => {
@@ -690,6 +710,7 @@ export const destroy = () => {
     return
   }
 
+  window.removeEventListener('storage', onStorage)
   state.autoCapture.destroy()
 
   try {
@@ -705,6 +726,7 @@ export const destroy = () => {
   setDebugLogging(false)
 
   cookielessIdentifyWarned = false
+  identityEpoch += 1
   setAutomationSuppressed(false)
   state = null
 }
@@ -729,6 +751,8 @@ export const reset = (): boolean => {
     reportNoState('reset', 'reset() called but SDK is not initialized.')
     return false
   }
+  adoptStoredWithdrawal()
+  identityEpoch += 1
   let ok = true
   try {
     // Aggregated, not merely called: resetIdentity()'s failure arms log and return rather than
@@ -779,6 +803,7 @@ export const identify = async (externalId: string, traits?: Record<string, JsonV
       )
       return
     }
+    adoptStoredWithdrawal()
     if (!state.trackingConsent.isGranted()) {
       if (state.trackingConsent.getConsent() === 'cookieless') {
         // Warn, not debug: isTrackingEnabled() is true in cookieless, so the obvious pre-flight
@@ -818,8 +843,14 @@ export const identify = async (externalId: string, traits?: Record<string, JsonV
       ...(deviceId && { deviceId }),
     })
 
+    const epoch = identityEpoch
     try {
       await unaryCall(state.config.endpoint, state.apiKey, ProfilesSDKService.method.identify, req, ONE_SHOT_TIMEOUT_MS)
+      // An opt-out, a logout or destroy() while this was in flight dropped the identity it belonged to.
+      if (identityEpoch !== epoch) {
+        log.debug('identify() was answered after the identity was cleared; the external ID was not stored.')
+        return
+      }
       markIdentified(externalId)
     } catch (err) {
       // The server is the sole validator by design, so a rejection here is the only signal that a
@@ -844,6 +875,7 @@ export const track: TrackFn = (kind: string, props?: Record<string, unknown>, op
       return
     }
 
+    adoptStoredWithdrawal()
     const consent = state.trackingConsent.getConsent()
 
     // An allow-list, not a deny-check: written the other way an unhandled state fell through to the

@@ -239,6 +239,46 @@ Corruption falls to the existing "invalid, ignoring" warn with the device alread
 
 ---
 
+## <a id="stored-withdrawal"></a>A withdrawal made in another tab
+
+Up to 0.1.13 the record was read once, by `init()`. After an opt-out in one tab, every other open tab
+stayed `'granted'` until it was reloaded. It went on sending under the same visitor ID, and its next event
+wrote the session the opt-out had just deleted back to the device.
+
+`storedWithdrawal()` reads the record again and returns a choice stricter than the one in effect, if there
+is one. `adoptStoredWithdrawal()` in `pug.ts` hands it to `setTrackingConsent()`, so identity, queue and
+listeners go exactly as after an opt-out on the page itself. It asks:
+
+- on the record's `storage` event. The other open tabs of the origin get it at once, and a page in the
+  back/forward cache when it is restored (checked in Chromium);
+- at the start of `track()`, `identify()`, `reset()` and `setAutoCapture()`, the calls that send, store or
+  attach something. A page on another subdomain shares the cookie but gets no event.
+
+**It only tightens.** A grant made elsewhere waits for the next `init()`: a grant that arrives one page
+late costs some data, a withdrawal that does breaks a promise.
+
+**Only a changed record counts.** The record is compared with `persistedValue`, what this page last read or
+wrote. A page that could not store an opt-in (`localStorage` full) leaves the old `'denied'` on the device,
+and would otherwise undo the opt-in at its next event.
+
+**Taking a choice over writes nothing.** `write()` returns early when the record already says `value`. When
+a page opts out and straight back in, another tab can read the `'denied'` in between. Written again there,
+it could replace the newer `'granted'`, which the first tab would then obey. In cross-subdomain mode this
+leaves the `localStorage` mirror behind until the next `init()`, which is harmless because
+[reads never consult it](persistence.md#the-mirror-sweep).
+
+What it does not cover:
+
+- **`persist: false`** leaves no record to read. A `BroadcastChannel` could carry the choice instead, but in
+  this mode the integrator owns it and passes it to every `init()`, so telling the pages already open is
+  theirs as well.
+- **Events queued on another subdomain** can still be sent until that page's next event.
+- **`rotate()`** does not ask, because `session.ts` cannot import `pug.ts` without a cycle. A session it stores
+  after a withdrawal is deleted at the next event.
+- **The getters** do not ask either. They report the state being acted on.
+
+---
+
 ## The three public getters answer different questions
 
 Before `init()`:

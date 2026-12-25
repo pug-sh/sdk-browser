@@ -754,6 +754,17 @@ describe('cross-subdomain consent propagation (real cookie layer)', () => {
     expect(storedValue(raw)).toBe('denied')
   })
 
+  it('an opt-out on one subdomain reaches a page already open on a sibling', async () => {
+    const jar = new CookieJar()
+    const www = await consentAt('https://www.example.com/', jar)
+    www.optIn()
+
+    const app = await consentAt('https://app.example.com/', jar)
+    app.optOut()
+
+    expect(www.storedWithdrawal()).toBe('denied')
+  })
+
   it('an opt-out on one subdomain is seen as denied on a sibling subdomain', async () => {
     const jar = new CookieJar()
 
@@ -765,6 +776,94 @@ describe('cross-subdomain consent propagation (real cookie layer)', () => {
     localStorage.clear()
     const www = await consentAt('https://www.example.com/', jar)
     expect(www.getConsent()).toBe('denied')
+  })
+})
+
+describe('storedWithdrawal', () => {
+  // What another tab's SDK does to the record this page read at init().
+  const recordElsewhere = (choice: string) => localStorage.setItem(KEY, persisted(choice))
+
+  it.each([
+    ['granted', 'cookieless'],
+    ['granted', 'denied'],
+    ['cookieless', 'denied'],
+  ] as const)('reports a choice stricter than the one in effect (%s, then %s)', async (initial, choice) => {
+    const createTrackingConsent = await loadFactory()
+    const consent = createTrackingConsent('proj', { initial, persist: true })
+    expect(consent.storedWithdrawal()).toBeNull()
+
+    recordElsewhere(choice)
+    expect(consent.storedWithdrawal()).toBe(choice)
+  })
+
+  it.each([
+    ['cookieless', 'granted'],
+    ['denied', 'granted'],
+    ['denied', 'cookieless'],
+  ] as const)('leaves a more permissive choice for the next init() (%s, then %s)', async (initial, choice) => {
+    const createTrackingConsent = await loadFactory()
+    const consent = createTrackingConsent('proj', { initial, persist: true })
+
+    recordElsewhere(choice)
+    expect(consent.storedWithdrawal()).toBeNull()
+    expect(consent.getConsent()).toBe(initial)
+  })
+
+  it('does not undo a choice this page could not persist', async () => {
+    const createTrackingConsent = await loadFactory()
+    recordElsewhere('denied')
+    const consent = createTrackingConsent('proj', { persist: true })
+    vi.spyOn(localStorage, 'setItem').mockImplementation(() => {
+      throw new Error('quota')
+    })
+    expect(consent.optIn()).toBe(false)
+
+    // The device still says 'denied', but nobody has said so since.
+    expect(consent.storedWithdrawal()).toBeNull()
+    expect(consent.getConsent()).toBe('granted')
+  })
+
+  // A site that opts out and straight back in would otherwise have its newer 'granted' overwritten by
+  // another tab still handling the opt-out, and would then obey that.
+  it('is applied without writing the record again', async () => {
+    const createTrackingConsent = await loadFactory()
+    const consent = createTrackingConsent('proj', { initial: 'granted', persist: true })
+    recordElsewhere('denied')
+    const setItem = vi.spyOn(localStorage, 'setItem')
+    const removeItem = vi.spyOn(localStorage, 'removeItem')
+
+    expect(consent.set(consent.storedWithdrawal()!)).toBe(true)
+
+    expect(consent.getConsent()).toBe('denied')
+    expect(setItem).not.toHaveBeenCalled()
+    expect(removeItem).not.toHaveBeenCalled()
+  })
+
+  it('keeps a refusal that a pre-envelope build recorded meanwhile', async () => {
+    const createTrackingConsent = await loadFactory()
+    const consent = createTrackingConsent('proj', { initial: 'granted', persist: true })
+    localStorage.setItem(KEY, 'denied')
+
+    expect(consent.set(consent.storedWithdrawal()!)).toBe(true)
+
+    expect(storedValue(localStorage.getItem(KEY))).toBe('denied')
+  })
+
+  it('records a refusal again when a pre-envelope build left the same one', async () => {
+    const createTrackingConsent = await loadFactory()
+    const consent = createTrackingConsent('proj', { initial: 'granted', persist: true })
+    localStorage.setItem(KEY, 'denied')
+
+    expect(consent.optOut()).toBe(true)
+
+    expect(storedValue(localStorage.getItem(KEY))).toBe('denied')
+  })
+
+  it('reports nothing without persist', async () => {
+    const createTrackingConsent = await loadFactory()
+    const consent = createTrackingConsent('proj', 'granted')
+    recordElsewhere('denied')
+    expect(consent.storedWithdrawal()).toBeNull()
   })
 })
 

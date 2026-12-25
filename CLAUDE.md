@@ -125,6 +125,10 @@ A single nullable module-scoped `state` object enforces single initialization.
 - `init()` creates the consent controller **before** `configureProfile`, so the latter's expiry
   refresh can be gated.
 - Consent effects run **before** auto-capture reconciles, matching `init()`'s order.
+- A withdrawal made in another tab is taken over by `adoptStoredWithdrawal()`: on the record's `storage`
+  event, and at the start of every public call that sends, stores or attaches something. A new one must ask
+  too.
+- Whatever drops the identity bumps `identityEpoch`, so an `identify()` still in flight stores nothing.
 - `track()` and `identify()` **must never throw**; see Design Invariants below.
 - The public booleans (`reset`, `setTrackingConsent`, `optInTracking`, `optOutTracking`) mean "did it
   fully land", and after `init()` false never means "nothing happened", with one exception, the
@@ -144,6 +148,8 @@ the device until the user has answered.
   gated factory throws a `TypeError` at its head on a non-function gate.
 - Unrecognized config keys and out-of-domain values **fail closed to `'denied'`** and log `log.error`.
 - `isPending()` (has the user answered?) is not `isAuthoritative()` (may we destroy identity?).
+- `storedWithdrawal()` only ever tightens consent, and only for a record that changed. It compares positions
+  in `CONSENT_STATES`, so that array stays ordered from most to least permissive.
 - The consent record under `persist: true` is the one deliberate device write in cookieless mode.
 
 ### `src/persistence.ts`: layered storage ([design note](docs/design-notes/persistence.md))
@@ -186,13 +192,13 @@ re-reading storage.
 - `resolveSessionId()`: called on every allowed non-cookieless event.
 - `rotate()` / `resetIdentity()`: **consent-gated**; while not granted they rotate in memory and clear
   rather than write.
-- `onConsentGranted()`: re-arms the tab registry without re-running the "rotate when all tabs closed"
-  heuristic.
+- `onConsentGranted()`: arms the tab registry when consent is granted after `init()`.
 - `destroySession()` (runtime teardown, leaves the persisted session) vs `clearSession()` (privacy
   teardown, removes it **and the whole tab registry**).
 
-The tab registry stays on raw `localStorage` and is skipped in cross-subdomain mode and while consent
-is not granted.
+A session ends by the idle timeout or the maximum length only, **never** by the tab registry: `pagehide`
+fires on every navigation, so a lone tab looks closed at each page load. The registry stays on raw
+`localStorage` and is skipped in cross-subdomain mode and while consent is not granted.
 
 ### `src/profile.ts`: identity ([design note](docs/design-notes/profile.md))
 
@@ -320,6 +326,7 @@ the page-hide flush requeues on it unless a purge ran since. See the
   events may lack `$osVersion`/`$device`.
 - `parseUserAgentData()`: low-entropy props read directly; high-entropy from the cache. `{}` on
   Firefox/Safari.
+- Windows reports an API contract version as its `platformVersion`, so `$osVersion` maps it to `10` or `11`.
 - `$browser` picks from `brands` by name, never by position: Chromium shuffles that list and keys
   its GREASE entry to the major version. Engine loses to a specific brand; ties go to the longest.
 - `parseUtmParams(search)`: only UTM params present with non-empty values.

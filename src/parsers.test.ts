@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { parseUserAgentData } from './parsers.js'
+import { initUserAgentData, parseUserAgentData } from './parsers.js'
 
 const setUserAgentData = (value: unknown) => {
   Object.defineProperty(navigator, 'userAgentData', { value, configurable: true })
@@ -109,5 +109,39 @@ describe('parseUserAgentData brand selection', () => {
     setUserAgentData(undefined)
 
     expect(parseUserAgentData()).toEqual({})
+  })
+})
+
+const resolveHints = async (platform: string, hints: { platformVersion?: string; model?: string }) => {
+  setUserAgentData({ brands: CHROME, mobile: false, platform, getHighEntropyValues: () => Promise.resolve(hints) })
+  initUserAgentData()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  return parseUserAgentData()
+}
+
+describe('parseUserAgentData high-entropy osVersion', () => {
+  afterEach(() => {
+    setUserAgentData(undefined)
+    initUserAgentData()
+  })
+
+  it.each([
+    ['19.0.0', '11'],
+    ['13.0.0', '11'],
+    ['10.0.0', '10'],
+    ['1.0.0', '10'],
+  ])('reports Windows platformVersion %s as Windows %s', async (platformVersion, release) => {
+    expect((await resolveHints('Windows', { platformVersion })).$osVersion).toBe(release)
+  })
+
+  it('omits a Windows platformVersion from before Windows 10', async () => {
+    const result = await resolveHints('Windows', { platformVersion: '0.0.0', model: 'Surface' })
+
+    expect(result.$device).toBe('Surface')
+    expect(result.$osVersion).toBeUndefined()
+  })
+
+  it('keeps platformVersion as reported on other platforms', async () => {
+    expect((await resolveHints('macOS', { platformVersion: '15.6.1' })).$osVersion).toBe('15.6.1')
   })
 })

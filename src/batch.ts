@@ -216,8 +216,8 @@ export const createBatchedTransport = (
   let state: TransportState = 'idle'
   // Round-robin cursor, consulted only when maxSize leaves one indivisible slot. See flush().
   let preferCookieless = false
-  // Bumped by every purgeQueue(), so a late beacon failure can tell whether the queues were emptied
-  // on purpose (consent withdrawn, logout) since its events left them.
+  // Bumped by every purgeQueue(), so a late failure can tell whether the queues were emptied on
+  // purpose (consent withdrawn, logout) since its events left them.
   let purgeCount = 0
 
   /**
@@ -458,12 +458,21 @@ export const createBatchedTransport = (
         return
       }
       if (options?.immediate) {
+        const purgeCountAtSend = purgeCount
         try {
           const res = await inner.send(event)
           reportDropped(res, [event])
         } catch (err) {
           if (isPermanentError(err)) {
             log.error('Permanent error sending event, dropping:', err)
+            return
+          }
+          // This event is in no queue while it is being sent, so the purge could not reach it.
+          if (purgeCount !== purgeCountAtSend) {
+            log.warn(
+              'Transient error sending event; the queue was cleared while it was in flight, so it was dropped:',
+              err,
+            )
             return
           }
           storageFor(event).push(event)

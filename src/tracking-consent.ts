@@ -11,8 +11,10 @@ import { makeStorageKey, safeStringify } from './utils.js'
  * alongside: maintained separately, `isConsent` still compiled against the old union while
  * advertising `value is TrackingConsent`, so a newly added state was un-settable and reported as
  * invalid input.
+ *
+ * Most permissive first: storedWithdrawal() compares positions.
  */
-const CONSENT_STATES = ['granted', 'denied', 'cookieless'] as const
+const CONSENT_STATES = ['granted', 'cookieless', 'denied'] as const
 
 export type TrackingConsent = (typeof CONSENT_STATES)[number]
 
@@ -44,7 +46,10 @@ export interface TrackingConsentConfig {
    * cookieless knowledge of its own. `setTrackingConsent('denied')` always means literally denied.
    */
   readonly onReject?: RejectConsent | undefined
-  /** Persist opt in/out and restore any persisted value on construction (i.e. on the next init()). Defaults to false. */
+  /**
+   * Persist opt in/out and restore any persisted value on construction (i.e. on the next init()).
+   * Other open tabs also take over a stricter choice from it. Defaults to false.
+   */
   readonly persist?: boolean | undefined
   /**
    * Honor the browser's Global Privacy Control signal, resolving it to `onReject`. Defaults to
@@ -213,8 +218,9 @@ export const createTrackingConsent = (
   // Outranks the config seed — GPC is the user's own standing choice, not the integrator's
   // placeholder — but not a choice made on this site, which is more specific and restores below.
   let gpcApplied = false
-  // What the device currently holds, so write() can tell a genuine change of mind (restart the
-  // retention window) from a re-assert of the same choice (leave it running).
+  // What this page last read or wrote, so write() can tell a genuine change of mind (restart the
+  // retention window) from a re-assert of the same choice (leave it running), and storedWithdrawal()
+  // a record another tab has changed.
   let persistedValue: TrackingConsent | null = null
   if (respectGpc && isGpcEnabled()) {
     status = rejectState
@@ -230,7 +236,7 @@ export const createTrackingConsent = (
     }
   }
   if (store) {
-    // getItemOrLegacy, the only call site: a pre-envelope build persisted this record as a bare
+    // getItemOrLegacy, only ever for this record: a pre-envelope build persisted it as a bare
     // string, which the envelope migration reads as undecodable and deletes. For identifiers that
     // is the designed outcome (they self-heal), but this key records a *refusal* — deleted unread,
     // a user who clicked Reject on the old build came back on the config seed. It hands the bare
@@ -260,6 +266,11 @@ export const createTrackingConsent = (
   // caller asking "did the opt-out stick?" needs the per-call answer.
   const write = (value: TrackingConsent): boolean => {
     if (!persist) {
+      return true
+    }
+    // Written again, a choice taken over from another tab could overwrite a newer one made there.
+    if (store?.getItem(storageKey) === value) {
+      persistedValue = value
       return true
     }
     // The new value first, the window restart second: this is the one write that must not fail
@@ -318,7 +329,27 @@ export const createTrackingConsent = (
     return write(value)
   }
 
+  /**
+   * A stricter choice recorded since this page last read or wrote the record, by another tab or
+   * subdomain; null when there is none. A grant made elsewhere waits for the next init().
+   * @see docs/design-notes/tracking-consent.md#stored-withdrawal
+   */
+  const storedWithdrawal = (): TrackingConsent | null => {
+    if (!store || status === 'denied') {
+      return null
+    }
+    const stored = store.getItemOrLegacy(storageKey)
+    // A record that has not changed is no news: it must not undo a choice this page failed to persist.
+    if (!isConsent(stored) || stored === persistedValue) {
+      return null
+    }
+    persistedValue = stored
+    return CONSENT_STATES.indexOf(stored) > CONSENT_STATES.indexOf(status) ? stored : null
+  }
+
   return {
+    storageKey,
+    storedWithdrawal,
     getConsent: (): TrackingConsent => status,
     /**
      * Whether the resolved state is a durable record of the user's own choice rather than the

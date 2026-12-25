@@ -22,8 +22,18 @@ const { sendBatch, send, beacon, acceptAll } = vi.hoisted(() => {
 })
 vi.mock('./transport.js', () => ({ createTransport: () => ({ send, sendBatch, beacon }) }))
 
-const { init, track, destroy, setTrackingConsent, optOutTracking, optInTracking, reset, getTrackingConsent } =
-  await import('./pug.js')
+const {
+  init,
+  track,
+  identify,
+  destroy,
+  setAutoCapture,
+  setTrackingConsent,
+  optOutTracking,
+  optInTracking,
+  reset,
+  getTrackingConsent,
+} = await import('./pug.js')
 const { rotate } = await import('./session.js')
 
 /**
@@ -102,6 +112,7 @@ afterEach(() => {
   vi.useRealTimers()
   destroy()
   vi.restoreAllMocks()
+  vi.unstubAllGlobals()
   // clearAllMocks() resets recorded calls but NOT implementations, so a mockRejectedValue set by one
   // test would silently follow every later one. Put the wire back to its default explicitly.
   sendBatch.mockImplementation(acceptAll)
@@ -562,6 +573,166 @@ describe('cookieless storage silence', () => {
     // a regression that stopped persisting identity under granted consent left the canary green.
     expect(localStorage.getItem(makeStorageKey('proj-control', 'session'))).not.toBeNull()
     expect(localStorage.getItem(makeStorageKey('proj-control', 'profile'))).not.toBeNull()
+  })
+})
+
+describe('consent withdrawn in another tab', () => {
+  const consentKey = (p: string) => makeStorageKey(p, 'consent')
+
+  const openGranted = (p: string) => {
+    vi.useFakeTimers()
+    init(p, { apiKey: 'k', autoCapture: false, trackingConsent: { initial: 'granted', persist: true } })
+  }
+
+  // What the other tab's SDK does to the storage both share: it records the choice, then clears identity.
+  const withdrawElsewhere = (p: string, choice: 'cookieless' | 'denied') => {
+    localStorage.setItem(consentKey(p), persisted(choice))
+    for (const key of storedKeys().filter(k => k !== consentKey(p))) {
+      localStorage.removeItem(key)
+    }
+  }
+
+  const deliverStorageEvent = (p: string) =>
+    window.dispatchEvent(new StorageEvent('storage', { key: consentKey(p), newValue: 'x' }))
+
+  const delivered = () =>
+    [...sendBatch.mock.calls, ...beacon.mock.calls].flatMap(
+      call =>
+        (call as unknown as [Array<{ kind: string; cookieless: boolean; sessionId: string; distinctId: string }>])[0],
+    )
+
+  // No storage event, as on another subdomain.
+  it('stops at the next event and stores nothing again', async () => {
+    const p = 'proj-elsewhere-denied'
+    openGranted(p)
+    track('before')
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(delivered().map(e => e.kind)).toEqual(['before'])
+
+    withdrawElsewhere(p, 'denied')
+    track('after')
+    await vi.advanceTimersByTimeAsync(10_000)
+
+    expect(delivered().map(e => e.kind)).toEqual(['before'])
+    expect(getTrackingConsent()).toBe('denied')
+    expect(storedKeys()).toEqual([consentKey(p)])
+  })
+
+  it('goes on without identity after a cookieless choice', async () => {
+    const p = 'proj-elsewhere-cookieless'
+    openGranted(p)
+    withdrawElsewhere(p, 'cookieless')
+    track('after')
+    await vi.advanceTimersByTimeAsync(10_000)
+
+    expect(delivered()).toMatchObject([{ kind: 'after', cookieless: true, sessionId: '', distinctId: '' }])
+    expect(storedKeys()).toEqual([consentKey(p)])
+  })
+
+  it('drops the events it has queued as soon as the storage event arrives', async () => {
+    const p = 'proj-elsewhere-queued'
+    openGranted(p)
+    track('queued')
+    withdrawElsewhere(p, 'denied')
+    deliverStorageEvent(p)
+    expect(getTrackingConsent()).toBe('denied')
+
+    window.dispatchEvent(new Event('pagehide'))
+    await vi.advanceTimersByTimeAsync(10_000)
+
+    expect(delivered()).toEqual([])
+    expect(storedKeys()).toEqual([consentKey(p)])
+  })
+
+  it('reset() neither sends the queue nor stores a new session', () => {
+    const p = 'proj-elsewhere-reset'
+    openGranted(p)
+    track('queued')
+    withdrawElsewhere(p, 'denied')
+
+    expect(reset()).toBe(true)
+
+    expect(delivered()).toEqual([])
+    expect(storedKeys()).toEqual([consentKey(p)])
+  })
+
+  it('identify() sends nothing', async () => {
+    const p = 'proj-elsewhere-identify'
+    const fetchSpy = vi.fn()
+    vi.stubGlobal('fetch', fetchSpy)
+    openGranted(p)
+    withdrawElsewhere(p, 'denied')
+
+    await identify('user-1')
+
+    expect(fetchSpy).not.toHaveBeenCalled()
+    expect(storedKeys()).toEqual([consentKey(p)])
+  })
+
+  it('setAutoCapture() attaches nothing', () => {
+    const p = 'proj-elsewhere-autocapture'
+    openGranted(p)
+    withdrawElsewhere(p, 'denied')
+    const addListener = vi.spyOn(window, 'addEventListener')
+
+    setAutoCapture({ pageView: true, click: true })
+
+    expect(addListener).not.toHaveBeenCalled()
+  })
+
+  it('leaves a grant made elsewhere for the next init()', async () => {
+    const p = 'proj-elsewhere-grant'
+    vi.useFakeTimers()
+    init(p, { apiKey: 'k', autoCapture: false, trackingConsent: { persist: true } })
+    localStorage.setItem(consentKey(p), persisted('granted'))
+    deliverStorageEvent(p)
+    track('after')
+    await vi.advanceTimersByTimeAsync(10_000)
+
+    expect(getTrackingConsent()).toBe('cookieless')
+    expect(delivered()).toMatchObject([{ kind: 'after', cookieless: true }])
+  })
+
+  it('detaches its storage listener on destroy()', () => {
+    const addListener = vi.spyOn(window, 'addEventListener')
+    const removeListener = vi.spyOn(window, 'removeEventListener')
+    openGranted('proj-elsewhere-destroy')
+    const listener = addListener.mock.calls.find(([type]) => type === 'storage')?.[1]
+    expect(listener).toBeTypeOf('function')
+
+    destroy()
+
+    expect(removeListener).toHaveBeenCalledWith('storage', listener)
+  })
+})
+
+describe('identify() in flight during an opt-out', () => {
+  const identifyAndThen = async (p: string, during: () => void) => {
+    let answer: () => void = () => {}
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        () =>
+          new Promise(resolve => {
+            answer = () => resolve(new Response(new Uint8Array(), { headers: { 'content-type': 'application/proto' } }))
+          }),
+      ),
+    )
+    init(p, { apiKey: 'k', autoCapture: false, trackingConsent: 'granted' })
+    const identifying = identify('user-1')
+    during()
+    answer()
+    await identifying
+    return storedValue(localStorage.getItem(makeStorageKey(p, 'external_id')))
+  }
+
+  it('leaves the user off the device', async () => {
+    expect(await identifyAndThen('proj-identify-optout', () => optOutTracking())).toBeNull()
+    expect(storedKeys()).toEqual([])
+  })
+
+  it('stores the user when nothing happened meanwhile (control)', async () => {
+    expect(await identifyAndThen('proj-identify-control', () => {})).toBe('user-1')
   })
 })
 

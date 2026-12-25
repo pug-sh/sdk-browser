@@ -47,22 +47,34 @@ consent before reaching it.
 
 ## `onConsentGranted()`
 
-Called by `setTrackingConsent` when entering `'granted'`. Re-arms the tab registry that
-`configureSession` skipped while consent withheld it, **without** re-running the "all tabs closed →
-rotate" heuristic — this tab is demonstrably alive, and running it would rotate a live session.
-
-Without this the heuristic stayed dead for the page's life, and under the README's recommended
-consent-first flow — `init()` before the banner is answered — it never armed at all.
+Called by `setTrackingConsent` when entering `'granted'`. Arms the tab registry that `configureSession`
+skipped while consent withheld it. In the README's consent-first flow, where `init()` runs before the
+banner is answered, the registry would otherwise never be armed.
 
 ## The tab registry
 
-Per-tab heartbeats driving "all tabs closed → rotate on next init". Stays on raw `localStorage` and is
-**skipped when `store.crossSubdomain` is true**: tab liveness is origin-local, so with a shared session
-an `init()` on one subdomain with no live tabs there would wrongly rotate a session still active on a
-sibling. In that mode sessions end by idle/max timeout only.
+Which tabs of this origin are open: one timestamp per tab, renewed while the tab tracks events and removed
+on `pagehide`. Stays on raw `localStorage` and is **skipped when `store.crossSubdomain` is true**: tab
+liveness is origin-local, so it says nothing about a session shared across subdomains.
 
-Also skipped while consent is not fully granted (it is a device write), and re-armed by
+Also skipped while consent is not fully granted (it is a device write), and armed by
 `onConsentGranted()` if consent arrives mid-page.
+
+Nothing reads it today. It stays for #113, which has to know whether the tab that left an `identify()`
+waiting is still open.
+
+### Sessions must not depend on it
+
+A session ends after the idle timeout or the maximum length, in every storage mode.
+
+Up to 0.1.13, `init()` also ended it when no other tab was registered, so that a visitor who had closed the
+browser came back to a new session. But `pagehide` fires on every navigation, not only when a tab closes.
+With one tab open the registry was therefore empty at every page load, and each page view became a session
+of its own. In Chromium, five page loads in one tab gave five session IDs, and one with a second tab open.
+
+A marker in `sessionStorage` could tell a page load from a reopened browser. It was not worth adding: the
+idle timeout already ends the session of a visitor who left, so the rule could only split the session of one
+who closes the browser and is back within 30 minutes. That session now continues.
 
 ---
 

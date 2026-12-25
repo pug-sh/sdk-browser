@@ -330,13 +330,24 @@ describe('destroySession', () => {
 })
 
 describe('tab detection', () => {
-  it('rotates session when all tabs were closed', () => {
+  // pagehide drops this tab from the registry, so a lone tab looks closed between any two page loads.
+  // A rule that ended the session on that gave every page view a session of its own.
+  it('keeps the session across a page load with no other tab open', () => {
     const id1 = resolveSessionId()
-    mockStorage.removeItem(TABS_KEY)
+    window.dispatchEvent(new Event('pagehide'))
+    expect(JSON.parse(mockStorage.getItem(TABS_KEY)!)).toEqual({})
     destroySession()
     configureSession(PROJECT_ID, undefined, undefined, GRANTED)
-    const id2 = resolveSessionId()
-    expect(id2).not.toBe(id1)
+    expect(resolveSessionId()).toBe(id1)
+  })
+
+  it('starts a new session when the page loads after the idle timeout', () => {
+    const id1 = resolveSessionId()
+    window.dispatchEvent(new Event('pagehide'))
+    destroySession()
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 31 * 60 * 1000)
+    configureSession(PROJECT_ID, undefined, undefined, GRANTED)
+    expect(resolveSessionId()).not.toBe(id1)
   })
 
   it('does not rotate when another tab is alive', () => {
@@ -357,15 +368,13 @@ describe('tab detection', () => {
 
   it('prunes stale tabs older than idle timeout', () => {
     const now = Date.now()
-    mockStorage.setItem(
-      SESSION_KEY,
-      persisted(JSON.stringify({ sessionId: 'old-session', deviceId: 'dev-1', startTime: now, lastActivityTime: now })),
-    )
-    mockStorage.setItem(TABS_KEY, JSON.stringify({ 'stale-tab': now - 31 * 60 * 1000 }))
     destroySession()
+    mockStorage.setItem(TABS_KEY, JSON.stringify({ 'stale-tab': now - 31 * 60 * 1000, 'live-tab': now - 60_000 }))
     configureSession(PROJECT_ID, undefined, undefined, GRANTED)
-    const id = resolveSessionId()
-    expect(id).not.toBe('old-session')
+    const tabs = Object.keys(JSON.parse(mockStorage.getItem(TABS_KEY)!))
+    expect(tabs).toContain('live-tab')
+    expect(tabs).not.toContain('stale-tab')
+    expect(tabs).toHaveLength(2)
   })
 
   it('registers pagehide listener', () => {
@@ -448,22 +457,12 @@ describe('cross-subdomain sessions', () => {
     expect(spy).not.toHaveBeenCalledWith('pagehide', expect.any(Function))
   })
 
-  it('continues a session started on a sibling subdomain even with no local tabs', () => {
+  it.each([true, false])('continues a stored session with no tab registered (crossSubdomain: %s)', crossSubdomain => {
     destroySession()
-    const store = createFakeStore(true)
-    seedSession(store, 'shared-session')
-    // No tabs registry entries exist for this origin — under origin-scoped rules this
-    // would rotate; with a cross-subdomain session it must not.
+    const store = createFakeStore(crossSubdomain)
+    seedSession(store, 'stored-session')
     configureSession(PROJECT_ID, undefined, store, GRANTED)
-    expect(resolveSessionId()).toBe('shared-session')
-  })
-
-  it('still rotates on all-tabs-closed when the provided store is origin-scoped', () => {
-    destroySession()
-    const store = createFakeStore(false)
-    seedSession(store, 'old-session')
-    configureSession(PROJECT_ID, undefined, store, GRANTED)
-    expect(resolveSessionId()).not.toBe('old-session')
+    expect(resolveSessionId()).toBe('stored-session')
   })
 
   // A store whose writes are counted, so we can assert how often the session is persisted.

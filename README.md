@@ -128,6 +128,8 @@ Tracking consent starts at `'cookieless'` by default: events flow, but the SDK w
 
 `persist: true` is recommended for consent-first flows. Once a visitor has actually made a choice, that recorded choice is what `init()` resolves, so if it is no longer `'granted'`, `init()` clears identity left over from an earlier consented visit. It leaves stored **identity** alone when the state came from your `initial` seed rather than from a stored choice, in either direction: adding a `'denied'` default to an existing site does not delete your existing visitors' identities, and a placeholder `'denied'` corrected by a later `optInTracking()` does not mint a new identity on every page load. (Queued events from a prior visit are still dropped unsent on any non-granted init, seed or not; see the [breaking-changes note](#v010-breaking-changes).)
 
+It also keeps open tabs in step. When a visitor withdraws consent in one tab, the site's other open tabs follow at once and, with `crossSubdomainTracking`, a page open on another subdomain follows at its next event. New consent reaches other tabs at their next page load. Without `persist: true` there is no stored choice for them to see, so each open tab has to be told itself.
+
 ```ts
 import { init, optInTracking, optOutTracking, setAutoCapture } from '@pug-sh/browser'
 
@@ -154,6 +156,7 @@ optOutTracking()
 | `apiKey` | `string` | | **Required.** API key. |
 | `endpoint` | `string` | `https://api.pugs.dev` | Backend base URL. |
 | `batch` | `BatchOptions` | | Batching overrides (`maxSize`, `maxWaitMs`, `maxQueueSize`). |
+| `session` | `SessionConfig` | | When a session ends: `idleTimeoutMinutes` after the last event (default 30), or `maxSessionMinutes` after it began (default 1440, a day). Closing the tab or the browser does not end it. |
 | `debug` | `boolean` | `false` | Logs internal activity (each event tracked, plus the consent-denied and `dryRun` drops) to `console.debug`. Turn it on when events aren't arriving. Warnings and errors are always logged regardless, so this can only widen what you see. See [Debugging](#debugging). |
 | `dryRun` | `boolean` | `false` | Builds events as normal but never sends them. Does not change consent, or what `isTrackingEnabled()` reports. |
 | `excludeAutomatedBrowsers` | `boolean` | `false` | Send nothing from browsers driven by automation (Playwright, Puppeteer, Selenium, headless Chrome). See [Automated browsers](#automated-browsers). |
@@ -182,7 +185,7 @@ Detection is `navigator.webdriver`, plus the `HeadlessChrome` token in the user 
 
 #### Cross-subdomain tracking
 
-With `crossSubdomainTracking: true`, identity is written to a first-party cookie on the registrable domain (e.g. `.example.com`), auto-discovered with a write-probe. It degrades to a host-only cookie on localhost and IP hosts, and to `localStorage` when cookies are blocked; cookies set from HTTPS carry `Secure`, so identity is shared only among HTTPS subdomains. Sessions end by idle/max timeout only; the "rotate when all tabs closed" heuristic is origin-scoped and is disabled in this mode.
+With `crossSubdomainTracking: true`, identity is written to a first-party cookie on the registrable domain (e.g. `.example.com`), auto-discovered with a write-probe. It degrades to a host-only cookie on localhost and IP hosts, and to `localStorage` when cookies are blocked; cookies set from HTTPS carry `Secure`, so identity is shared only among HTTPS subdomains.
 
 **Warning:** on a custom multi-tenant domain not on the [Public Suffix List](https://publicsuffix.org/) (e.g. `a.myplatform.com` and `b.myplatform.com` as separate tenants), the write-probe returns the shared `myplatform.com`, letting sibling tenants read each other's identity; pin an explicit `{ domain }` there.
 

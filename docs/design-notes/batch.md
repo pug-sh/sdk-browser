@@ -239,6 +239,14 @@ page.
 The page-hide failure paths `sync()` the debounce to disk before reporting, so "remain in the persisted
 queue" is true for the freshest events.
 
+### An immediate event that fails after a purge
+
+`track(kind, props, { immediate: true })` sends its event past the queues, so a `purgeQueue()` during the
+request cannot reach it. When the request then failed, the event was queued for a retry and sent after all,
+even after an opt-out. It now checks `purgeCount` like the page-hide flush, and is dropped with a warning.
+
+`destroy()` is not a purge: consented events in flight when it runs are kept for the next `init()`.
+
 ## Error classification
 
 Permanent: non-`RpcError`, or `RpcError` with gRPC codes 3/5/6/7/9/12/16. Transient: retry via

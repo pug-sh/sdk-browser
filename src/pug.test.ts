@@ -695,6 +695,33 @@ describe('identify', () => {
     expect(markIdentified).not.toHaveBeenCalled()
   })
 
+  // The answer belongs to an identity that is gone by then: stored, it would bring the user back onto
+  // the device, and the next person on it would inherit them.
+  it.each<[string, (pug: Awaited<ReturnType<typeof importPug>>) => void]>([
+    ['an opt-out', pug => pug.optOutTracking()],
+    ['an opt-out and a new opt-in', pug => [pug.optOutTracking(), pug.optInTracking()]],
+    ['reset()', pug => pug.reset()],
+    ['destroy()', pug => pug.destroy()],
+  ])('does not mark the user identified after %s during the request', async (_name, clear) => {
+    let answer: () => void = () => {}
+    unaryCallSpy.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          answer = () => resolve({})
+        }),
+    )
+    const pug = await importPug()
+    pug.init('project-id', { apiKey: 'api-key', autoCapture: false, trackingConsent: 'granted' })
+
+    const identifying = pug.identify('user-1')
+    clear(pug)
+    answer()
+    await identifying
+
+    expect(unaryCallSpy).toHaveBeenCalledOnce()
+    expect(markIdentified).not.toHaveBeenCalled()
+  })
+
   it('does not leak the externalId (PII) into logs when identify throws unexpectedly', async () => {
     const PII = 'user@example.com'
     // Force the outer catch: getAnonymousId (called while building the request on first identify)

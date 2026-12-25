@@ -94,18 +94,16 @@ export const configureSession = (
     }
   }
 
-  armTabRegistry({ detectClosedTabs: true })
+  armTabRegistry()
 }
 
 /**
  * Registers this tab in the origin-local liveness registry and attaches the pagehide reaper.
- * `detectClosedTabs` runs the "no live tabs survived → rotate" heuristic, which only makes sense at
- * init() — on a mid-page re-grant this tab is demonstrably alive, so running it would rotate a live
- * session.
+ * Sessions must not depend on it: a lone tab looks closed between any two page loads.
+ * @see docs/design-notes/session.md#the-tab-registry
  */
-const armTabRegistry = ({ detectClosedTabs }: { detectClosedTabs: boolean }): void => {
-  // Tab liveness is origin-local, so with a shared session an init on one subdomain with no live
-  // tabs there would rotate a session still active on a sibling. Idle/max timeout only in that mode.
+const armTabRegistry = (): void => {
+  // Tab liveness is origin-local, so it says nothing about a session shared across subdomains.
   if (store?.crossSubdomain) {
     return
   }
@@ -124,8 +122,7 @@ const armTabRegistry = ({ detectClosedTabs }: { detectClosedTabs: boolean }): vo
   tabsKey = makeStorageKey(sessionProjectId, 'tabs')
   tabId = Math.random().toString(36).slice(2)
 
-  // Per-tab timestamps in localStorage, pruned on init. If none survive, all tabs were closed →
-  // rotate. Self-heals from crashed tabs, since stale entries are pruned automatically.
+  // Per-tab timestamps in localStorage. Self-heals from crashed tabs: stale entries are pruned here.
   if (tabsStorage) {
     try {
       let tabs: Record<string, number> = {}
@@ -143,17 +140,9 @@ const armTabRegistry = ({ detectClosedTabs }: { detectClosedTabs: boolean }): vo
         }
       }
 
-      const allTabsWereClosed = Object.keys(alive).length === 0
       alive[tabId] = now
       lastHeartbeat = now
       tabsStorage.setItem(tabsKey, JSON.stringify(alive))
-
-      if (detectClosedTabs && allTabsWereClosed) {
-        const existing = read()
-        if (existing) {
-          rotate()
-        }
-      }
 
       onPageHide = () => {
         try {
@@ -220,15 +209,14 @@ const releaseTabRegistry = ({ purge }: { purge: boolean }): boolean => {
 }
 
 /**
- * Re-arms the tab registry after consent is granted mid-page. Called by setTrackingConsent() —
- * without it the liveness heuristic stays dead for the rest of the page's life, and the README's
- * recommended consent-first flow (init() before the banner is answered) never arms it at all.
+ * Arms the tab registry after consent is granted mid-page. Called by setTrackingConsent(): in the
+ * README's consent-first flow, init() runs before the banner is answered and skips it.
  */
 export const onConsentGranted = (): void => {
   if (!config.storageKey) {
     return
   }
-  armTabRegistry({ detectClosedTabs: false })
+  armTabRegistry()
 }
 
 const read = (): StoredState | null => {

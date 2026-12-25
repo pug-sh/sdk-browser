@@ -683,6 +683,54 @@ describe('cookieless loss reporting and flush fairness', () => {
   })
 })
 
+describe('an immediate event that fails while the queues are purged', () => {
+  const failLater = () => {
+    let fail: () => void = () => {}
+    send.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          fail = () => reject(new RpcError('down', GrpcCode.Unavailable))
+        }),
+    )
+    return () => fail()
+  }
+
+  // Held outside the queues while it is sent, so neither an opt-out nor a logout can purge it.
+  it.each([
+    ['an opt-out', false],
+    ['reset()', true],
+  ])('is dropped after %s instead of returning to the queue', async (_name, sendFirst) => {
+    const warnSpy = vi.spyOn(log, 'warn').mockImplementation(() => {})
+    const fail = failLater()
+    const project = freshProject()
+    const t = createBatchedTransport(ENDPOINT, KEY, project, { maxSize: 10, maxWaitMs: 50 })
+
+    const sending = t.send(evt('a'), { immediate: true })
+    t.purgeQueue({ send: sendFirst })
+    fail()
+    await sending
+    await vi.advanceTimersByTimeAsync(1500)
+
+    expect(sendBatch).not.toHaveBeenCalled()
+    expect(localStorage.getItem(makeStorageKey(project, 'queue'))).toBeNull()
+    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('so it was dropped'), expect.any(RpcError))
+    warnSpy.mockRestore()
+  })
+
+  it('is queued again when nothing was purged', async () => {
+    const fail = failLater()
+    sendBatch.mockResolvedValue(okResponse(1))
+    const t = createBatchedTransport(ENDPOINT, KEY, freshProject(), { maxSize: 10, maxWaitMs: 50 })
+
+    const sending = t.send(evt('a'), { immediate: true })
+    fail()
+    await sending
+    await vi.advanceTimersByTimeAsync(50)
+
+    expect(sendBatch).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('a beacon that fails after the browser accepted it', () => {
   const consentedEvt = (id: string): Event =>
     create(EventSchema, { eventId: id, kind: 'k', sessionId: 's', distinctId: 'd' })
