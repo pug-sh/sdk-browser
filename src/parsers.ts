@@ -11,6 +11,18 @@ interface UserAgentProps {
 
 let cachedHighEntropy: { osVersion?: string; device?: string } | null = null
 
+// Windows reports its UniversalApiContract version here: 13 and up is Windows 11, 1 to 10 is Windows 10.
+const osVersionFromHints = (platform: string, platformVersion: string | undefined) => {
+  if (platform !== 'Windows' || !platformVersion) {
+    return platformVersion
+  }
+  const major = Number.parseInt(platformVersion, 10)
+  if (major >= 13) {
+    return '11'
+  }
+  return major >= 1 ? '10' : undefined
+}
+
 export const initUserAgentData = () => {
   cachedHighEntropy = null
   const uad = navigator.userAgentData
@@ -22,8 +34,9 @@ export const initUserAgentData = () => {
     .getHighEntropyValues(['platformVersion', 'model'])
     .then(values => {
       cachedHighEntropy = {}
-      if (values.platformVersion) {
-        cachedHighEntropy.osVersion = values.platformVersion
+      const osVersion = osVersionFromHints(uad.platform, values.platformVersion)
+      if (osVersion) {
+        cachedHighEntropy.osVersion = osVersion
       }
       if (values.model) {
         cachedHighEntropy.device = values.model

@@ -326,6 +326,7 @@ the page-hide flush requeues on it unless a purge ran since. See the
   events may lack `$osVersion`/`$device`.
 - `parseUserAgentData()`: low-entropy props read directly; high-entropy from the cache. `{}` on
   Firefox/Safari.
+- Windows reports an API contract version as its `platformVersion`, so `$osVersion` maps it to `10` or `11`.
 - `$browser` picks from `brands` by name, never by position: Chromium shuffles that list and keys
   its GREASE entry to the major version. Engine loses to a specific brand; ties go to the longest.
 - `parseUtmParams(search)`: only UTM params present with non-empty values.
