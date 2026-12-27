@@ -2,7 +2,7 @@
 
 # Well-known events
 
-The Pug Web SDK ships **119 well-known event names** with typed, autocompleted
+The Pug Web SDK ships **120 well-known event names** with typed, autocompleted
 properties: pass one of these strings to `track()` and your editor completes and type-checks the
 payload. Any other string is accepted as a **custom** event.
 
@@ -15,6 +15,12 @@ and sent as custom properties.
 `>0` / `≥0` / `0–10` = numeric range · `ISO-4217` = 3-letter uppercase currency code · `≥0s` =
 non-negative duration · `Duration` = `{ seconds, nanos }` with a `bigint` `seconds`, e.g.
 `{ seconds: 12n, nanos: 500_000_000 }`.
+
+## Ad
+
+| Event | Properties |
+| --- | --- |
+| `ad_impression` | `amount` number ≥0 · `currency` string ISO-4217 · `source` string · `format` string · `unit` string · `placement` string |
 
 ## API
 

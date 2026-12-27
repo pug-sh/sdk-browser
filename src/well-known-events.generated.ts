@@ -9,6 +9,9 @@
 
 /* eslint-disable */
 import type {
+  AdImpressionPropertiesSchema,
+} from './gen/common/events/v1/ad_events_pb.js'
+import type {
   ApiKeyCreatedPropertiesSchema,
   ApiKeyRevokedPropertiesSchema,
 } from './gen/common/events/v1/api_events_pb.js'
@@ -165,6 +168,7 @@ import type {
 } from './gen/common/events/v1/workspace_events_pb.js'
 
 export type WellKnownSchemaMap = {
+  ad_impression: typeof AdImpressionPropertiesSchema,
   add_to_cart: typeof AddToCartPropertiesSchema,
   api_key_created: typeof ApiKeyCreatedPropertiesSchema,
   api_key_revoked: typeof ApiKeyRevokedPropertiesSchema,
