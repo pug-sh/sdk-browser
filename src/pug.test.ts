@@ -862,11 +862,11 @@ describe('endpoint and device-read hygiene', () => {
     expect(scrubUrl('https://x.com/?token=abc')).toBe('https://x.com/?token=abc')
   })
 
-  it('warns and keeps the default list when redactUrlParams is empty', async () => {
+  it.each([[[]], [['']], [['', ' ']]])('warns and keeps the default list when redactUrlParams is %j', async list => {
     // An empty list matches nothing, so it silently disables redaction exactly like `false` — and
     // `userList.filter(...)` coming up empty is how you reach it without meaning to.
     const { init } = await importPug()
-    init('project-id', { apiKey: 'api-key', autoCapture: false, redactUrlParams: [] })
+    init('project-id', { apiKey: 'api-key', autoCapture: false, redactUrlParams: list })
     expect(logSpies.warn).toHaveBeenCalledWith(expect.stringContaining('redactUrlParams is empty'))
     expect(scrubUrl('https://x.com/?token=abc')).toBe('https://x.com/?token=redacted')
   })

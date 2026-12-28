@@ -140,6 +140,10 @@ dropping every event**.
 it receives values with known-sensitive query/fragment params already redacted. Structural masking
 (IDs in paths, whole URLs) remains its job — the migration cost of dropping `sanitizeUrl`.
 
+The `$utm*` properties are read from the scrubbed query as well. A mailer that appends its param to a link
+with UTMs makes `?utm_campaign=spring?token=T`, where the token is part of the campaign, so scrubbing `$url`
+alone would still send it in `$utmCampaign`.
+
 ---
 
 ## `$pageTitle` rides `page_view` only

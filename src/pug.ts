@@ -158,14 +158,14 @@ export interface InitOptions {
    */
   readonly maxAgeDays?: number | undefined
   /**
-   * Query and fragment params whose values are replaced with `redacted` in `$url`, `$referrer` and a
-   * form's `action`. Defaults to a built-in list of credentials and direct identifiers (`token`,
-   * `access_token`, `code`, `email`, `password`, …) plus any param ending in `_token`, which covers
-   * framework reset-link names like `reset_password_token`. Pass an array to replace that list
-   * (matched case-insensitively by exact name — the `_token` suffix rule rides the default list and
-   * never a replacement), or
-   * `false` to disable redaction and capture URLs verbatim. An empty array warns and keeps the
-   * default list — it would otherwise disable redaction exactly like `false`, but silently.
+   * Query and fragment params whose values are replaced with `redacted` in `$url`, `$referrer`,
+   * `$utm*` and a form's `action`. Defaults to a built-in list of credentials and direct identifiers
+   * (`token`, `email`, `password`, …), most of which match at the end of a longer name too, such as
+   * `resetToken` or `user[email]`. `code` and `auth` match only as the whole name, so `reset_code` is
+   * sent. The README has the full list. Pass an array to replace it (matched case-insensitively by
+   * exact name), or `false` to disable redaction and capture URLs verbatim. An empty array warns and
+   * keeps the default list, because it would otherwise disable redaction exactly like `false`, but
+   * silently.
    *
    * Applied before `beforeSend`, so a hook can still mask more.
    */
@@ -173,8 +173,8 @@ export interface InitOptions {
   /**
    * Redacts, rewrites or drops each event before it is sent. Mutate `autoProperties` /
    * `customProperties` in place and return the event, `null` to drop it, or nothing at all.
-   * `$url`, `$referrer` and a form's `action` arrive with `redactUrlParams` already applied; any
-   * further masking (path segments, whole URLs) is this hook's job.
+   * `$url`, `$referrer`, `$utm*` and a form's `action` arrive with `redactUrlParams` already applied;
+   * any further masking (path segments, whole URLs) is this hook's job.
    *
    * Runs synchronously on every event, so keep it cheap. Fails closed: a throw, a malformed return
    * or a non-function value drops the event (or every event) rather than sending it unredacted.
@@ -240,7 +240,8 @@ const resolveRedactUrlParams = (params: unknown): readonly string[] | false | un
   }
   // An empty list matches nothing, so it disables redaction exactly like `false` but silently —
   // and `userList.filter(...)` coming up empty reaches it without anyone meaning to.
-  if (params.length === 0) {
+  // `''.split(',')` gives [''], which does the same.
+  if (params.every(p => p.trim() === '')) {
     log.warn(
       'redactUrlParams is empty, which would disable URL redaction; using the default list. Pass `false` to disable it deliberately.',
     )

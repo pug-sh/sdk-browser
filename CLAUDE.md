@@ -232,8 +232,8 @@ Queue storages share a two-phase lock/commit/rollback protocol. `lock(n)` reserv
 
 - `identity` is the `EventIdentity` union; "cookieless with ids" is unrepresentable.
 - `beforeSend` is the single privacy hook; it replaced `sanitizeUrl`, which was removed not deprecated.
-- `$url`/`$referrer` (here) and `form.action` (in `form.ts`) pass through `scrubUrl` **before** the
-  hook.
+- `$url`/`$referrer`, the query `$utm*` is read from (here) and `form.action` (in `form.ts`) pass
+  through `scrubUrl` **before** the hook.
 - `$pageTitle` is sent on `page_view` only.
 - `sessionId`/`distinctId` are top-level `Event` fields, not properties, and are not exposed to the
   hook.
