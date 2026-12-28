@@ -81,9 +81,9 @@ const REDACTED_WHOLE_NAME = /^(?:auth(?:orization)?|(?:oob)?code)$/
 // A journal's number ends in ssn too. Only as a word of its own, because an apissn is an api_ssn.
 const ISSN = /(?:[^a-zA-Z]|[a-z](?=[A-Z]))[eEpP]?(?:[iI]ssn|ISSN)[^a-zA-Z]*$/
 
-// The end of the text before a param's `=`. Its name can hold a `/` or `;`, as api%2Fkey does, but in a route or
-// after a `;` only the last part is the name.
-const FULL_NAME = /[?&#](?!\/)[^?&#=]*$/
+// The end of the text before a param's `=`. Its name can hold a `/`, as api%2Fkey does, but in a route or after a
+// `;` only the last part is the name.
+const FULL_NAME = /[?&#](?!\/)[^?&#;=]*$/
 const LAST_PART = /[?&#;/=][^?&#;/=]*$/
 
 const REDACTED = 'redacted'
@@ -106,7 +106,8 @@ export const configureUrlRedaction = (params?: readonly string[] | false): void 
       ? false
       : !Array.isArray(params) || params.length === 0
         ? undefined
-        : params.map(p => decode(String(p)).toLowerCase())
+        : // As written too: a listed name can hold a literal `%74`.
+          params.flatMap(p => [String(p), decode(String(p))]).map(name => name.toLowerCase())
 }
 
 // Not decodeURIComponent, which throws on a malformed escape. A `+` and a space are one character here, because

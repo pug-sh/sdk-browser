@@ -405,6 +405,9 @@ describe('scrubUrl', () => {
 
   it.each([
     '#/reset-password;step=2',
+    '?password;step=2',
+    '#password;step=2',
+    '?next=%2Fa%3Fpassword%3Bstep%3D2',
     '?next=/reset-password/step=2',
     '?grant=password;lang=en',
     '?next=%2Fa%3Fgrant%3Dpassword;lang=en',
@@ -463,9 +466,9 @@ describe('scrubUrl', () => {
     expect(scrubUrl(`https://x.com/${fragment}`)).toBe(`https://x.com/${expected}`)
   })
 
-  it('redacts a listed name that holds a literal percent escape', () => {
+  it.each(['%2574oken', '%25%37%34oken'])('redacts a listed name that holds a literal percent escape: %s', param => {
     configureUrlRedaction(['%74oken'])
-    expect(scrubUrl('https://x.com/?%2574oken=s3cr3t')).toBe('https://x.com/?%2574oken=redacted')
+    expect(scrubUrl(`https://x.com/?${param}=s3cr3t`)).toBe(`https://x.com/?${param}=redacted`)
   })
 
   it('redacts a listed name that is given percent-encoded', () => {
