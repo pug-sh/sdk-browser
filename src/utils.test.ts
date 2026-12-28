@@ -4,6 +4,7 @@ import {
   decodeStored,
   encodeStored,
   getSafeElementText,
+  getSafeLabel,
   isAutomatedBrowser,
   isCaptureSuppressed,
   isElement,
@@ -682,6 +683,15 @@ describe('getSafeElementText', () => {
 
   it('treats contenteditable with no value as editable', () => {
     expect(getSafeElementText(el('<div contenteditable=""><p id="t">draft</p></div>'), 50)).toBe('')
+  })
+})
+
+describe('getSafeLabel', () => {
+  // The click tracker checks a click's whole path before it asks. This is for a caller that doesn't.
+  it('reads nothing in a region marked data-pug-no-capture', () => {
+    document.body.innerHTML = '<div data-pug-no-capture><button aria-label="Jane Doe"></button></div>'
+    expect(getSafeLabel(document.querySelector('button') as Element, 50)).toBe('')
+    document.body.innerHTML = ''
   })
 })
 

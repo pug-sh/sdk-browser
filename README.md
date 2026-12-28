@@ -383,7 +383,7 @@ This is a floor, not a full masking solution: it cannot know that `/orders/8817`
 
 #### Element text is the element's own text
 
-The click and dead-click trackers capture the clicked element's **own** text (its direct child text nodes), never the text of everything nested inside it. A click on a card reports the card's own label, not the name, email or order total in the elements it wraps:
+The click and dead-click trackers capture the clicked element's **own** text (its direct child text nodes), never the text of everything nested inside it. A click on a card reports the card's own text, not the name, email or order total in the elements it wraps:
 
 ```html
 <!-- Click the row: text is "Open", not "Open jane@example.com 4111 1111 1111 1111". -->
@@ -394,7 +394,30 @@ The click and dead-click trackers capture the clicked element's **own** text (it
 </div>
 ```
 
-Nested text is captured only when that element is itself what the user clicked. `<textarea>` and `contenteditable` regions never report text at all, since their content is whatever the user typed, including clicks that land on an element *inside* an editable region, which is what a rich-text editor's markup produces. An explicit `contenteditable="false"` island inside one is not user input, so its own text is still captured.
+Nested text is captured as `text` only when that element is itself what the user clicked. `<textarea>` and `contenteditable` regions never report text at all, since their content is whatever the user typed, including clicks that land on an element *inside* an editable region, which is what a rich-text editor's markup produces. An explicit `contenteditable="false"` island inside one is not user input, so its own text is still captured.
+
+#### A clicked control is named by its label
+
+An icon has no text of its own, so a click on a link, a button or another control, or on anything inside one, also sends what the control is called, as `label`. That is its `aria-label`, or else its own text, or else the text inside it when that is in one piece, or else the `alt` or `aria-label` of its only image. It is cut to 50 characters, like `text`:
+
+| Click on | `text` | `label` |
+| --- | --- | --- |
+| `<button aria-label="Close"><svg/></button>` | empty | `Close` |
+| `<a href="/"><img alt="Acme home"></a>` | empty | `Acme home` |
+| The icon in `<a href="/docs">Docs <svg/></a>` | empty | `Docs` |
+| The padding of `<a href="/pricing"><span>Pricing</span></a>` | empty | `Pricing` |
+| The padding of a link around a customer's name and email | empty | not sent |
+
+A control is a link, a `<button>`, a `<summary>`, an `<input>` button, or an element with the role `button`, `link`, `tab` or `menuitem`. No `label` is sent for:
+
+- a control around several pieces of text, such as a card, unless it has an `aria-label` or text of its own
+- a checkbox, radio button, switch, dropdown or data grid, because the label can be the visitor's answer. The same goes for a control inside one, a control around a checkbox, radio button or switch, and the buttons beside a dropdown's input, except one with `type="submit"`
+- a link whose `href` reads `redacted` (see below), because its label tends to be the number or address itself
+- a label that holds an email address, a phone or card number (any seven digits or more, unless commas group them), or a date with its year, such as a day in a date picker
+- anything `contenteditable`
+- anything else, such as a `<div>` with a click handler in JavaScript, or a control in a web component's own markup
+
+An address in a label has the same [sensitive params](#sensitive-url-params-are-redacted) redacted as `$url`. A label can still name somebody, as in `aria-label="Message Jane Doe"` or the `alt` of an avatar, or repeat an answer, as on a button that shows the name of the file the visitor chose. Mark such a control with `data-pug-no-capture`, or leave out every label in `beforeSend` with `delete event.customProperties.label`.
 
 #### A clicked link's address is cut short
 
@@ -414,7 +437,7 @@ An invite or chat code in a WhatsApp or Telegram link is redacted the same way, 
 
 #### `data-pug-no-capture`: don't capture element text
 
-Add the `data-pug-no-capture` attribute to any element whose text should not be tracked, for cases the own-text rule doesn't already cover: the sensitive value sits directly in the clickable element. The trackers blank the captured `text` and leave out a link's `href` for that element and everything inside it, while still recording the structural fields (`tag`, `id`, `class`, coordinates) so the interaction is still counted. It also works inside a web component, around a `<slot>` too, unless the component's shadow root is closed.
+Add the `data-pug-no-capture` attribute to any element whose text should not be tracked, for cases the own-text rule doesn't already cover: the sensitive value sits directly in the clickable element. The trackers blank the captured `text` and leave out a link's `href` and a control's `label` for that element and everything inside it, while still recording the structural fields (`tag`, `id`, `class`, coordinates) so the interaction is still counted. It also works inside a web component, around a `<slot>` too, unless the component's shadow root is closed.
 
 ```html
 <!-- The click still counts, but "jane@example.com" is never captured. -->
@@ -427,7 +450,9 @@ Add the `data-pug-no-capture` attribute to any element whose text should not be 
 </div>
 ```
 
-Only the text and a link's `href` are left out; `id` and `class` are still sent, so keep PII out of those as well.
+A marker on any part of a control leaves out its `label` too, because an `aria-label` outside can repeat what is marked inside. A marker in a web component's own markup counts only for a click on the marked part, so mark a control around the component as well.
+
+Only the text, a link's `href` and a control's `label` are left out; `id` and `class` are still sent, so keep PII out of those as well.
 
 #### `beforeSend`: redact, rewrite or drop any event
 

@@ -18,6 +18,13 @@ describe('setupClickTracking', () => {
     document.body.innerHTML = ''
   })
 
+  const click = (el: Element) => {
+    const track = vi.fn()
+    cleanup = setupClickTracking(track)
+    el.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }))
+    return track.mock.calls[0]?.[1]
+  }
+
   it('captures element text, tag and coordinates on click', () => {
     const track = vi.fn()
     cleanup = setupClickTracking(track)
@@ -32,6 +39,7 @@ describe('setupClickTracking', () => {
     expect(track).toHaveBeenCalledWith('click', {
       class: 'cta primary',
       id: 'buy',
+      label: 'Add to cart',
       tag: 'BUTTON',
       text: 'Add to cart',
       x: 12,
@@ -200,12 +208,6 @@ describe('setupClickTracking', () => {
       a.innerHTML = inner
       document.body.appendChild(a)
       return a
-    }
-    const click = (el: Element) => {
-      const track = vi.fn()
-      cleanup = setupClickTracking(track)
-      el.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }))
-      return track.mock.calls[0]?.[1]
     }
 
     it('sends where a link goes, without credentials, query or fragment', () => {
@@ -453,6 +455,24 @@ describe('setupClickTracking', () => {
         expect(click(root.querySelector('i') as Element)).toHaveProperty('href', `${location.origin}/customers/jane`)
       })
 
+      it.each([
+        ['text', '<b>Jane</b>'],
+        ['an image', '<img alt="Jane">'],
+      ])('sends no label for a link by %s that a component shows in a marked part', (_, inner) => {
+        const a = link('/customers/8817', `<div>${inner}</div>`)
+        attach(a.querySelector('div') as Element, '<p data-pug-no-capture><slot></slot></p>')
+        expect(click(a)).not.toHaveProperty('label')
+      })
+
+      it('sends no label for a click on a marked part of a component inside a link', () => {
+        const a = link('/customers/8817', '<div></div>')
+        a.setAttribute('aria-label', 'Jane')
+        const root = attach(a.querySelector('div') as Element, '<p data-pug-no-capture>Jane</p><i>Open</i>')
+        expect(click(root.querySelector('p') as Element)).not.toHaveProperty('label')
+        cleanup?.()
+        expect(click(root.querySelector('i') as Element)).toHaveProperty('label', 'Jane')
+      })
+
       it('counts a click on a link inside a component as one on the component', () => {
         document.body.innerHTML = '<div>Menu</div>'
         const root = attach(document.querySelector('div') as Element, '<a href="/pricing">Pricing</a><slot></slot>')
@@ -495,8 +515,10 @@ describe('setupClickTracking', () => {
           'getAttribute',
           'hasAttribute',
           'id',
+          'matches',
           'nodeType',
           'parentElement',
+          'querySelector',
           'tagName',
         ]) {
           Object.defineProperty(form, name, { value: field })
@@ -533,6 +555,32 @@ describe('setupClickTracking', () => {
         expect(click(document.querySelector('b') as Element)).toMatchObject({ tag: 'B', text: '' })
       })
 
+      it.each([
+        ['around one', '<a href="/pricing"><form><b>Pricing</b></form></a>'],
+        ['that is one', '<form role="button"><b>Pricing</b></form>'],
+      ])('reads the label of a control %s', (_, html) => {
+        document.body.innerHTML = html
+        nameFields(document.querySelector('form'))
+        expect(click(document.body.firstElementChild as Element)).toHaveProperty('label', 'Pricing')
+      })
+
+      // Its label is the choice it removes, and what tells is the input beside it.
+      it.each([
+        [
+          'is one',
+          '<div><div><form role="button" aria-label="Remove Diabetes"></form></div><input role="combobox"></div>',
+        ],
+        ['is in one', '<div><form><button aria-label="Remove Diabetes"></button></form><input role="combobox"></div>'],
+        [
+          'is further in one',
+          '<form><div><button aria-label="Remove Diabetes"></button></div><input role="combobox"></form>',
+        ],
+      ])("sends no label for a dropdown's button that %s", (_, html) => {
+        document.body.innerHTML = html
+        nameFields(document.querySelector('form'))
+        expect(click(document.querySelector('[aria-label]') as Element)).not.toHaveProperty('label')
+      })
+
       it('sends neither href nor text of a link that a component shows in a marked one', () => {
         const a = link('/customers/jane', 'Jane')
         const card = document.createElement('div')
@@ -563,6 +611,260 @@ describe('setupClickTracking', () => {
       const start = performance.now()
       expect(click(a)).toHaveProperty('href', href)
       expect(performance.now() - start).toBeLessThan(1000)
+    })
+  })
+
+  describe('label', () => {
+    // Clicks the element marked `hit`, or the outermost one.
+    const labelOf = (html: string): unknown => {
+      document.body.innerHTML = html
+      return click((document.querySelector('.hit') ?? document.body.firstElementChild) as Element).label
+    }
+
+    it.each([
+      ['a link by its aria-label', '<a href="/" aria-label="Home"><svg class="hit"></svg></a>', 'Home'],
+      ['a linked image by its alt', '<a href="/"><img class="hit" alt="Acme home"></a>', 'Acme home'],
+      ['a linked icon by its aria-label', '<a href="/"><svg class="hit" aria-label="Home"></svg></a>', 'Home'],
+      ['a linked icon by its <title>', '<a href="/"><svg class="hit"><title>Home</title></svg></a>', 'Home'],
+      ['part of an image map by its alt', '<map name="m"><area class="hit" href="/north" alt="North"></map>', 'North'],
+      ['a link by its text, from its icon', '<a href="/docs">Docs <svg class="hit"></svg></a>', 'Docs'],
+      ['a link by the one element that holds its text', '<a href="/pricing"><span>Pricing</span></a>', 'Pricing'],
+      ['a link to a place on the page', '<a href="#menu"><span>Menu</span></a>', 'Menu'],
+      ['a link that shares the page', '<a href="mailto:?subject=Look" aria-label="Email this"></a>', 'Email this'],
+      ['a button by its aria-label', '<button aria-label="Close"><svg class="hit"></svg></button>', 'Close'],
+      ['a button by its aria-label over its text', '<button aria-label="Close">×</button>', 'Close'],
+      ['a button by its own text over what it wraps', '<button>Inbox <b class="hit">3</b></button>', 'Inbox'],
+      [
+        'a button by its text over its image',
+        '<button><img alt="Jane Doe"><i>Open user menu</i></button>',
+        'Open user menu',
+      ],
+      ['a button by the aria-label on its text', '<button><i role="img" aria-label="Launch">🚀</i></button>', 'Launch'],
+      ['an <input> button by its value', '<input type="submit" value="Sign up">', 'Sign up'],
+      ['an image button by its alt', '<input type="image" alt="Search">', 'Search'],
+      ['a <summary>', '<details><summary class="hit"><b>Shipping</b></summary></details>', 'Shipping'],
+      ['a role="button"', '<div role="button"><b>Share</b></div>', 'Share'],
+      ['a role="link"', '<div role="link"><b>Terms</b></div>', 'Terms'],
+      ['a role="tab"', '<div role="tab"><b>Reviews</b></div>', 'Reviews'],
+      ['a role="menuitem"', '<div role="menuitem"><b>Rename</b></div>', 'Rename'],
+      [
+        'a linked image over a button beside it',
+        '<a href="/mug"><img class="hit" alt="Blue mug"><button>Quick add</button></a>',
+        'Blue mug',
+      ],
+      [
+        'a link beside a search field',
+        '<div><a class="hit" href="/pricing"><b>Pricing</b></a><input role="combobox"></div>',
+        'Pricing',
+      ],
+      [
+        'the button that sends a search field',
+        '<div><input role="combobox"><button class="hit" type="submit" aria-label="Search"></button></div>',
+        'Search',
+      ],
+      [
+        'a button far from a search field',
+        '<div><p><button class="hit" aria-label="Menu"></button></p><p><i><input role="combobox"></i></p></div>',
+        'Menu',
+      ],
+      [
+        'the nearest control',
+        '<a href="/mug" aria-label="Mug"><button class="hit">Add to cart</button></a>',
+        'Add to cart',
+      ],
+    ])('names %s', (_, html, want) => {
+      expect(labelOf(html)).toBe(want)
+    })
+
+    it.each([
+      ['an arrow', '<a href="/tour"><b>Take the tour</b> <i aria-hidden="true">→</i></a>', 'Take the tour'],
+      ['a hidden state', '<button><b>Save</b><i hidden>Saved</i></button>', 'Save'],
+      ['a lazy image', '<a href="/"><noscript><img src="/a.png"></noscript><img alt="Acme home"></a>', 'Acme home'],
+      ['a draft', '<div role="button"><b>Add a note</b><textarea>my draft</textarea></div>', 'Add a note'],
+      [
+        'a dropdown',
+        '<details><summary class="hit"><b>Sex</b><select><option>F</option></select></summary></details>',
+        'Sex',
+      ],
+    ])('leaves %s out of the text', (_, html, want) => {
+      expect(labelOf(html)).toBe(want)
+    })
+
+    // Code, an icon's description, and what a browser shows when it can't show the rest.
+    it.each(['script', 'style', 'noscript', 'desc', 'metadata', 'video', 'audio', 'canvas', 'object'])(
+      'leaves the text of a <%s> out',
+      tag => {
+        expect(labelOf(`<a href="/"><${tag}>x</${tag}><b>Home</b></a>`)).toBe('Home')
+      },
+    )
+
+    // React writes `Add {count} items` as three text nodes.
+    it('reads a text that is in pieces', () => {
+      document.body.innerHTML = '<button><b></b></button>'
+      document.querySelector('b')?.append('Add ', '3', ' items')
+      expect(click(document.querySelector('button') as Element)).toHaveProperty('label', 'Add 3 items')
+    })
+
+    // A carousel hides its copies from screen readers, but not from clicks.
+    it('names a control in a region hidden from screen readers', () => {
+      expect(labelOf('<div aria-hidden="true"><a class="hit" href="/next"><b>Next</b></a></div>')).toBe('Next')
+    })
+
+    it.each([
+      ['its aria-label', (text: string) => `<button aria-label="${text}"></button>`],
+      ['its text', (text: string) => `<button><b>${text}</b></button>`],
+      ['its image', (text: string) => `<button><img alt="${text}"></button>`],
+    ])('collapses whitespace and truncates to 50 characters in %s', (_, button) => {
+      expect(labelOf(button(`\n  ${'Long \t'.repeat(20)}`))).toBe('Long '.repeat(10).trimEnd())
+    })
+
+    it('redacts the params of an address it shows', () => {
+      const url = 'https://shop.example.com/reset?token='
+      expect(labelOf(`<a href="${url}s3cr3t">${url}s3cr3t</a>`)).toBe(`${url}redacted`)
+    })
+
+    // The rest of a card is somebody's name, email or total.
+    it.each([
+      ['several texts', '<a href="/customers/8817"><h3>Jane Doe</h3><p>Order 8817</p></a>'],
+      ['several lines', '<a href="/customers/8817"><p>Jane Doe<br>Order 8817</p></a>'],
+      ['a text after a nested one', '<a href="/customers/8817"><p><b>Jane Doe</b> Order 8817</p></a>'],
+      ['a separator that only shows', '<a href="/c"><p>Jane Doe <i aria-hidden="true">·</i> Order 8817</p></a>'],
+      ['several images', '<a href="/team"><img alt="Jane Doe"><img alt="Joe Bloggs"></a>'],
+    ])('sends none for a card with %s', (_, html) => {
+      expect(labelOf(html)).toBeUndefined()
+    })
+
+    // Its label, or the text it shows, can be the visitor's answer. Many of these are buttons.
+    it.each([
+      ['a checkbox', '<button role="checkbox" aria-label="Diabetes"></button>'],
+      ['a radio button', '<button role="radio" aria-label="Female"></button>'],
+      ['a switch', '<button role="switch" aria-label="Share my location"></button>'],
+      ['a dropdown', '<button role="combobox"><b>Female</b></button>'],
+      ['a dropdown told by its popup', '<button aria-haspopup="listbox"><b>Female</b></button>'],
+      ['a choice in a menu', '<button role="menuitemradio">Female</button>'],
+      ['a box to tick in a menu', '<button role="menuitemcheckbox">Diabetes</button>'],
+      ['a choice in a dropdown', '<div><p class="hit" role="button"><b>Diabetes</b></p><input role="combobox"></div>'],
+      [
+        'a button that removes one',
+        '<div><p><i class="hit" role="button" aria-label="Remove Diabetes"></i></p><input role="combobox"></div>',
+      ],
+      [
+        'a button that removes one, deeper',
+        '<div><p><i class="hit" role="button" aria-label="Remove Diabetes"></i></p><p><input role="combobox"></p></div>',
+      ],
+      ['a button in a listbox', '<ul role="listbox"><li><button class="hit">Jane Doe</button></li></ul>'],
+      ['a button that is an option', '<button role="option">Jane Doe</button>'],
+      [
+        'a day in a date picker',
+        '<div role="grid"><button class="hit" aria-label="Wednesday, March 4th">4</button></div>',
+      ],
+      ['a link in a data grid', '<div role="treegrid"><a class="hit" href="/customers/8817">Jane Doe</a></div>'],
+      ['a dropdown inside a link', '<a href="/me" aria-label="Me"><i class="hit" role="combobox">Female</i></a>'],
+      ['a text field', '<input type="text" aria-label="Name" value="Jane Doe">'],
+      ['a text field that opens a date picker', '<input role="button" value="Next Friday">'],
+      ['a checkbox in a menu item', '<div role="menuitem">Female <input class="hit" type="checkbox"></div>'],
+      ['a button around a checkbox', '<div role="button"><input type="checkbox" aria-label="Diabetes"></div>'],
+    ])('sends none for %s', (_, html) => {
+      expect(labelOf(html)).toBeUndefined()
+    })
+
+    // A row that ticks the box in it is called what the box is.
+    it.each([
+      '<input type="checkbox">',
+      '<input type="radio">',
+      '<i role="checkbox"></i>',
+      '<i role="radio"></i>',
+      '<i role="switch"></i>',
+    ])('sends none for a control around %s', box => {
+      expect(labelOf(`<div role="button">${box}<b>Diabetes</b></div>`)).toBeUndefined()
+    })
+
+    it('sends none for a control whose only text is an answer', () => {
+      expect(labelOf('<details><summary class="hit"><i role="combobox">Female</i></summary></details>')).toBeUndefined()
+    })
+
+    // Its label tends to be the number or address that href leaves out.
+    it.each([
+      ['a link', '<a href="tel:+15550100" aria-label="Call Jane Doe"></a>'],
+      ['a button in a link', '<a href="https://wa.me/15550100"><button class="hit">Jane Doe</button></a>'],
+      ['a menu item around a link', '<p role="menuitem"><a href="tel:+15550100">Jane Doe</a></p>'],
+    ])('sends none for %s that reaches somebody', (_, html) => {
+      expect(labelOf(html)).toBeUndefined()
+    })
+
+    // However the page is built: a date picker is not always a grid, and a button can show what was picked in it.
+    it.each([
+      'jane@example.com',
+      'Call +1 555 0100',
+      '(555) 010-0000',
+      'Card 4111 1111 1111 1111',
+      'Choose Wednesday, March 4th, 1987',
+      'Choose date, selected date is Mar 4, 1987',
+      'Choose date, selected date is Wednesday, March 4, 1987', // the cut would take the year off
+      `Choose March 4,\n${' '.repeat(24)}1987`,
+      '3/4/1987',
+      '3/4/87',
+      '04.03.1987',
+      '1987-03-04',
+      '4 de septiembre de 1987',
+      '1987年3月4日',
+    ])('sends none that holds an email address, a long number or a full date: %s', text => {
+      expect(labelOf(`<button aria-label="${text}"></button>`)).toBeUndefined()
+      cleanup?.()
+      expect(labelOf(`<button>${text}<svg class="hit"></svg></button>`)).toBeUndefined()
+    })
+
+    it.each([
+      'Read our 2026 report',
+      'Follow @pug_news',
+      'Download v1.2.10',
+      'Get 24/7 support',
+      'Join 1,000,000 teams',
+      'Inbox (12)',
+      'Order 123456',
+    ])('sends one that only looks like those: %s', text => {
+      expect(labelOf(`<button aria-label="${text}"></button>`)).toBe(text)
+    })
+
+    // An injected element with that name replaces the document's own method.
+    it('names a control on a page with an element named after a method this calls', () => {
+      expect(labelOf('<button><b>Go</b></button><img name="createTreeWalker">')).toBe('Go')
+    })
+
+    it.each([
+      ['on the control', '<button data-pug-no-capture aria-label="Jane Doe"></button>'],
+      ['around it', '<p data-pug-no-capture><button class="hit" aria-label="Jane Doe"></button></p>'],
+      // The label outside can repeat what is marked inside.
+      ['inside it', '<button aria-label="Jane Doe"><b data-pug-no-capture>Jane Doe</b></button>'],
+    ])('sends none with data-pug-no-capture %s', (_, html) => {
+      expect(labelOf(html)).toBeUndefined()
+    })
+
+    it.each([
+      ['a link in an editor', '<div contenteditable="true"><a class="hit" href="/draft">my draft</a></div>'],
+      [
+        'an uneditable part of one',
+        '<p contenteditable><a href="/x" aria-label="my x">my <i class="hit" contenteditable="false">x</i></a></p>',
+      ],
+      [
+        'an editable part of a link',
+        '<a href="/cards/8817" aria-label="Jane"><i class="hit" contenteditable>Jane</i></a>',
+      ],
+      ['a link around an editable part', '<a href="/cards/8817"><i contenteditable>Jane</i></a>'],
+      ['a link around an image in an editable part', '<a href="/x"><i contenteditable><img alt="Jane"></i></a>'],
+      ['a button around a draft', '<div role="button"><textarea>my draft</textarea></div>'],
+    ])('sends none for what the visitor typed: %s', (_, html) => {
+      expect(labelOf(html)).toBeUndefined()
+    })
+
+    it.each([
+      ['a control without one', '<button><svg class="hit"></svg></button>'],
+      // Often the full address, with the query that href leaves out.
+      ['a title', '<a href="/reset" title="https://shop.example.com/reset?token=s3cr3t"></a>'],
+      ['a labelled region', '<section aria-label="Orders"><b class="hit">Jane Doe</b></section>'],
+      ['an <a> that is no link', '<a aria-label="Home">Home</a>'],
+    ])('sends none for %s', (_, html) => {
+      expect(labelOf(html)).toBeUndefined()
     })
   })
 })
