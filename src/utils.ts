@@ -73,15 +73,23 @@ export const decodeStored = (raw: string | null): { value: string; expiresAt: nu
  * passwordless, secretary and microphone are passed over, without lookbehind, which Safari before 16.4 can't compile.
  */
 const REDACTED_NAME =
-  /passw(?:or)?d(?!less)|secret(?!ar[iy])|(?:token(?:hash|hint)?|pwd|otp(?:code)?|jwt|apikey|sig(?:nature)?|email(?:address)?|ssn)$|^(?!.*microphone$).*phone(?:number)?$/
+  /passw(?:or)?d(?!less)|secret(?!ar[iy])|(?:token(?:hash|hint)?|pwd|otp(?:code)?|jwt|apikey|sig(?:nature)?|email(?:address)?)$|^(?!.*microphone$).*phone(?:number)?$/
 
 // Only as the whole name: promo_code and require_auth hold no credential.
 const REDACTED_WHOLE_NAME = /^(?:auth(?:orization)?|(?:oob)?code)$/
 
+// A journal's number ends in ssn too. Only as a word of its own, because an apissn is an api_ssn.
+const ISSN = /(?:[^a-zA-Z]|[a-z](?=[A-Z]))[eEpP]?(?:[iI]ssn|ISSN)[^a-zA-Z]*$/
+
+// The end of the text before a param's `=`. Its name can hold a `/`, as api%2Fkey does, but in a route or after a
+// `;` only the last part is the name.
+const FULL_NAME = /[?&#](?!\/)[^?&#;=]*$/
+const LAST_PART = /[?&#;/=][^?&#;/=]*$/
+
 const REDACTED = 'redacted'
 
 // undefined is the default list, and false disables redaction entirely.
-let redactedParams: ReadonlySet<string> | false | undefined
+let redactedParams: readonly string[] | false | undefined
 
 /**
  * Wired from `init({ redactUrlParams })`: `undefined` restores the default list, `false` disables
@@ -90,35 +98,43 @@ let redactedParams: ReadonlySet<string> | false | undefined
  */
 export const configureUrlRedaction = (params?: readonly string[] | false): void => {
   // Re-defends what init() already validated: this module must never throw, and a one-tag install
-  // can reach init() with anything. An empty array falls back to the default list too: an empty
-  // Set is truthy and matches nothing, so [] would disable redaction exactly like `false` but
+  // can reach init() with anything. An empty array falls back to the default list too: it is
+  // truthy and matches nothing, so [] would disable redaction exactly like `false` but
   // silently. init() owns the warning for that case; this module imports nothing and cannot log.
   redactedParams =
     params === false
       ? false
       : !Array.isArray(params) || params.length === 0
         ? undefined
-        : new Set(params.map(p => String(p).toLowerCase()))
+        : // As written too: a listed name can hold a literal `%74`.
+          params.flatMap(p => [String(p), decode(String(p))]).map(name => name.toLowerCase())
 }
 
-// Not decodeURIComponent, which throws on a malformed escape. Not a spread, which Babel's loose ES5 output
-// cannot do on an iterator: no name would match.
-const decodeName = (raw: string): string => new URLSearchParams(raw).keys().next().value ?? ''
+// Not decodeURIComponent, which throws on a malformed escape. A `+` and a space are one character here, because
+// the `+` for a space is `%2B` inside another param's value.
+const decode = (text: string): string =>
+  (new URLSearchParams(`=${text.replace(/%(?:25)+/g, '%').replace(/&/g, '%26')}`).get('') ?? '').replace(/\+/g, ' ')
 
-// A replacement list is the integrator's exact statement, so only the default one sees past spelling:
-// widening theirs behind their back would redact params they deliberately kept.
-const isRedactedName = (raw: string): boolean => {
-  const name = decodeName(raw.replace(/%(?:25)+/g, '%'))
+/**
+ * Whether `text`, everything since the last `=`, ends in a name to redact. A replacement list is the integrator's
+ * exact statement, so only the default one sees past spelling: widening theirs behind their back would redact
+ * params they deliberately kept.
+ */
+const endsInRedactedName = (text: string): boolean => {
+  const decoded = decode(text)
   if (redactedParams) {
-    // Decoded once as well: a listed name can hold a literal `%74`.
-    return redactedParams.has(name.toLowerCase()) || redactedParams.has(decodeName(raw).toLowerCase())
+    const lowerCase = decoded.toLowerCase()
+    return redactedParams.some(
+      name => lowerCase.endsWith(name) && /[?&#;/=]/.test(lowerCase.charAt(lowerCase.length - name.length - 1)),
+    )
   }
-  // `issn` is a journal's number. Looked for before the case goes, because apiSsn is not one.
-  const letters = name
-    .replace(/[iI]ssn|ISSN/g, 'i')
-    .toLowerCase()
-    .replace(/[^a-z]/g, '')
-  return REDACTED_NAME.test(letters) || REDACTED_WHOLE_NAME.test(letters)
+  return [FULL_NAME, LAST_PART].some(pattern => {
+    const name = pattern.exec(decoded)?.[0] ?? ''
+    const letters = name.toLowerCase().replace(/[^a-z]/g, '')
+    return (
+      REDACTED_NAME.test(letters) || REDACTED_WHOLE_NAME.test(letters) || (letters.endsWith('ssn') && !ISSN.test(name))
+    )
+  })
 }
 
 // Everything a param can start after. A URL inside the path or another param's value has them percent-encoded,
@@ -129,29 +145,21 @@ const DELIMITER = /([?&#;/=]|%(?:25)*(?:3f|26|23|3b|2f|3d))/i
 // value redacted in it does not take that along.
 const QUERY_OR_FRAGMENT = /%(?:25)*(?:3f|23)[^?#]*|\?[^#]*|#[^]*/gi
 
-const WHOLE_PARAM = /(^[?#]|&)([^&=]*)=[^&]*/g
-
-// The first param of a hash route's query, which WHOLE_PARAM takes for part of the route or of a param before it.
-const ROUTE_QUERY_PARAM = /(^[^?]*\?)([^&=]*)=[^&]*/
-
-const redactListed = (param: string, start: string, name: string): string =>
-  isRedactedName(name) ? `${start}${name}=${REDACTED}` : param
-
 /**
  * Redacts the params of a query or a fragment. A redacted value ends at the next `&` only, because a token can
  * hold any other delimiter, and an `&` encoded more often than the param's own `=` is part of the value.
  */
 const redactParams = (part: string): string => {
-  // A listed name can hold a delimiter itself: `Order #`, `d[/data/phone]`.
-  const listed = redactedParams
-    ? part.replace(WHOLE_PARAM, redactListed).replace(ROUTE_QUERY_PARAM, redactListed)
-    : part
-  const pieces = listed.split(DELIMITER)
+  const pieces = part.split(DELIMITER)
   let out = ''
   // How often the `=` before the value being dropped is encoded. Infinity between values.
   let dropping = Infinity
+  let end = 0
+  let lastEquals = 0
   for (let i = 0; i < pieces.length; i += 2) {
     const delimiter = pieces[i + 1] ?? ''
+    const start = end + pieces[i].length
+    end = start + delimiter.length
     // `=` is 0, `%3D` is 1, `%253D` is 2.
     const depth = delimiter.length >> 1
     if (dropping === Infinity) {
@@ -160,10 +168,16 @@ const redactParams = (part: string): string => {
       out += delimiter
       dropping = Infinity
     }
-    // Looked for inside a dropped value too: one that is encoded less often ends later.
-    if (depth < dropping && /=|3d/i.test(delimiter) && isRedactedName(pieces[i])) {
-      out += dropping === Infinity ? REDACTED : ''
-      dropping = depth
+    if (/=|3d/i.test(delimiter)) {
+      // Back past an encoded `=`, because a listed name can hold one. Not for the params of a nested link, or a long
+      // one would take seconds to read.
+      const from = depth === 0 ? Math.max(0, part.lastIndexOf('=', start - 1)) : lastEquals
+      // Looked for inside a dropped value too: one that is encoded less often ends later.
+      if (depth < dropping && endsInRedactedName(part.slice(from, start))) {
+        out += dropping === Infinity ? REDACTED : ''
+        dropping = depth
+      }
+      lastEquals = start
     }
   }
   return out

@@ -114,14 +114,29 @@ rule did. Test data aside, what it added was nearly all credentials, identifiers
 - `ticket` (CAS) is left out: `ticket_id` and `ticket` are ordinary params on support and event sites.
 - `passwordless`, `secretary` and `microphone` are ordinary words with a listed name in them, and are passed
   over. `passwordless_token` still ends in `token`.
-- `issn`, a journal's number, ends in `ssn` and is passed over. `api_ssn` and `apiSsn` are not, so it is
-  looked for in the name as it was written.
+- `issn`, a journal's number, ends in `ssn` and is passed over, but only as a word of its own: `e-issn`,
+  `eissn`, `journalIssn`. It used to be cut out wherever it came up, so `apissn`, which is `api_ssn`, was
+  sent. A run-together `journalissn` is redacted for the same reason.
+
+A name can hold a delimiter itself, as `api%2Fkey` does, so these rules are tried on the whole name and on
+the part after its last delimiter. In a route (`#/reset;token=`) or after a `;` only that part is the name.
+A whole name that starts with a `/` is a route, and one is never read across a `;`, which is why
+`#/reset-password;step=2` and `?password;step=2` keep their `step`.
 
 A *replacement* list is exact-match by name, still case-insensitive, being the integrator's own
-statement. It is looked for in all the same places, except that a listed name holding a delimiter itself,
-such as `Order #` or `d[/data/phone]`, is not found inside another param's value. The scan would only see
-the part after the delimiter, so `WHOLE_PARAM` compares each name between a raw `&` and `=` first, and
-`ROUTE_QUERY_PARAM` the one after a fragment's first `?`, as in `#a=1?user/id=7`.
+statement. It is looked for in all the same places, and its names can hold a delimiter too: the text before
+the `=` only has to end in one, after a delimiter, so `Order #` and `d[/data/phone]` are found. A name with
+an `=` in it is found in the page's own params, but not inside another param's value. Each name is kept both
+decoded and as written, so `user%5Bid%5D` is `user[id]`, and a literal `%74oken` is still found.
+
+A space and a `+` count as one character. The `+` that stands for a space is encoded again inside another
+param's value, so a listed `Order ID` is `Order%2BID` in `next=%2Fcb%3FOrder%2BID%3D7`.
+
+### How far back a name is looked for
+
+To the last raw `=` for a raw param, and to the last `=` of any kind for an encoded one. Going back to the raw
+one for both would find a name with an `=` in a nested URL too, but it reads the whole nested query again for
+each of its params: a link of 64,000 characters took 1.4 s instead of 16 ms.
 
 ### What it does not see
 
@@ -136,7 +151,7 @@ escape.
 
 ### `redactUrlParams: []` warns
 
-An empty `Set` is truthy and matches nothing, so `[]` disabled redaction exactly like `false` but
+An empty list is truthy and matches nothing, so `[]` disabled redaction exactly like `false` but
 silently — which `userList.filter(...)` coming up empty reaches without anyone meaning to. It warns and
 falls back to the default list. So does a list of blank names, which `''.split(',')` gives.
 

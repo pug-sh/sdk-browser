@@ -195,6 +195,7 @@ describe('scrubUrl', () => {
     ['?next=/invite?token=s3cr3t&lang=en', '?next=/invite?token=redacted&lang=en'],
     ['?state=token%3ds3cr3t%26next%3d%2fdash', '?state=token%3dredacted%26next%3d%2fdash'],
     ['?state=token=s3cr3t', '?state=token=redacted'],
+    ['?next=%2Fcb%3Fstate%3Dcode=s3cr3t', '?next=%2Fcb%3Fstate%3Dcode=redacted'],
     ['#/login?returnTo=%2Fcb%23access_token%3Ds3cr3t', '#/login?returnTo=%2Fcb%23access_token%3Dredacted'],
     // A login redirect to a login redirect.
     [
@@ -247,6 +248,8 @@ describe('scrubUrl', () => {
     scrubUrl(
       `https://x.com/${'%3f'.repeat(50_000)}?${'a='.repeat(50_000)}&%${'25'.repeat(200_000)}=#${'/'.repeat(100_000)}`,
     )
+    // The params of a link inside another param, each of which has to be read on its own.
+    scrubUrl(`https://x.com/login?next=%2Fa%3F${'x%3D1%26'.repeat(10_000)}`)
     expect(process.cpuUsage(start).user / 1000).toBeLessThan(1000)
   })
 
@@ -349,10 +352,15 @@ describe('scrubUrl', () => {
     'user[ssn]',
     'api_ssn',
     'apiSsn',
+    'apissn',
+    'APISSN',
+    'secretIssn',
     'id_token_hint',
     'otpCode',
     'jwt',
     'x-api-key',
+    'api/key',
+    'api%2Fkey',
     'X-Amz-Signature',
     'ph_sig',
     // decodeURIComponent throws on this one.
@@ -375,12 +383,36 @@ describe('scrubUrl', () => {
     'microphone',
     'ticket',
     'issn',
+    'issn[0]',
     'e-issn',
+    'eissn',
+    'PISSN',
     'journalIssn',
     'printISSN',
     'issn_code',
   ])('keeps %s, which only resembles a sensitive name', param => {
     expect(scrubUrl(`https://x.com/?${param}=7`)).toBe(`https://x.com/?${param}=7`)
+  })
+
+  it.each([
+    ['?next=%2Fcb%3Fapi%252Fkey%3Ds3cr3t&lang=en', '?next=%2Fcb%3Fapi%252Fkey%3Dredacted&lang=en'],
+    ['/go/%2Fcb%3Fapi%252Fkey%3Ds3cr3t', '/go/%2Fcb%3Fapi%252Fkey%3Dredacted'],
+    ['#api/key=s3cr3t', '#api/key=redacted'],
+    ['#a=1&api/key=s3cr3t', '#a=1&api/key=redacted'],
+  ])('redacts a name that holds a slash itself: %s', (raw, redacted) => {
+    expect(scrubUrl(`https://x.com${raw}`)).toBe(`https://x.com${redacted}`)
+  })
+
+  it.each([
+    '#/reset-password;step=2',
+    '?password;step=2',
+    '#password;step=2',
+    '?next=%2Fa%3Fpassword%3Bstep%3D2',
+    '?next=/reset-password/step=2',
+    '?grant=password;lang=en',
+    '?next=%2Fa%3Fgrant%3Dpassword;lang=en',
+  ])('keeps a param that only follows a sensitive word: %s', raw => {
+    expect(scrubUrl(`https://x.com/${raw}`)).toBe(`https://x.com/${raw}`)
   })
 
   it('matches a replacement list by exact name', () => {
@@ -397,13 +429,31 @@ describe('scrubUrl', () => {
       'https://x.com/?a=1;orderId=redacted&next=%2Fa%3ForderId%3Dredacted&Order+ID=redacted&user%5Bid%5D=redacted',
     )
     expect(scrubUrl('https://x.com/go/%2Fa%3ForderId%3D7')).toBe('https://x.com/go/%2Fa%3ForderId%3Dredacted')
+    expect(scrubUrl('https://x.com/?state=orderId=7#/orderId=8')).toBe(
+      'https://x.com/?state=orderId=redacted#/orderId=redacted',
+    )
   })
 
   it('redacts a listed name that holds a delimiter itself', () => {
-    configureUrlRedaction(['Order #', 'user/id', 'd[/data/phone]'])
-    expect(scrubUrl('https://x.com/?Order+%23=7&user%2Fid=8&d[/data/phone]=9&page=2')).toBe(
-      'https://x.com/?Order+%23=redacted&user%2Fid=redacted&d[/data/phone]=redacted&page=2',
+    configureUrlRedaction(['Order #', 'user/id', 'd[/data/phone]', 'a=b'])
+    expect(scrubUrl('https://x.com/?Order+%23=7&user%2Fid=8&d[/data/phone]=9&a%3Db=10&page=2')).toBe(
+      'https://x.com/?Order+%23=redacted&user%2Fid=redacted&d[/data/phone]=redacted&a%3Db=redacted&page=2',
     )
+  })
+
+  it.each(['Order #', 'user/id', 'R&D'])("redacts the listed name %s inside another param's value", name => {
+    configureUrlRedaction([name])
+    const inside = encodeURIComponent(`/cb?page=2&${encodeURIComponent(name)}=`)
+    expect(scrubUrl(`https://x.com/login?next=${inside}7`)).toBe(`https://x.com/login?next=${inside}redacted`)
+  })
+
+  it.each(['Order ID', 'Order+ID'])('takes a space and a plus for one character in the listed name %s', name => {
+    configureUrlRedaction([name])
+    for (const param of ['Order+ID=', 'Order%20ID=', 'Order%2BID=']) {
+      expect(scrubUrl(`https://x.com/?${param}7`)).toBe(`https://x.com/?${param}redacted`)
+      const inside = encodeURIComponent(`/cb?${param}`)
+      expect(scrubUrl(`https://x.com/login?next=${inside}7`)).toBe(`https://x.com/login?next=${inside}redacted`)
+    }
   })
 
   it.each([
@@ -416,9 +466,16 @@ describe('scrubUrl', () => {
     expect(scrubUrl(`https://x.com/${fragment}`)).toBe(`https://x.com/${expected}`)
   })
 
-  it('redacts a listed name that holds a literal percent escape', () => {
+  it.each(['%2574oken', '%25%37%34oken'])('redacts a listed name that holds a literal percent escape: %s', param => {
     configureUrlRedaction(['%74oken'])
-    expect(scrubUrl('https://x.com/?%2574oken=s3cr3t')).toBe('https://x.com/?%2574oken=redacted')
+    expect(scrubUrl(`https://x.com/?${param}=s3cr3t`)).toBe(`https://x.com/?${param}=redacted`)
+  })
+
+  it('redacts a listed name that is given percent-encoded', () => {
+    configureUrlRedaction(['user%5Bid%5D'])
+    expect(scrubUrl('https://x.com/?user[id]=7&user%5Bid%5D=8')).toBe(
+      'https://x.com/?user[id]=redacted&user%5Bid%5D=redacted',
+    )
   })
 
   it('honors a replacement list', () => {
@@ -439,7 +496,7 @@ describe('scrubUrl', () => {
   })
 
   it('keeps the default list when configured with an empty array', () => {
-    // init() warns and never forwards []; this re-defends the direct call, where an empty Set is
+    // init() warns and never forwards []; this re-defends the direct call, where an empty list is
     // truthy and matches nothing — disabling redaction exactly like `false`, but silently.
     configureUrlRedaction([])
     expect(scrubUrl('https://x.com/reset?token=abc123')).toBe('https://x.com/reset?token=redacted')
