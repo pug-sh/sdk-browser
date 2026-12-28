@@ -12,7 +12,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file common/v1/recording.proto.
  */
 export const file_common_v1_recording: GenFile = /*@__PURE__*/
-  fileDesc("Chljb21tb24vdjEvcmVjb3JkaW5nLnByb3RvEgljb21tb24udjEifAoRUmVjb3JkaW5nVHJpZ2dlcnMSFAoMcmFnZV9jbGlja2VkGAEgASgIEhQKDGRlYWRfY2xpY2tlZBgCIAEoCBI5CgtldmVudF9uYW1lcxgDIAMoCUIkukghkgEeEBQiGnIYEAEYyAEyEV5bYS16QS1aMC05Xy4tXSskWAIqcQoRUmVjb3JkaW5nUGxhdGZvcm0SIgoeUkVDT1JESU5HX1BMQVRGT1JNX1VOU1BFQ0lGSUVEEAASGgoWUkVDT1JESU5HX1BMQVRGT1JNX1dFQhABEhoKFlJFQ09SRElOR19QTEFURk9STV9BUFAQAjACKrUBChBSZWNvcmRpbmdUcmlnZ2VyEiEKHVJFQ09SRElOR19UUklHR0VSX1VOU1BFQ0lGSUVEEAASGwoXUkVDT1JESU5HX1RSSUdHRVJfU0hBUkUQARIgChxSRUNPUkRJTkdfVFJJR0dFUl9SQUdFX0NMSUNLEAISIAocUkVDT1JESU5HX1RSSUdHRVJfREVBRF9DTElDSxADEhsKF1JFQ09SRElOR19UUklHR0VSX0VWRU5UEAQwAkJLWjtnaXRodWIuY29tL3B1Zy1zaC9wdWcvaW50ZXJuYWwvZ2VuL3Byb3RvL2NvbW1vbi92MTtjb21tb252MZIDCzgDQATCPgQQAxgAYghlZGl0aW9uc3DpB3oiZ29vZ2xlL3Byb3RvYnVmL2NwcF9mZWF0dXJlcy5wcm90bw", []);
+  fileDesc("Chljb21tb24vdjEvcmVjb3JkaW5nLnByb3RvEgljb21tb24udjEifAoRUmVjb3JkaW5nVHJpZ2dlcnMSFAoMcmFnZV9jbGlja2VkGAEgASgIEhQKDGRlYWRfY2xpY2tlZBgCIAEoCBI5CgtldmVudF9uYW1lcxgDIAMoCUIkukghkgEeEBQiGnIYEAEY/wEyEV5bYS16QS1aMC05Xy4tXSskWAIqcQoRUmVjb3JkaW5nUGxhdGZvcm0SIgoeUkVDT1JESU5HX1BMQVRGT1JNX1VOU1BFQ0lGSUVEEAASGgoWUkVDT1JESU5HX1BMQVRGT1JNX1dFQhABEhoKFlJFQ09SRElOR19QTEFURk9STV9BUFAQAjACKrUBChBSZWNvcmRpbmdUcmlnZ2VyEiEKHVJFQ09SRElOR19UUklHR0VSX1VOU1BFQ0lGSUVEEAASGwoXUkVDT1JESU5HX1RSSUdHRVJfU0hBUkUQARIgChxSRUNPUkRJTkdfVFJJR0dFUl9SQUdFX0NMSUNLEAISIAocUkVDT1JESU5HX1RSSUdHRVJfREVBRF9DTElDSxADEhsKF1JFQ09SRElOR19UUklHR0VSX0VWRU5UEAQwAkJLWjtnaXRodWIuY29tL3B1Zy1zaC9wdWcvaW50ZXJuYWwvZ2VuL3Byb3RvL2NvbW1vbi92MTtjb21tb252MZIDCzgDQATCPgQQAxgAYghlZGl0aW9uc3DpB3oiZ29vZ2xlL3Byb3RvYnVmL2NwcF9mZWF0dXJlcy5wcm90bw", []);
 
 /**
  * What records a session the share didn't pick.
@@ -35,7 +35,7 @@ export type RecordingTriggers = Message<"common.v1.RecordingTriggers"> & {
   deadClicked: boolean;
 
   /**
-   * Event kinds, with the same character set as an event's kind.
+   * Event kinds, with the same character set and length limit as an event's kind.
    *
    * @generated from field: repeated string event_names = 3;
    */
@@ -50,8 +50,8 @@ export const RecordingTriggersSchema: GenMessage<RecordingTriggers> = /*@__PURE_
   messageDesc(file_common_v1_recording, 0);
 
 /**
- * Where a session recording was made. Session replay's SDK upload, its index
- * records and the dashboard's reads all use it.
+ * Where a session recording was made. Session replay's SDK upload, its chunks
+ * waiting in NATS and the dashboard's reads all use it.
  *
  * @generated from enum common.v1.RecordingPlatform
  */
