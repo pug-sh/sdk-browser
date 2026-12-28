@@ -250,6 +250,9 @@ describe('scrubUrl', () => {
     )
     // The params of a link inside another param, each of which has to be read on its own.
     scrubUrl(`https://x.com/login?next=%2Fa%3F${'x%3D1%26'.repeat(10_000)}`)
+    for (const delimiter of ['#', ';', '/', '%3D']) {
+      scrubUrl(`https://x.com/#${`a${delimiter}`.repeat(32_000)}=1`)
+    }
     expect(process.cpuUsage(start).user / 1000).toBeLessThan(1000)
   })
 
@@ -373,9 +376,12 @@ describe('scrubUrl', () => {
     'token_type',
     'max_tokens',
     'promo_code',
+    'promo%2Fcode',
+    'promo/code',
     'zipCode',
     'code_challenge',
     'require_auth',
+    'require%2Fauth',
     'email_campaign',
     'passwordless',
     'secretary_id',
@@ -405,7 +411,10 @@ describe('scrubUrl', () => {
 
   it.each([
     '#/reset-password;step=2',
+    '#/reset-password/step=2',
     '?password;step=2',
+    '?password&step=2',
+    '?password%23step=2',
     '#password;step=2',
     '?next=%2Fa%3Fpassword%3Bstep%3D2',
     '?next=/reset-password/step=2',
@@ -413,6 +422,20 @@ describe('scrubUrl', () => {
     '?next=%2Fa%3Fgrant%3Dpassword;lang=en',
   ])('keeps a param that only follows a sensitive word: %s', raw => {
     expect(scrubUrl(`https://x.com/${raw}`)).toBe(`https://x.com/${raw}`)
+  })
+
+  it.each([
+    ['code', undefined],
+    ['id', ['id']],
+  ])('takes a slash for part of a name in a query, but not in a route: %s', (name, list) => {
+    configureUrlRedaction(list)
+    for (const start of ['?my%2F', '?page=2&my/', '?next=/cb?my/', '?next=%2Fcb%3Fmy%252F']) {
+      expect(scrubUrl(`https://x.com/${start}${name}=7`)).toBe(`https://x.com/${start}${name}=7`)
+    }
+    // `#my/code` can be a param too, but a route's must not be missed.
+    for (const start of ['#/my/', '#/my;tab/', '#my/', '?/my/', '?page=2&/my/', '?next=/my/']) {
+      expect(scrubUrl(`https://x.com/${start}${name}=7`)).toBe(`https://x.com/${start}${name}=redacted`)
+    }
   })
 
   it('matches a replacement list by exact name', () => {

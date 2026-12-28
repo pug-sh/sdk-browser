@@ -79,12 +79,17 @@ const REDACTED_NAME =
 const REDACTED_WHOLE_NAME = /^(?:auth(?:orization)?|(?:oob)?code)$/
 
 // A journal's number ends in ssn too. Only as a word of its own, because an apissn is an api_ssn.
-const ISSN = /(?:[^a-zA-Z]|[a-z](?=[A-Z]))[eEpP]?(?:[iI]ssn|ISSN)[^a-zA-Z]*$/
+const ISSN = /(?:^|[^a-zA-Z]|[a-z](?=[A-Z]))[eEpP]?(?:[iI]ssn|ISSN)[^a-zA-Z]*$/
 
-// The end of the text before a param's `=`. Its name can hold a `/`, as api%2Fkey does, but in a route or after a
-// `;` only the last part is the name.
-const FULL_NAME = /[?&#](?!\/)[^?&#;=]*$/
-const LAST_PART = /[?&#;/=][^?&#;/=]*$/
+// What a param's name comes after. A `/` counts only in what can be a route, after a `#`, `;`, `=` or `?/`. Elsewhere
+// it is part of the name, so promo%2Fcode is not a `code`.
+const BEFORE_NAME = '(?:[?&]|(?:[?&]/|[#;=])(?:[^?&#;=]*/)?)'
+const ENDS_BEFORE_NAME = new RegExp(`${BEFORE_NAME}$`)
+
+// The end of the text before a param's `=`. Both are tried, because `#api/key` can be a param named api/key or a
+// route with a param named key.
+const FULL_NAME = /[?&#](?!\/)([^?&#;=]*)$/
+const LAST_PART = new RegExp(`${BEFORE_NAME}([^?&#;/=]*)$`)
 
 const REDACTED = 'redacted'
 
@@ -125,11 +130,11 @@ const endsInRedactedName = (text: string): boolean => {
   if (redactedParams) {
     const lowerCase = decoded.toLowerCase()
     return redactedParams.some(
-      name => lowerCase.endsWith(name) && /[?&#;/=]/.test(lowerCase.charAt(lowerCase.length - name.length - 1)),
+      name => lowerCase.endsWith(name) && ENDS_BEFORE_NAME.test(lowerCase.slice(0, lowerCase.length - name.length)),
     )
   }
   return [FULL_NAME, LAST_PART].some(pattern => {
-    const name = pattern.exec(decoded)?.[0] ?? ''
+    const name = pattern.exec(decoded)?.[1] ?? ''
     const letters = name.toLowerCase().replace(/[^a-z]/g, '')
     return (
       REDACTED_NAME.test(letters) || REDACTED_WHOLE_NAME.test(letters) || (letters.endsWith('ssn') && !ISSN.test(name))
