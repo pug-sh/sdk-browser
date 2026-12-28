@@ -509,6 +509,13 @@ describe('Event proto integrity', () => {
       expect(referrer).not.toContain('s3cr3t')
     })
 
+    it('redacts a token that a badly joined link leaves in a utm param', () => {
+      window.history.replaceState({}, '', '/reset?utm_source=news&utm_campaign=spring?token=s3cr3t')
+      const ev = toEvent(PROJECT_ID, 'page_view', { sessionId: SESSION_ID, distinctId: DISTINCT_ID })
+      expect(ev!.autoProperties.$utmSource.value.value).toBe('news')
+      expect(ev!.autoProperties.$utmCampaign.value.value).toBe('spring?token=redacted')
+    })
+
     it('hands beforeSend the redacted value', () => {
       let seen = ''
       configureBeforeSend(e => {

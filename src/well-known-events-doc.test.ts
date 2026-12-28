@@ -1,12 +1,9 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 
-// Guards the two hand/generated boundaries that `make check-codegen`'s git-diff can't:
-//   1. WELL_KNOWN_EVENTS.md and the generated type registry must list the same events
-//      (they share one generator pass, so this catches hand-edits to either file).
-//   2. The domain links in README.md are hand-written prose — they must stay in sync with
-//      the reference doc's section headings, or the README silently drifts as new event
-//      domains are vendored in.
+// One generator pass writes all three of these, so this catches hand-edits to any of them:
+//   1. WELL_KNOWN_EVENTS.md and the generated type registry must list the same events.
+//   2. The domain links in README.md must match the reference doc's section headings.
 // Runs in `bun run test` with no build step (reads committed files only).
 
 const read = (rel: string): string => readFileSync(new URL(rel, import.meta.url), 'utf8')

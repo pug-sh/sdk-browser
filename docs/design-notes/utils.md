@@ -43,71 +43,122 @@ next read, whereas the unsafe direction would be never expiring.
 
 ## <a id="scruburl"></a>`scrubUrl` / `configureUrlRedaction`
 
-Replaces the values of known-sensitive query **and fragment** params (`token`, `access_token`, `code`,
-`email`, `password`, … — case-insensitive, plus any key ending `_token` while the default list is
-active) with `redacted`. Applied to `$url`/`$referrer` in `toEvent` and `form.action` in `form.ts`
-**before** `beforeSend` runs, so the hook adds masking rather than being the only thing between a reset
-token and the backend.
-
-A *replacement* list is exact-match by name, still case-insensitive — being the integrator's own
-statement.
+Replaces the values of known-sensitive query **and fragment** params (`token`, `code`, `email`,
+`password` and the rest of the README's table) with `redacted`. Applied to `$url`, `$referrer` and the
+query `$utm*` is read from in `toEvent`, and to `form.action` in `form.ts`, **before** `beforeSend` runs,
+so the hook adds masking rather than being the only thing between a reset token and the backend.
 
 ### Why the fragment matters on its own
 
-An OAuth implicit-flow `#access_token=…` is never sent to a server **except** through analytics, since
+An OAuth implicit-flow `#access_token=...` is never sent to a server **except** through analytics, since
 it is part of `location.href`.
 
-A fragment is redacted when it has a `?` (a hash route's query) or contains an `=` (a bare
-implicit-flow fragment). Anything else carries no params.
+### Why it scans the string instead of parsing it
 
-### Why the no-slash guard was removed
+It used to hand the query to `URLSearchParams`, which splits at a raw `&` and nowhere else. A token
+that any other delimiter introduced became part of a harmless param's value and was sent:
 
-It read a slash as "this is a route, not a query" — but `#access_token=…&state=/dashboard` and
-`…&redirect_uri=https://…` are the ordinary shape of an OIDC callback, so the guard **disabled
-redaction in precisely the case the fragment handling exists for**.
+| URL | what `URLSearchParams` saw |
+|---|---|
+| `#access_token=T&state=/orders?page=2` | `page`: only the text after the first `?` was parsed |
+| `#/welcome?x=1#access_token=T` | `x` |
+| `?lang=en?token=T` | `lang` |
+| `?id=7&amp;token=T` | `amp;token` |
+| `#/reset;token=T` | `/reset;token` |
+| `/login?next=%2Finvite%3Ftoken%3DT` | `next` |
 
-Nothing is lost by dropping it: `redactQuery` already returns null when no key matched, so a genuine
-hash route (`#/orders/42`, `#section`, `#/search/q=shoes/page=2`) comes back byte-identical through the
-same path.
+So `DELIMITER` lists everything a param can start after, raw or percent-encoded any number of times. A
+URL inside another param's value is encoded once for each URL around it, so matching the encoded forms
+reads it at any depth without decoding and re-encoding.
 
-### The shared null protocol
+A URL can also be encoded into the path, as in `/go/https%3A%2F%2Fx.com%2Finvite%3Ftoken%3DT`, so the scan
+starts at an encoded `?` or `#` too. That stretch stops at the page's own query. If it ran on,
+`/go/%2Fa%3Ftoken%3DT?lang=en` would lose its `lang` with the token.
 
-`redactQuery` and `redactFragment` share one "unchanged" signal (null), so `scrubUrl` has a single
-comparison rather than one null-check and one string-equality check.
+This also made the parse-and-reserialize path and its string-level fallback one path. A `form.action`
+the browser cannot parse comes back as raw attribute text, template bugs and live reset tokens included,
+and it is now read like any other URL. Nothing but the redacted values changes, so a redacted `$url` can
+be compared with server logs byte for byte.
 
-### Live iteration over `params.keys()`
+A slash is a delimiter, never a sign that the fragment is a route. A guard that read it that way
+disabled redaction for `#access_token=...&state=/dashboard`, the ordinary shape of an OIDC callback.
 
-Not over an `Array.from` copy: `set()` on the key at the cursor replaces that pair in place and only
-ever splices away *later* duplicates of the same name, so no distinct key is skipped. Fuzzed against a
-copying implementation over 50k query strings — **0 divergences**.
+### Where a redacted value ends
 
-### Fail-closed on an unparseable URL
+Only at an `&`, and only one encoded no more often than the param's own `=`:
 
-`scrubOpaque` runs the same matchers over the sliced query/fragment at the string level. The reachable
-funnel is a malformed `form.action`: when the browser cannot parse the attribute it hands back the raw
-attribute text, template bugs and live reset tokens included. **This is the one privacy control that
-otherwise failed toward leaking.** A no-match unparseable input still returns byte-identical through
-the shared null protocol.
+- `token=a/b;c?d` is dropped whole. Any of those can be in a token, so stopping at one would send the
+  rest. In a URL that joins its params with `;`, the ones after a redacted one go too.
+- `password=a%26b` is dropped whole: that `&` belongs to the value. In
+  `next=%2Fa%3Ftoken%3DT%26page%3D2` the same `%26` ends it, because the `=` is encoded as often.
 
-No base is used — the three inputs are always absolute.
+The scan keeps looking for sensitive names inside a value it is dropping. In
+`next=%2Fa%3Ftoken%3DA?code=B%26C`, `token` ends at the `%26` but `code`, which started inside it, does
+not. Without that, `C` was sent. A fuzz run against the old implementation found it.
+
+### Which names match
+
+A name is reduced to its letters, so `resetToken`, `reset-token`, `resettoken` and `user[token]` need no
+entries of their own. The old rule was an exact name or a `_token` suffix, and missed all four.
+
+Most names match at the end of a longer one, as in `payment_intent_client_secret`. Tried on 18,700 param
+names from the source of other analytics tools, Keycloak and our own repos, this caught everything the old
+rule did. Test data aside, what it added was nearly all credentials, identifiers and page tokens such as
+`nextToken`. The exceptions:
+
+- `password` and `secret` match anywhere: `password_confirmation` holds the password again.
+- `token` does not, because `token_type` and `max_tokens` say nothing private. `token_hash` (Supabase) and
+  `token_hint` (the ID token in an OIDC logout's `id_token_hint`) are listed instead.
+- `code` and `auth` match only as the whole name, because of `promo_code`, `country_code` and
+  `require_auth`. `oobCode` (Firebase) is listed.
+- `ticket` (CAS) is left out: `ticket_id` and `ticket` are ordinary params on support and event sites.
+- `passwordless`, `secretary` and `microphone` are ordinary words with a listed name in them, and are passed
+  over. `passwordless_token` still ends in `token`.
+- `issn`, a journal's number, ends in `ssn` and is passed over, but only as a word of its own: `e-issn`,
+  `eissn`, `journalIssn`. It used to be cut out wherever it came up, so `apissn`, which is `api_ssn`, was
+  sent. A run-together `journalissn` is redacted for the same reason.
+
+A name can hold a delimiter itself, as `api%2Fkey` does, so these rules are tried on the whole name and on
+the part after its last delimiter. In a route (`#/reset;token=`) or after a `;` only that part is the name.
+A whole name that starts with a `/` is a route, and one is never read across a `;`, which is why
+`#/reset-password;step=2` and `?password;step=2` keep their `step`.
+
+In a query only the whole name counts, unless a `/` comes first (`?/reset/token=`), so `promo%2Fcode` is not
+`code`, and a listed `id` is not `user%2Fid`. v0.1.14 redacted both. A fragment can be a route, so `#user/id=`
+is read as `id` too.
+
+A *replacement* list is exact-match by name, still case-insensitive, being the integrator's own
+statement. It is looked for in all the same places, and its names can hold a delimiter too: the text before
+the `=` only has to end in one, after a delimiter (a `/` only where it can be a route's), so `Order #` and
+`d[/data/phone]` are found. A name with an `=` in it is found in the page's own params, but not inside
+another param's value. Each name is kept both decoded and as written, so `user%5Bid%5D` is `user[id]`, and a
+literal `%74oken` is still found.
+
+A space and a `+` count as one character. The `+` that stands for a space is encoded again inside another
+param's value, so a listed `Order ID` is `Order%2BID` in `next=%2Fcb%3FOrder%2BID%3D7`.
+
+### How far back a name is looked for
+
+To the last raw `=` for a raw param, and to the last `=` of any kind for an encoded one. Going back to the raw
+one for both would find a name with an `=` in a nested URL too, but it reads the whole nested query again for
+each of its params: a link of 64,000 characters took 1.4 s instead of 16 ms.
+
+### What it does not see
+
+The path's own params (`/reset;token=...`), and anything inside a JSON or base64 value.
 
 ### Non-string input passes through untouched
 
 `form.action` is element-typed when a form control is named `action` (named-property shadowing on
-`HTMLFormElement`), and the guard's `includes` probes sit **outside** the try, so the leading `typeof`
-check is what keeps the never-throws promise.
-
-### Byte-identity caveat
-
-Unchanged URLs are returned byte-identical rather than re-encoded. But a URL that *is* redacted gets
-its whole query re-serialized by `URLSearchParams`, normalizing untouched pairs too — documented in
-README for anyone joining `$url` against server logs.
+`HTMLFormElement`), so the leading `typeof` check is what keeps the never-throws promise. Nothing after it
+can throw: names are decoded with `URLSearchParams` because `decodeURIComponent` throws on a malformed
+escape.
 
 ### `redactUrlParams: []` warns
 
-An empty `Set` is truthy and matches nothing, so `[]` disabled redaction exactly like `false` but
+An empty list is truthy and matches nothing, so `[]` disabled redaction exactly like `false` but
 silently — which `userList.filter(...)` coming up empty reaches without anyone meaning to. It warns and
-falls back to the default list.
+falls back to the default list. So does a list of blank names, which `''.split(',')` gives.
 
 Validation lives in `pug.ts` because of this module's no-imports rule.
 

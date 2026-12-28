@@ -42,9 +42,9 @@ jobs:
       - name: Verify vendored codegen is up to date
         run: |
           make protos
-          if ! git diff --quiet -- src/gen src/well-known-events.generated.ts WELL_KNOWN_EVENTS.md; then
-            echo "::error::Vendored codegen is stale. Run 'make protos' and commit src/gen + src/well-known-events.generated.ts + WELL_KNOWN_EVENTS.md."
-            git diff --stat -- src/gen src/well-known-events.generated.ts WELL_KNOWN_EVENTS.md
+          if ! git diff --quiet -- src/gen src/well-known-events.generated.ts WELL_KNOWN_EVENTS.md README.md; then
+            echo "::error::Vendored codegen is stale. Run 'make protos' and commit src/gen + src/well-known-events.generated.ts + WELL_KNOWN_EVENTS.md + README.md."
+            git diff --stat -- src/gen src/well-known-events.generated.ts WELL_KNOWN_EVENTS.md README.md
             exit 1
           fi
 

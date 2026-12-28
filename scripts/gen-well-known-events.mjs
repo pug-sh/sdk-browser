@@ -3,13 +3,14 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { getExtension } from '@bufbuild/protobuf'
 
-// Builds two artifacts from the vendored protos, both from a single discovery pass so
+// Builds three artifacts from the vendored protos, all from a single discovery pass so
 // they can never disagree on the event set:
 //
 //   1. src/well-known-events.generated.ts — a TYPE-ONLY registry mapping every web
 //      well-known event name to its protobuf *PropertiesSchema *type*.
 //   2. WELL_KNOWN_EVENTS.md — the human reference (linked from README), listing every
 //      web event with its property names, JS types, and documented constraints.
+//   3. README.md's line of links to that reference's sections, one per event domain.
 //
 // It introspects the schemas from a throwaway compile of src/gen produced by
 // `make typed-events` (tsc -p tsconfig.gen.json -> .codegen-tmp). We import that
@@ -208,8 +209,9 @@ for (const e of entries) {
   byDomain.get(t).push(e)
 }
 
-const docSections = [...byDomain.entries()]
-  .sort(([a], [b]) => a.localeCompare(b))
+const domains = [...byDomain.entries()].sort(([a], [b]) => a.localeCompare(b))
+
+const docSections = domains
   .map(([title, evs]) => {
     const rows = evs
       .sort((a, b) => a.kind.localeCompare(b.kind))
@@ -246,3 +248,12 @@ ${docSections}
 const docPath = join(repoRoot, 'WELL_KNOWN_EVENTS.md')
 writeFileSync(docPath, docContent)
 console.log(`Wrote ${entries.length} well-known events to ${docPath}`)
+
+const readmePath = join(repoRoot, 'README.md')
+const readme = readFileSync(readmePath, 'utf8')
+const DOMAIN_LINKS = /^\[.*\]\(\.\/WELL_KNOWN_EVENTS\.md#.*\)$/m
+if (!DOMAIN_LINKS.test(readme))
+  throw new Error('README.md has no line of links to the sections of WELL_KNOWN_EVENTS.md')
+const domainLinks = domains.map(([title]) => `[${title}](./WELL_KNOWN_EVENTS.md#${title.toLowerCase()})`).join(', ')
+writeFileSync(readmePath, readme.replace(DOMAIN_LINKS, domainLinks))
+console.log(`Wrote ${domains.length} domain links to ${readmePath}`)
