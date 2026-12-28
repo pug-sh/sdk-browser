@@ -360,7 +360,8 @@ export const setReplayTrigger = (replayTrigger: number): void => {
     return
   }
   state = { ...state, replayTrigger }
-  if (mayWriteToDevice()) {
+  // Another tab can have stored a new session meanwhile, whose ids a reset() put there.
+  if (mayWriteToDevice() && read()?.sessionId === state.sessionId) {
     write(state)
   }
 }

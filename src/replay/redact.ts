@@ -7,18 +7,37 @@ export type RedactedJson = string & { readonly __redacted: true }
 export const MARKED = '[data-pug-no-capture]'
 const TYPED = 'textarea,[contenteditable]:not([contenteditable="false" i])'
 
-// How much of a place is recorded: all of it, no text, or nothing. What is inside it is never recorded more.
+// The browser fills <selectedcontent> with a copy of the chosen option, which carries no mark of the original's.
+const LEFT_OUT = `${MARKED},selectedcontent`
+
+// How much of a place is recorded: all of it, no text, no text or media, or nothing. What is inside it is never
+// recorded more.
 const SHOWN = 0
 const MASKED = 1
-const HIDDEN = 2
+const ENTERED = 2
+const HIDDEN = 3
 
 const FIELD_TAGS = new Set(['input', 'select', 'textarea'])
 
 // Their value is the page's own wording, not something the visitor entered.
 const BUTTON_TYPES = /^(?:button|checkbox|image|radio|reset|submit)$/i
 
-// Where a page keeps what a field holds, such as the wrapper of a <textarea> that grows with its text.
-const FIELD_COPY = /[-_:]value$|^aria-value/
+// Where a page keeps what a field holds, such as the wrapper of a <textarea> that grows with its text,
+// or the modelvalue that Vue leaves on a component's element.
+const FIELD_COPY = /.value$|^aria-value/
+
+// Whose value is the page's own. An <input>'s is masked before it gets here.
+const VALUE_TAGS = /^(?:button|data|input|li|meter|option|param|progress)$/
+
+const MEDIA = /^(?:background|cite|data|poster|rr_src|src|srcset)$/
+
+// A whole document in an attribute, like srcdoc.
+const INLINE_DOCUMENT = /^\s*data:(?!(?:audio|font|image|video)\/|text\/css|application\/[\w.-]*font)[^,\s]*,/i
+const INLINE_DRAWING = /^\s*data:image\/svg/i
+
+// Whole tokens, comments too, so that a quote inside one is not taken for the start of the next.
+const CSS_URL =
+  /\/\*[^]*?\*\/|(url\(\s*)([^"'\\)]*(?:\\[^][^"'\\)]*)*)|("[^"\\\n]*(?:\\[^][^"\\\n]*)*|'[^'\\\n]*(?:\\[^][^'\\\n]*)*)(["']?)/gi
 
 const UNSEEN = /^(?:on|content$|srcdoc$)/
 
@@ -43,6 +62,13 @@ const STATES = new Set(
 // What a web component is placed and styled by. Its other attributes are what the page tells it.
 const STRUCTURE = /^(?:class|dir|exportparts|hidden|id|is|lang|part|role|slot|style|tabindex|rr_.*|_cssText)$/
 
+// Hold text that nothing here takes out. The recorder does not switch them on.
+const UNREDACTED: ReadonlySet<IncrementalSource> = new Set([
+  IncrementalSource.CanvasMutation,
+  IncrementalSource.Font,
+  IncrementalSource.Log,
+])
+
 const mask = (text: string): string => text.replace(/\S/g, '*')
 
 // Read off the built-in prototypes: a form's field or a web component's own property can be named like any of these.
@@ -52,11 +78,11 @@ const read = <T extends Node, K extends keyof T>(prototype: T, key: K, node: Nod
 const ownLevel = (node: Node): number => {
   const type = read(Node.prototype, 'nodeType', node)
   if (type === 9 /* DOCUMENT_NODE */) {
-    return read(Document.prototype, 'designMode', node) === 'on' ? MASKED : SHOWN
+    return read(Document.prototype, 'designMode', node) === 'on' ? ENTERED : SHOWN
   }
   const matches = (selector: string) =>
     type === 1 /* ELEMENT_NODE */ && Element.prototype.matches.call(node as Element, selector)
-  return matches(MARKED) ? HIDDEN : matches(TYPED) ? MASKED : SHOWN
+  return matches(LEFT_OUT) ? HIDDEN : matches(TYPED) ? ENTERED : SHOWN
 }
 
 /** What `node` is shown in. Leads out through slots, shadow roots and frames, where `closest()` stops. */
@@ -92,7 +118,7 @@ export const createRedactor = (
     if (!node) {
       return HIDDEN // not on the page, so nothing says that it may be recorded
     }
-    let level = node === document ? around : levels.get(node)
+    let level = node === document ? Math.max(around, ownLevel(node)) : levels.get(node)
     if (level === undefined) {
       level = Math.max(ownLevel(node), levelOf(shownIn(node)))
       levels.set(node, level)
@@ -109,7 +135,7 @@ export const createRedactor = (
       return ''
     }
     // A style sheet's text is no text of the page's.
-    return level === MASKED && !/^style$/i.test(`${node?.parentNode?.nodeName}`) ? mask(text) : text
+    return level !== SHOWN && !/^style$/i.test(`${node?.parentNode?.nodeName}`) ? mask(text) : text
   }
 
   const cleanAttributes = (id: number, attributes: Record<string, unknown>): void => {
@@ -118,7 +144,8 @@ export const createRedactor = (
     const isWebComponent = tag.includes('-')
     const isDrawing = !!el && 'ownerSVGElement' in el
     // Of the place it is in: an editor's own attributes are the page's, not the visitor's.
-    const isMasked = levelOf(el && shownIn(el)) === MASKED
+    const place = levelOf(el && shownIn(el))
+    const isMasked = place !== SHOWN
 
     // Read by scripts rather than shown or used by CSS. In a drawing a name such as stroke-width is neither.
     const isForScripts = (name: string): boolean =>
@@ -132,16 +159,23 @@ export const createRedactor = (
       if (UNSEEN.test(name) || JSON_VALUE.test(value) || (tag === 'option' && name === 'selected')) {
         return undefined
       }
+      if (INLINE_DOCUMENT.test(value) || (isMasked && INLINE_DRAWING.test(value))) {
+        return undefined
+      }
+      // A picture put into an editor is as much the visitor's as the text around it.
+      if (place === ENTERED && (MEDIA.test(name) || (tag === 'image' && /^(?:xlink:)?href$/.test(name)))) {
+        return undefined
+      }
       if (
         FIELD_COPY.test(name) ||
-        (isWebComponent && name === 'value') ||
+        (name === 'value' && !VALUE_TAGS.test(tag)) ||
         (isMasked &&
           (TEXT_ATTRIBUTES.test(name) || (isForScripts(name) && !value.split(/\s+/).every(word => STATES.has(word)))))
       ) {
         return mask(value)
       }
       if (name === 'style' || name === '_cssText') {
-        return value // stringify scrubs the URLs in every kind of CSS
+        return value // its URLs are scrubbed below, with those of all other CSS
       }
       return name.endsWith('srcset') ? value.replace(/\S+/g, scrubUrl) : scrubUrl(value)
     }
@@ -183,7 +217,7 @@ export const createRedactor = (
 
   /**
    * The event as JSON, redacted, or undefined when none of it may be recorded. Changes `event` in place:
-   * rrweb keeps nothing of it but node ids.
+   * rrweb keeps its nodes, but reads only their ids.
    */
   return (event: eventWithTime): RedactedJson | undefined => {
     levels.clear()
@@ -217,15 +251,36 @@ export const createRedactor = (
       if (maskAllText) {
         event.data.text = mask(event.data.text) // rrweb leaves in what a checkbox or radio button stands for
       }
+    } else if (event.data.source === IncrementalSource.MouseInteraction) {
+      // Where on a marked keypad the visitor clicks says what they enter.
+      if (!isShown(event.data.id)) {
+        return undefined
+      }
+    } else if (
+      event.data.source === IncrementalSource.MouseMove ||
+      event.data.source === IncrementalSource.TouchMove ||
+      event.data.source === IncrementalSource.Drag
+    ) {
+      event.data.positions = event.data.positions.filter(({ id }) => isShown(id))
+      if (event.data.positions.length === 0) {
+        return undefined
+      }
+    } else if (UNREDACTED.has(event.data.source)) {
+      return undefined
     }
-    // CSS reaches an event six ways (attributes, sheets, inserted rules…), so its URLs are found in the JSON:
-    // first those without quotes, then all with, since @import and image-set() take one without url().
-    return JSON.stringify(event)
-      .replace(/(url\(\s*)([^"')\\]+)/g, (_, open: string, url: string) => open + scrubUrl(url))
-      .replace(
-        /(\\"|')([^"'\\]*[?#][^"'\\]*)/g,
-        (_, quote: string, url: string) => quote + scrubUrl(url),
-      ) as RedactedJson
+    // CSS reaches an event six ways (attributes, sheets, inserted rules…), so its URLs are looked for in every
+    // string. In quotes too, since @import and image-set() take one without url().
+    return JSON.stringify(event, (_, value) =>
+      typeof value === 'string'
+        ? value.replace(CSS_URL, (token, open?: string, bare = '', quoted?: string, close = '') =>
+            open
+              ? open + scrubUrl(bare)
+              : quoted && /[?#]/.test(quoted)
+                ? quoted[0] + scrubUrl(quoted.slice(1)) + close
+                : token,
+          )
+        : value,
+    ) as RedactedJson
   }
 }
 

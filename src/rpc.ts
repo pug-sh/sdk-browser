@@ -112,7 +112,7 @@ const errorFromResponse = async (res: Response, path: string): Promise<RpcError>
   }
 }
 
-/** Headers for a Connect binary-codec request, shared by `unaryCall` and `transport.beacon`. */
+/** Headers for a Connect binary-codec request, shared by `connectFetch` and `transport.beacon`. */
 export const connectHeaders = (apiKey: string): Record<string, string> => ({
   'content-type': 'application/proto',
   'connect-protocol-version': '1',
@@ -168,6 +168,17 @@ export const connectFetch = async <T>(
 }
 
 /**
+ * Throws on a 2xx that isn't protobuf (a captive portal, a CDN health page): fromBinary would fail on it with a
+ * cryptic wire-format error, and an upload, which reads no body, would take it for success.
+ */
+export const requireProtobuf = (res: Response, method: string): void => {
+  const contentType = res.headers.get('content-type') ?? ''
+  if (contentType && !contentType.includes('proto')) {
+    throw new Error(`RPC ${method}: expected a protobuf response but got content-type "${contentType}"`)
+  }
+}
+
+/**
  * A unary RPC over the Connect protocol with the binary codec — hand-rolled `fetch` replacing
  * `@connectrpc/connect-web` to shrink the bundle, on the same wire format `transport.beacon` uses.
  * Throws as {@link connectFetch} does.
@@ -188,12 +199,7 @@ export const unaryCall = async <I extends DescMessage, O extends DescMessage>(
     `${method.parent.typeName}/${method.name}`,
     { method: 'POST', body },
     async res => {
-      // A 2xx whose body isn't protobuf (a captive portal, a CDN health page) makes fromBinary throw a
-      // cryptic wire-format error; check the content-type first so the message names the real cause.
-      const contentType = res.headers.get('content-type') ?? ''
-      if (contentType && !contentType.includes('proto')) {
-        throw new Error(`RPC ${method.name}: expected a protobuf response but got content-type "${contentType}"`)
-      }
+      requireProtobuf(res, method.name)
       return fromBinary(method.output, new Uint8Array(await res.arrayBuffer()))
     },
     timeoutMs,

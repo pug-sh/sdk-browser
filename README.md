@@ -155,7 +155,7 @@ optOutTracking()
 | `endpoint` | `string` | `https://api.pugs.dev` | Backend base URL. |
 | `batch` | `BatchOptions` | | Batching overrides (`maxSize`, `maxWaitMs`, `maxQueueSize`). |
 | `debug` | `boolean` | `false` | Logs internal activity (each event tracked, plus the consent-denied and `dryRun` drops) to `console.debug`. Turn it on when events aren't arriving. Warnings and errors are always logged regardless, so this can only widen what you see. See [Debugging](#debugging). |
-| `dryRun` | `boolean` | `false` | Builds events as normal but never sends them. Does not change consent, or what `isTrackingEnabled()` reports. |
+| `dryRun` | `boolean` | `false` | Builds events as normal but never sends them, and records no sessions. Does not change consent, or what `isTrackingEnabled()` reports. |
 | `excludeAutomatedBrowsers` | `boolean` | `false` | Send nothing from browsers driven by automation (Playwright, Puppeteer, Selenium, headless Chrome). See [Automated browsers](#automated-browsers). |
 | `autoCapture` | `boolean \| AutoCaptureSelection` | `true` | Controls SDK-owned automatic listeners. `false` disables all automatic capture; an object is an **allowlist** enabling only the keys set to `true`, with every omitted key off. |
 | `sessionReplay` | `boolean` | `false` | Records sessions, so you can play them back in the dashboard. Also needs session replay to be on in the project's settings, and the visitor's `'granted'` consent. See [Session replay](#session-replay). |
@@ -431,7 +431,7 @@ Add the `data-pug-no-capture` attribute to any element whose text should not be 
 
 Only the text and a link's `href` are left out; `id` and `class` are still sent, so keep PII out of those as well.
 
-In a [session recording](#session-replay) the element is left out altogether, and an empty box of its size stands in for it.
+In a [session recording](#session-replay) the element is left out altogether, and an empty box of its size and `class` stands in for it.
 
 #### `beforeSend`: redact, rewrite or drop any event
 
@@ -504,7 +504,7 @@ That alone records nothing. A session is recorded only when:
 - session replay is on in the project's settings, which choose the share of sessions to record, and the events, rage clicks and dead clicks that start a recording in the others;
 - the visitor's [consent](#tracking-consent-api) is `'granted'`. Under the default, `'cookieless'`, nothing is recorded. When consent is withdrawn, recording stops, and what has not been uploaded yet is discarded. Your site's other open tabs go on recording until they are told too.
 
-Rage and dead clicks can start a recording only while `autoCapture` captures them. If nothing is recorded, [`debug: true`](#debugging) logs why.
+Rage and dead clicks can start a recording only while `autoCapture` captures them. A recording starts with an event that is sent, so with `autoCapture: false` it waits for your first `track()`, and `dryRun` turns it off. For most other reasons, [`debug: true`](#debugging) logs why nothing is recorded.
 
 #### What a recording holds
 
@@ -512,13 +512,13 @@ A recording shows the page as the visitor saw it, with any names, emails or amou
 
 | On the page | In the recording |
 | --- | --- |
-| Form fields and `contenteditable` regions | Masked: `*` for each character. Which checkboxes and radio buttons are ticked does show. |
+| Form fields and `contenteditable` regions | Masked: `*` for each character. Pictures and other media in an editor are left out. Which checkboxes and radio buttons are ticked does show. |
 | Hidden inputs and file inputs | Left out. |
-| [`data-pug-no-capture`](#data-pug-no-capture-dont-capture-element-text) elements | Left out, with everything inside them. |
+| [`data-pug-no-capture`](#data-pug-no-capture-dont-capture-element-text) elements | Left out, with everything inside them and where on them the visitor points or clicks. Their size and `class` stay. |
 | JSON in attributes, where frameworks keep a page's state | Left out. |
-| Any other text, and attributes such as `alt`, `title` or `data-*` | Recorded, unless the project's settings mask all text. Even then, common states such as `data-state="open"` are kept, because the page's styles depend on them. |
+| Any other text, including URLs shown as text, and attributes such as `alt`, `title` or `data-*` | Recorded, unless the project's settings mask all text. Even then, common states such as `data-state="open"` are kept, because the page's styles depend on them. |
 | Links | Their address is [cut short](#a-clicked-links-address-is-cut-short), as it is for a click. |
-| Other URLs | [Sensitive params](#sensitive-url-params-are-redacted) are redacted. |
+| Other URLs, in attributes and CSS | [Sensitive params](#sensitive-url-params-are-redacted) are redacted. |
 
 If your page repeats what a visitor types, as a live preview does, the repetition counts as the page's own text, so mark it with `data-pug-no-capture`.
 

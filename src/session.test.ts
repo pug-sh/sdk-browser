@@ -238,6 +238,15 @@ describe('setReplayTrigger', () => {
     expect(currentSession()?.replayTrigger).toBeUndefined()
   })
 
+  it('does not write over the session another tab has stored meanwhile', () => {
+    resolveSessionId()
+    const other = (mockStorage.getItem(SESSION_KEY) as string).replace(/"sessionId":"[^"]+"/, '"sessionId":"other"')
+    mockStorage.setItem(SESSION_KEY, other)
+    setReplayTrigger(3)
+
+    expect(mockStorage.getItem(SESSION_KEY)).toBe(other)
+  })
+
   it('writes nothing to the device without full consent, or without a session', () => {
     setReplayTrigger(3)
     expect(mockStorage.getItem(SESSION_KEY)).toBeNull()

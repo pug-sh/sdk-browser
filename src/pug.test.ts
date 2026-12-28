@@ -114,6 +114,7 @@ const replaySpies = {
 
 vi.mock('./session-replay.js', () => ({
   createSessionReplay: vi.fn(() => replaySpies),
+  discardStoppedRecordings: vi.fn(),
 }))
 
 vi.mock('./profile.js', () => ({
@@ -1571,6 +1572,23 @@ describe('session replay', () => {
     expect(replaySpies.destroy).toHaveBeenCalledBefore(vi.mocked(destroySession))
     // Both send as the page may be closing, and the events come first.
     expect(transportSpies.destroy).toHaveBeenCalledBefore(replaySpies.destroy)
+  })
+
+  it('finishes an opt-out and a destroy() when the recorder fails', async () => {
+    const { init, setTrackingConsent, destroy } = await importPug()
+    init('project-id', options)
+    replaySpies.stop.mockImplementationOnce(() => {
+      throw new Error('boom')
+    })
+    replaySpies.destroy.mockImplementationOnce(() => {
+      throw new Error('boom')
+    })
+    vi.mocked(clearSession).mockClear()
+
+    expect(setTrackingConsent('denied')).toBe(false)
+    expect(clearSession).toHaveBeenCalled()
+    destroy()
+    expect(destroySession).toHaveBeenCalled()
   })
 
   it('logs its own failure and lets track() carry on', async () => {

@@ -9,7 +9,8 @@ type TimeField = 'sessionStartTime' | 'streamStartTime' | 'firstEventTime' | 'la
 type ConstantField = '$typeName' | '$unknown' | 'platform' | 'sdkVersion'
 
 /** An `UploadRecordingChunkRequest`, with its times in epoch milliseconds. */
-export type ChunkMessage = Omit<UploadRecordingChunkRequest, TimeField | ConstantField> & Record<TimeField, number>
+export type ChunkMessage = Required<Omit<UploadRecordingChunkRequest, TimeField | ConstantField>> &
+  Record<TimeField, number>
 
 /**
  * Written field by field rather than with `toBinary`, which needs the message's descriptor and the

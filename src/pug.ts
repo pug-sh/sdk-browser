@@ -30,7 +30,7 @@ import {
   resolveSessionId,
   type SessionConfig,
 } from './session.js'
-import { createSessionReplay, type SessionReplay } from './session-replay.js'
+import { createSessionReplay, discardStoppedRecordings, type SessionReplay } from './session-replay.js'
 import {
   type BeforeSendFn,
   configureBeforeSend,
@@ -309,7 +309,7 @@ const warnOnInsecureEndpoint = (endpoint: string): void => {
  * Reports a failed `init()` phase without letting it escape — `init()` must not throw into a host
  * application, and the SDK still runs (degraded) with the phase skipped.
  *
- * A `TypeError` here is one of the three consent-gate head guards firing: an SDK wiring fault, not a
+ * A `TypeError` here is one of the four consent-gate head guards firing: an SDK wiring fault, not a
  * hostile browser, so it is reported at error and named as such rather than as a warn that reads
  * like a blocked cookie store. @see docs/design-notes/tracking-consent.md#the-head-guards
  */
@@ -455,6 +455,11 @@ export const init = (projectId: string, options: InitOptions) => {
   // persistence the value is a per-load placeholder, and purging on that mints a new identity every
   // load. @see docs/design-notes/pug.md#non-granted-init
   if (!state.trackingConsent.isGranted()) {
+    try {
+      discardStoppedRecordings()
+    } catch (err) {
+      log.error('Failed to discard session recordings:', err)
+    }
     if (state.trackingConsent.isAuthoritative()) {
       // purgePersistedIdentity() drops the queue first, so it is not purged separately here.
       // init() returns void, so this outcome must not be left to be inferred from per-key errors: a
@@ -616,7 +621,14 @@ export const setTrackingConsent = (consent: TrackingConsent): boolean => {
       log.warn('Failed to re-arm tab tracking after consent was granted:', err)
     }
   } else {
-    state.sessionReplay?.stop(true)
+    let discarded = true
+    try {
+      state.sessionReplay?.stop(true)
+      discardStoppedRecordings()
+    } catch (err) {
+      discarded = false
+      log.error('Failed to discard session recordings:', err)
+    }
     // Identity removals run on every non-granted resolve — required when leaving 'granted', and
     // from another non-granted state a no-op in end state, though not free: they still issue
     // removals and may log on an unconfirmed one. The queue drop is scoped tighter, to transitions
@@ -628,7 +640,7 @@ export const setTrackingConsent = (consent: TrackingConsent): boolean => {
     // them destroyed the pre-banner page_view of every mid-page cookieless session for no
     // privacy gain, while a granted→granted re-assert kept its queue untouched.
     const dropQueue = resolved === 'denied' || wasGranted
-    ok = purgePersistedIdentity({ dropQueue }) && ok
+    ok = purgePersistedIdentity({ dropQueue }) && discarded && ok
   }
   state.autoCapture.apply()
   // Only on the transition *into* tracking: initUserAgentData() clears the hint cache synchronously
@@ -730,7 +742,11 @@ export const destroy = () => {
     log.error('Error during transport destroy:', err)
   }
   // After the events: a browser takes 64 KiB of keepalive requests at a time, and a recording can be sent again.
-  state.sessionReplay?.destroy()
+  try {
+    state.sessionReplay?.destroy()
+  } catch (err) {
+    log.error('Error during session replay destroy:', err)
+  }
 
   destroySession()
   destroyProfile()

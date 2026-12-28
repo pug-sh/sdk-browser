@@ -12,7 +12,7 @@ const IDLE_MS = 5 * 60 * 1000
 const RESYNC_MS = 60_000
 // Compresses to well under the server's limit on all but unusual pages.
 const MAX_CHUNK_CHARS = 4_000_000
-const MAX_DATA_BYTES = 1024 * 1024
+const MAX_DATA_BYTES = 900 * 1024
 const MAX_PAGE_URL_LENGTH = 2048
 const MAX_INLINE_FILE_CHARS = 32 * 1024
 
@@ -73,7 +73,7 @@ export const startRecording = (host: ReplayHost): Recorder => {
   let rageClickCount = 0
   let deadClickCount = 0
   let cutTimer: ReturnType<typeof setTimeout> | undefined
-  // Nothing can be played before a full snapshot, so nothing that comes ahead of one is kept.
+  // Nothing can be played before a full snapshot, so no change that comes ahead of one is kept.
   let needsSnapshot = true
   let isSnapshotQueued = false
   let resyncTimer: ReturnType<typeof setTimeout> | undefined
@@ -97,7 +97,11 @@ export const startRecording = (host: ReplayHost): Recorder => {
     document.removeEventListener('visibilitychange', onVisibilityChange)
     window.removeEventListener('pagehide', leave)
     document.removeEventListener('DOMContentLoaded', start)
-    stopRrweb?.()
+    try {
+      stopRrweb?.()
+    } catch (err) {
+      host.log.warn('Session replay could not detach from the page:', err)
+    }
     if (!discard) {
       leave()
     }
@@ -121,7 +125,9 @@ export const startRecording = (host: ReplayHost): Recorder => {
       }
     }
 
-  const queue = createUploadQueue(host.upload, giveUp)
+  const queue = createUploadQueue(host.upload, giveUp, err =>
+    host.log.debug('Session replay could not upload, and will try again:', err),
+  )
 
   const enqueue = (part: readonly RecordedEvent[]): void => {
     if (!stream || !owner) {
@@ -286,9 +292,17 @@ export const startRecording = (host: ReplayHost): Recorder => {
       blockSelector: BLOCKED,
       slimDOMOptions: 'all',
       errorHandler: err => {
+        // Not running yet: record() would go on without the observers it had still to install.
+        if (!stopRrweb) {
+          return false
+        }
         // From the page's own insertRule() or the like, which rrweb wraps: the page's to catch. Told by its tag,
         // because one from a frame is not of this window's class.
-        if (Object.prototype.toString.call(err) === '[object DOMException]') {
+        // Not so the one from rrweb's own query for the other radio buttons, when their name holds a quote.
+        if (
+          Object.prototype.toString.call(err) === '[object DOMException]' &&
+          !`${(err as DOMException).message}`.includes('input[type="radio"]')
+        ) {
           return false
         }
         host.log.debug('Session replay missed a change to the page:', err)

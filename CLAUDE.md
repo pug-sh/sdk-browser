@@ -207,9 +207,11 @@ and `'granted'` consent.
   of every module. It must import nothing stateful of the SDK's, and gets that through `ReplayHost` instead.
 - rrweb and fflate are `devDependencies`, imported only by `replay/vendor.ts`, which the build bundles in
   place. The build fails if `dist/` imports anything that is not in `dependencies`.
-- Every recorded event passes `replay/redact.ts`. It alone decides what is masked or hidden, by going from each
-  node out through slots, shadow roots and frames, and a node it cannot place is hidden.
-- Leaving `'granted'` discards what is not uploaded yet, including that of recorders stopped before.
+- Every recorded event passes `replay/redact.ts`, which goes from each node out through slots, shadow roots and
+  frames, and hides a node it cannot place. Two things are left to rrweb: `maskAllInputs` masks what is typed
+  into fields, and `BLOCKED` in `recorder.ts` leaves out hidden and file inputs and `<noscript>`.
+- Leaving `'granted'` discards what is not uploaded yet, including that of recorders stopped before, also when
+  this `init()` has replay off (`discardStoppedRecordings`).
 - An event can start or count towards the recording of its own session only.
 - `currentSession()` never starts or extends a session.
 

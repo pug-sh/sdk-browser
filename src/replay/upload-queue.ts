@@ -22,15 +22,18 @@ interface Item {
 /**
  * Uploads chunks one at a time and in order: the server takes a session's start from the first chunk to
  * arrive. A chunk stays queued until it is acknowledged, and resending one is safe, since it overwrites
- * itself. `onGiveUp` runs when no upload can succeed any more, with whether that is ordinary.
+ * itself. `onGiveUp` runs when no upload can succeed any more, with whether that is ordinary. `onRetry` runs at
+ * the first failure of a run.
  */
 export const createUploadQueue = (
   upload: (body: Uint8Array<ArrayBuffer>, keepalive: boolean) => Promise<void>,
   onGiveUp: (reason: unknown, isOrdinary: boolean) => void,
+  onRetry: (reason: unknown) => void,
 ) => {
   let queue: Item[] = []
   let sending = false
   let failures = 0
+  let lastFailure: unknown
   let retryTimer: ReturnType<typeof setTimeout> | undefined
 
   const clear = (): void => {
@@ -46,6 +49,7 @@ export const createUploadQueue = (
     try {
       await upload(item.body, keepalive)
       failures = 0
+      lastFailure = undefined
       queue = queue.filter(queued => queued !== item)
     } catch (err) {
       // Its other copy may have arrived meanwhile, or the queue been cleared.
@@ -59,6 +63,10 @@ export const createUploadQueue = (
         giveUp(err, isRetryable || REFUSED.has(code))
         return
       }
+      if (lastFailure === undefined) {
+        onRetry(err)
+      }
+      lastFailure = err
       clearTimeout(retryTimer)
       retryTimer = setTimeout(
         () => {
@@ -85,7 +93,7 @@ export const createUploadQueue = (
     add: (body: Uint8Array<ArrayBuffer>): void => {
       queue.push({ body, leaving: false })
       if (queue.reduce((total, item) => total + item.body.length, 0) > MAX_BACKLOG_BYTES) {
-        giveUp(new Error('uploads are not getting through'), true)
+        giveUp(lastFailure ?? new Error('uploads are not getting through'), true)
         return
       }
       // Not at once: on a page being left, flush() follows and would send this a second time.

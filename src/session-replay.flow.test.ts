@@ -130,6 +130,33 @@ describe('session replay, from init() to the network', () => {
     expect(uploads).toHaveLength(sent)
   })
 
+  it.each([
+    ['replay off, then denied', { sessionReplay: false }, 'denied'],
+    ['dryRun, then denied', { dryRun: true }, 'denied'],
+    ['consent denied', { trackingConsent: 'denied' }, undefined],
+    ['the default consent', { trackingConsent: undefined }, undefined],
+  ] as const)(
+    'sends nothing of before a destroy() once init() is called again with %s',
+    async (_name, options, consent) => {
+      start()
+      track('page_view')
+      await settle()
+      isDown = true
+      await changePage('SECRET')
+      await advance(10_000)
+      destroy()
+      start(options)
+      if (consent) {
+        setTrackingConsent(consent)
+      }
+      const sent = uploads.length
+      isDown = false
+      await advance(10 * 60_000)
+
+      expect(uploads).toHaveLength(sent)
+    },
+  )
+
   it('does not record the visitor after the one whose event asked for it', async () => {
     settings = { enabled: true, share: 0, triggers: { eventNames: ['signed_out'] }, maskAllText: false }
     start()

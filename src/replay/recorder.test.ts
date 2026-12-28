@@ -445,10 +445,20 @@ describe('startRecording', () => {
       expect(log.warn).toHaveBeenCalledTimes(level === 'warn' ? 1 : 0)
     })
 
+    it('says once that uploads are failing', async () => {
+      const failure = new RpcError('no storage', GrpcCode.Unavailable)
+      upload.mockRejectedValue(failure)
+      start()
+      await advance(5000)
+
+      expect(upload.mock.calls.length).toBeGreaterThan(1)
+      expect(log.debug.mock.calls.filter(([, reason]) => reason === failure)).toHaveLength(1)
+    })
+
     it('stops on a page too large to upload, sending none of it', async () => {
       start()
       await advance()
-      await changePage(randomBytes(900_000).toString('base64'))
+      await changePage(randomBytes(800_000).toString('base64'))
       await hidePage()
       expect(upload).toHaveBeenCalledTimes(2)
 

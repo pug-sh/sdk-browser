@@ -225,6 +225,13 @@ describe('createSessionReplay', () => {
     expect(resolveDistinctId).not.toHaveBeenCalled()
   })
 
+  it('does not take a page that a proxy answers with for a success', async () => {
+    await track()
+    fetchMock.mockResolvedValueOnce(new Response('<html>', { headers: { 'content-type': 'text/html' } }))
+
+    await expect(host().upload(new Uint8Array(1), false)).rejects.toThrow('text/html')
+  })
+
   it('uploads nothing once consent is gone', async () => {
     let granted = true
     replay = createSessionReplay('https://e', 'key', (() => granted) as typeof GRANTED)

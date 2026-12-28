@@ -111,6 +111,21 @@ describe('createRedactor', () => {
     expect(redactAttributes({ [name]: value })).toEqual({})
   })
 
+  it('drops a document held in an address, and with all text masked a drawing too', () => {
+    const drawing = 'data:image/svg+xml,<svg></svg>'
+    const attributes = { rr_src: 'data:text/html,<h1>SECRET</h1>', src: drawing }
+    expect(redactAttributes(attributes)).toEqual({ src: drawing })
+    expect(redactAttributes(attributes, { maskAllText: true })).toEqual({})
+  })
+
+  it('drops a change of a kind that can hold text it does not look for', () => {
+    const redact = createRedactor(scrubUrl, getSafeLinkTarget, false)
+    const data = { source: IncrementalSource.CanvasMutation, commands: [{ args: ['SECRET'] }] }
+    expect(
+      redact({ type: EventType.IncrementalSnapshot, data, timestamp: 0 } as unknown as eventWithTime),
+    ).toBeUndefined()
+  })
+
   it('drops an event of a kind it does not know', () => {
     const redact = createRedactor(scrubUrl, getSafeLinkTarget, false)
 
@@ -206,6 +221,12 @@ describe('createRedactor', () => {
     `image-set("/a.png?token=SECRET" 1x, linear-gradient(rgb(0 0 0), red) 2x, '/b,c.png?token=SECRET' 3x)`,
     'url("/a(1).png?token=SECRET&a=1") no-repeat',
     'url(/a.png?token=SECRET) no-repeat, url(/b.png?token=SECRET)',
+    'URL(/a.png?token=SECRET)',
+    'url(\n\t/a.png?token=SECRET)',
+    'url(/a\\(1\\).png?token=SECRET)',
+    `url("/a.png?q=O'Brien&token=SECRET")`,
+    `.a{font-family:'Inter'}.b{background:url(/b.png?token=SECRET)}.c{color:red}.e{content:'e'}`,
+    `/* don't */ .b{background:url(/b.png?token=SECRET)} .c{content:'c'}`,
   ])('scrubs only the addresses in the CSS %s', css => {
     expect(redactAttributes({ style: css }).style).toBe(css.replaceAll('SECRET', 'redacted'))
   })
@@ -255,11 +276,55 @@ describe('createRedactor', () => {
         'current-value': '******',
         label: 'Name',
       })
-      expect(redactAttributes({ 'data-replicated-value': 'SECRET', 'aria-valuenow': '42', value: 'open' })).toEqual({
+      expect(
+        redactAttributes({
+          'data-replicated-value': 'SECRET',
+          'aria-valuenow': '42',
+          modelvalue: 'SECRET',
+          value: 'SECRET',
+        }),
+      ).toEqual({
         'data-replicated-value': '******',
         'aria-valuenow': '**',
-        value: 'open',
+        modelvalue: '******',
+        value: '******',
       })
+    })
+
+    it('keeps a value that is wording of the page', () => {
+      expect(redactAttributes({ value: '3' }, { el: document.createElement('li') })).toEqual({ value: '3' })
+    })
+
+    it('leaves out the copy of the chosen option', async () => {
+      const json = await recordPage('<button><selectedcontent>SECRET</selectedcontent></button>', {
+        change: () => find('selectedcontent').append('SECRET-later'),
+      })
+
+      expect(json).toContain('selectedcontent')
+      expect(json).not.toContain('SECRET')
+    })
+
+    it.each([false, true])(
+      'leaves out pictures put into an editor, but not others (all text masked: %s)',
+      async maskAllText => {
+        const media = '<img src="https://e.com/SECRET.jpg" srcset="/SECRET.png 2x"><video poster="/SECRET.png"></video>'
+        const json = await recordPage(`<img src="https://e.com/shown.jpg"><div contenteditable>${media}</div>`, {
+          maskAllText,
+          change: () => find('div').insertAdjacentHTML('beforeend', media),
+        })
+
+        expect(json).toContain('shown.jpg')
+        expect(json).not.toContain('SECRET')
+      },
+    )
+
+    it('is masked on a page in design mode', async () => {
+      Object.defineProperty(Document.prototype, 'designMode', { configurable: true, get: () => 'on' })
+      const json = await recordPage('<p>SECRET</p>')
+      Reflect.deleteProperty(Document.prototype, 'designMode')
+
+      expect(json).toContain('******')
+      expect(json).not.toContain('SECRET')
     })
 
     it('does not show which option was chosen', async () => {
@@ -443,6 +508,26 @@ describe('createRedactor', () => {
       expect(json).not.toContain('SECRET')
     })
 
+    it('does not tell where in a marked region the visitor points or clicks', () => {
+      document.body.innerHTML = '<p></p><div data-pug-no-capture></div>'
+      record.mirror.add(find('p'), { id: 1 } as serializedNodeWithId)
+      record.mirror.add(find('div'), { id: 2 } as serializedNodeWithId)
+      const redact = createRedactor(scrubUrl, getSafeLinkTarget, false)
+      const event = (data: object) =>
+        redact({ type: EventType.IncrementalSnapshot, data, timestamp: 0 } as unknown as eventWithTime)
+      const click = (id: number) => event({ source: IncrementalSource.MouseInteraction, type: 2, id, x: 5, y: 5 })
+      const move = (...ids: number[]) =>
+        event({ source: IncrementalSource.MouseMove, positions: ids.map(id => ({ id, x: 5, y: 5, timeOffset: 0 })) })
+
+      expect(click(1)).toBeDefined()
+      expect(JSON.parse(move(1, 2) as string).data.positions).toMatchObject([{ id: 1 }])
+      // rrweb gives a node inside a blocked region the id -1.
+      for (const hidden of [2, -1]) {
+        expect(click(hidden)).toBeUndefined()
+        expect(move(hidden)).toBeUndefined()
+      }
+    })
+
     it('does not tell what is picked in a marked region', async () => {
       document.body.innerHTML = '<p>shown</p><user-card data-pug-no-capture></user-card><x-group></x-group>'
       const radio = '<input type="radio" value="SECRET">'
@@ -583,6 +668,13 @@ describe('dropInlineFiles', () => {
     ])
 
     expect(drop(json, 10)).toBe(json)
+  })
+
+  it('copes with a style that holds a file of 16 MB', () => {
+    const file = 'A'.repeat(16 * 1024 * 1024)
+    for (const css of [`url(${file})`, `url("${file}")`]) {
+      expect((redactAttributes({ style: css }).style as string).length).toBe(css.length)
+    }
   })
 
   it('copes with a file of 16 MB', () => {

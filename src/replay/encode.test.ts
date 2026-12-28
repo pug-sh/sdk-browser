@@ -1,4 +1,4 @@
-import { fromBinary } from '@bufbuild/protobuf'
+import { fromBinary, toBinary } from '@bufbuild/protobuf'
 import { timestampMs } from '@bufbuild/protobuf/wkt'
 import { describe, expect, it } from 'vitest'
 import { RecordingPlatform, RecordingTrigger } from '../gen/common/v1/recording_pb.js'
@@ -12,7 +12,7 @@ const CHUNK = {
   sequenceNumber: 300,
   distinctId: 'usér-1',
   sessionStartTime: 1_766_600_000_001,
-  streamStartTime: 1_766_600_001_000,
+  streamStartTime: 1_766_600_001_250,
   firstEventTime: 1_766_600_002_500,
   lastEventTime: 1_766_600_012_999,
   pageUrl: 'https://example.com/a?b=c',
@@ -36,7 +36,9 @@ describe('encodeChunk', () => {
         return [localName, localName in times ? timestampMs(value as typeof message.sessionStartTime & object) : value]
       }),
     )
-    expect(decoded).toEqual({ ...rest, ...times, platform: RecordingPlatform.WEB, sdkVersion: SDK_VERSION })
+    expect(decoded).toStrictEqual({ ...rest, ...times, platform: RecordingPlatform.WEB, sdkVersion: SDK_VERSION })
+    // fromBinary goes by a field's number alone and lets a wrong wire type pass. The server does not.
+    expect(encodeChunk(CHUNK)).toEqual(toBinary(UploadRecordingChunkRequestSchema, message))
   })
 
   it('leaves the page address out of all but the first chunk', () => {

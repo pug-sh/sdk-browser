@@ -26,7 +26,7 @@ The gate is `isGranted()`, not `isTracking()`: a recording is filed under a sess
 cookieless visitor has neither. Withdrawing consent discards what is not uploaded yet, as it does the event
 queue. That includes the recordings of earlier sessions, whose last chunks can wait minutes to be sent again:
 `stoppedRecorders` keeps hold of them, outside the controller, because an `init()` after `destroy()` makes a
-new one.
+new one. That `init()` can have replay off, so `pug.ts` discards them itself, with or without a controller.
 
 Everything hangs off `track()`. A session exists once an event has carried it, so there is nothing to record
 before the first event, and `currentSession()` never starts or extends one: recording must not keep a
@@ -95,8 +95,8 @@ what it is shown in, and that leads out through slots, shadow roots and same-ori
 Built-in properties are read off their prototypes, and nothing is remembered from one event to the next. A
 node that is not on the page counts as hidden, because nothing says that it may be recorded.
 
-rrweb is still told to block what is marked, which saves it the work, but not what to mask: that is decided in
-one place.
+rrweb is still told to mask what is typed into fields, which `redact.ts` relies on, and to block what is marked,
+which saves it the work.
 
 **It does not know everything that holds text.** `redact.ts` takes out:
 
@@ -104,13 +104,17 @@ one place.
   `<textarea>`'s own text, unmasked.
 - **other traces of what a visitor entered**: `selected` on an `<option>`, the attributes of a mention or an
   image inside an editor, the `value` of a web component, and the copies a page keeps, such as
-  `data-replicated-value` around a `<textarea>` that grows with its text.
-- **what nobody sees**: `<noscript>`, a `<meta>`'s `content`, inline event handlers, a sandboxed iframe's
+  `data-replicated-value` around a `<textarea>` that grows with its text. Also the pictures and media in an
+  editor, and `<selectedcontent>`, where a customizable `<select>` copies the chosen option.
+- **where on a marked region the visitor points or clicks**, which on a keypad says what they enter.
+- **a document in a `data:` URL**, and under "mask all text" an SVG image in one.
+- **what nobody sees**: a `<meta>`'s `content`, inline event handlers, a sandboxed iframe's
   `srcdoc`, and JSON in an attribute. Astro, Inertia and Livewire keep a page's state in one, such as
   `data-page='{"user":…}'`.
 - **a link's address**, down to what the click tracker would send, using its own rule.
-- **URL params that `redactUrlParams` covers**, wherever a URL occurs. CSS alone reaches an event six ways
-  (style attributes, sheets, inserted rules, adopted sheets…), so its URLs are found in the finished JSON.
+- **URL params that `redactUrlParams` covers**, in attributes and CSS. A URL that the page shows as text is recorded as text. CSS alone reaches an event six ways
+  (style attributes, sheets, inserted rules, adopted sheets…), so its URLs are looked for in
+  every string of the event.
 - **under "mask all text", text in attributes**: `alt`, `title`, `placeholder`, ARIA labels, and what is there
   for scripts, which is `data-*` and whatever a web component is given. Common states are kept, as in
   `data-state="open"`, because the page's CSS asks for them. They are a list, and not any single word, since a
@@ -123,7 +127,7 @@ rrweb upgrade adds a kind of change, until somebody has looked at what it holds.
 and a big one is often the preview of a file the visitor has just picked. Fonts are kept, or icon fonts
 would play back as empty boxes.
 
-**Hidden and file inputs** are blocked, as `data-pug-no-capture` regions are.
+**Hidden and file inputs and `<noscript>`** are blocked, as `data-pug-no-capture` regions are.
 
 ## Chunks
 
@@ -131,7 +135,7 @@ A chunk is cut every ten seconds, after 4 million characters, when the session c
 hidden or left. The first snapshot is uploaded at once: nothing plays without it, and a visitor who leaves
 within seconds would otherwise leave nothing.
 
-The server takes at most 1 MiB compressed, so a larger chunk is split in two until its parts fit. A single
+The server takes at most 900 KiB compressed, so a larger chunk is split in two until its parts fit. A single
 event over the limit loses its smaller inline files too, and if that is not enough, recording stops for the
 page with one warning.
 
@@ -154,7 +158,8 @@ A chunk stays queued until it is acknowledged; the server overwrites a repeat, s
   seconds. It gives up at once on an answer that retrying cannot change, and logs a refusal, such as a spent
   budget, at debug and a fault as a warning.
 
-After giving up, the recorder does nothing until the next page load.
+After giving up, a recorder does nothing more. A new one starts with the next page load, once consent was withdrawn
+and given again, or after a session that is not recorded.
 
 ## Pausing
 

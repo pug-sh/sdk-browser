@@ -5,7 +5,7 @@ import { log } from './logger.js'
 import { resolveDistinctId } from './profile.js'
 import { loadRecorder } from './replay/load.js'
 import type * as RecorderModule from './replay/recorder.js'
-import { connectFetch } from './rpc.js'
+import { connectFetch, requireProtobuf } from './rpc.js'
 import { currentSession, setReplayTrigger } from './session.js'
 import type { GrantedGate } from './tracking-consent.js'
 import { getSafeLinkTarget, scrubUrl } from './utils.js'
@@ -17,6 +17,13 @@ const SETTINGS_RETRY_MS = 60_000
 // Stopped, but their last chunks may be waiting to be sent again. Withdrawn consent has to reach those too, even
 // after a destroy() and another init().
 const stoppedRecorders: RecorderModule.Recorder[] = []
+
+/** For a withdrawal. Not tied to a controller, since the init() that hears of it may have replay off. */
+export const discardStoppedRecordings = (): void => {
+  for (const earlier of stoppedRecorders.splice(0)) {
+    earlier.stop(true)
+  }
+}
 
 type Settings = Partial<Omit<GetRecordingSettingsResponse, '$typeName' | '$unknown'>>
 
@@ -76,9 +83,7 @@ export const createSessionReplay = (endpoint: string, apiKey: string, isGranted:
   const stop = (discard: boolean): void => {
     recorder?.stop(discard)
     if (discard) {
-      for (const earlier of stoppedRecorders.splice(0)) {
-        earlier.stop(true)
-      }
+      discardStoppedRecordings()
     } else if (recorder) {
       stoppedRecorders.push(recorder)
     }
@@ -142,7 +147,7 @@ export const createSessionReplay = (endpoint: string, apiKey: string, isGranted:
               apiKey,
               `${SERVICE}UploadRecordingChunk`,
               { method: 'POST', body, keepalive },
-              async () => {},
+              async res => requireProtobuf(res, 'UploadRecordingChunk'),
               UPLOAD_TIMEOUT_MS,
             )
           },
