@@ -222,6 +222,63 @@ Deliberately not `HTMLElement.isContentEditable`, which resolves inheritance nat
 
 ---
 
+## <a id="control-label"></a>`getSafeLabel(el, maxLength)`
+
+What the link, button or other control at or around the clicked element is called. `text` is the
+clicked element's own, so it is empty for an icon, a logo, and the padding of a button that wraps its
+text in a `<span>`.
+
+### Why it is not the full accessible name
+
+A screen reader names a control without an `aria-label` by all the text inside it. For a link around a
+card, that is a customer's name, email and total: what `getSafeElementText` stopped sending. So nested
+text counts only when it is in one piece, which a click on the element that holds it sends anyway.
+`<p>Jane Doe<br>Order 8817</p>` is two pieces in one element, so any element between two texts splits
+them, even one that is not read.
+
+Two things a screen reader does are left out. `aria-labelledby` is not followed. CSS is not asked
+either, so text hidden by a class counts: a link with one text for phones and another for desktops has
+two, and sends none.
+
+### Why a field has none
+
+On a button, the label can be the visitor's answer. A dropdown built from a `<button>` shows what was
+picked, and a row that ticks a box is called what the box is. The tag does not tell these from other
+buttons, so `FIELD` goes by role. It is looked for from the clicked element upward, so a click on a
+dropdown inside a link does not fall through to the link.
+
+Two kinds of answer have no role to go by:
+
+- **The button that removes a choice.** In react-select 5 and MUI 5's Autocomplete it is called
+  "Remove Diabetes" or just "Diabetes", and sits beside the `role="combobox"` input. `isInDropdown`
+  looks two levels up, which is where both put that input. The cost is the label of any other button
+  that close to one, such as the microphone in a search box. A link or a `type="submit"` button keeps
+  its label.
+- **A date, which can be a birthday.** A day in react-datepicker is a `<div role="button"
+  aria-label="Choose Wednesday, March 4th, 1987">` with no grid around it, and the button that opens a
+  picker shows the date picked. Only the words tell, so `PERSONAL` reads them, and looks for email
+  addresses and phone and card numbers too. It would rather send none, so "Q4 2026 results" has no
+  label either. It knows the digits 0 to 9 only.
+
+What is left looks like any other button: one that shows the name of the chosen file, one that removes
+a tag the visitor typed, one that shows what was picked in its menu. README asks integrators to mark
+those.
+
+### Why a marker inside a control leaves its label out
+
+An integrator who marked the `<span>Jane Doe</span>` in an account button could not know that the
+button's `aria-label="Account: Jane Doe"` would be read one day. `querySelector` does not look into a
+web component, so a marker in its shadow root counts only for a click that goes through it.
+
+### Why a contact link has none
+
+`getSafeLinkTarget` sends `tel:redacted` so that calls can be counted without recording whom they
+reach, and the text of such a link is usually the number. The test is whether `href` ends in
+`redacted`, so a link to a page whose own path ends in that word has no label either. A menu item
+around such a link does not read it: `UNREAD` leaves out every control inside another.
+
+---
+
 ## `safeStringify(value)`
 
 `JSON.stringify` for log interpolation of untrusted values, falling back to `String()` (and to a literal

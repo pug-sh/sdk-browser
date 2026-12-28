@@ -248,17 +248,29 @@ const holdsUserEnteredText = (el: Element): boolean => {
 }
 
 /**
- * True when `slot`, or anything it is shown in, is marked. Text put straight into a web component is
- * shown by one of its slots, and a click elsewhere on the component does not go through that slot.
+ * True when nothing about `outer`, the link or control at or around a clicked `el`, may be read. This looks
+ * upward from `el`, so a marker between the two counts. An uneditable part of a link the visitor typed passes
+ * the editor's guard, so `outer` is checked too.
  */
-const isShownMarked = (slot: Element | null): boolean => {
-  for (let at = slot; at; at = native(at, 'parentElement')) {
+const isPrivate = (el: Element, outer: Element): boolean =>
+  isCaptureSuppressed(el) || holdsUserEnteredText(el) || holdsUserEnteredText(outer)
+
+/**
+ * True when `el`, or anything it is shown in, is marked. What is put into a web component is shown by
+ * one of its slots, and a click elsewhere on the component does not go through that slot.
+ */
+const isShownMarked = (el: Element | null): boolean => {
+  for (let at = el; at; at = native(at, 'parentElement')) {
     if (isMarked(at) || isShownMarked(native(at, 'assignedSlot'))) {
       return true
     }
   }
   return false
 }
+
+const cut = (text: string, maxLength: number): string =>
+  // trimEnd after the cut: truncating mid-gap would otherwise re-expose interior whitespace.
+  text.replace(/\s+/g, ' ').trim().substring(0, maxLength).trimEnd()
 
 /**
  * The element's own text, capped at `maxLength`: direct child text nodes only, never the subtree.
@@ -279,8 +291,7 @@ export const getSafeElementText = (el: Element | null, maxLength: number): strin
       }
     }
   }
-  // trimEnd after the cut: truncating mid-gap would otherwise re-expose interior whitespace.
-  return text.trim().substring(0, maxLength).trimEnd()
+  return cut(text, maxLength)
 }
 
 // What follows these schemes is whom they reach. Some sites write it after `//`, which the parser
@@ -310,9 +321,7 @@ export const getSafeLinkTarget = (el: Element): string | undefined => {
   const link = native(el, 'closest')('a[href], area[href]')
   // The attribute, not `link.href`: that is an object on an SVG link.
   const href = link?.getAttribute('href')?.trim()
-  // The guards look upward from the clicked element, so a marker between it and the link counts. An
-  // uneditable part of a link the visitor typed passes the editor's, so the link is checked too.
-  if (!link || !href || isCaptureSuppressed(el) || holdsUserEnteredText(el) || holdsUserEnteredText(link)) {
+  if (!link || !href || isPrivate(el, link)) {
     return undefined
   }
   try {
@@ -339,6 +348,119 @@ export const getSafeLinkTarget = (el: Element): string | undefined => {
   } catch {
     return undefined
   }
+}
+
+// What a visitor clicks to do something or go somewhere. An <input> that is no button is a FIELD.
+const CONTROL =
+  'a[href], area[href], button, summary, input, [role="button"], [role="link"], [role="tab"], [role="menuitem"]'
+
+// What a visitor ticks. In a menu the roles are menuitemcheckbox and menuitemradio.
+const BOX = '[type="checkbox"], [type="radio"], [role$="checkbox"], [role$="radio"], [role="switch"]'
+
+// The label here can be the visitor's answer: a ticked box, what a dropdown shows as picked, a day in a date picker.
+// Many of these are buttons.
+const FIELD =
+  `${BOX}, select, textarea, ` +
+  'input:not([type="submit"]):not([type="button"]):not([type="reset"]):not([type="image"]), ' +
+  '[role="combobox"], [role="listbox"], [role="option"], [role$="grid"], [aria-haspopup="listbox"]'
+
+// No part of a control's label: a field or another control in it, what a screen reader skips, code, and what a
+// browser shows when it can't show the rest.
+const UNREAD =
+  `${CONTROL}, ${FIELD}, [contenteditable], [aria-hidden="true"], [hidden], ` +
+  'script, style, noscript, desc, metadata, video, audio, canvas, object'
+
+// An email address, a phone or card number, or a full date, however the page writes it. A date is a year near another
+// number, so "2026 report" is none.
+const PERSONAL = /\S@\S|\d(?:[^\da-z,]{0,2}\d){6}|\d\/\d\d?\/\d|\d\D{1,20}(?:19|20)\d\d|(?:19|20)\d\d\D{1,20}\d/i
+
+/** The label an author wrote where there is no text to read, as on an icon button or an image. */
+const getWrittenLabel = (el: Element): string => {
+  const getAttribute = native(el, 'getAttribute')
+  return getAttribute('aria-label')?.trim() || getAttribute('alt')?.trim() || ''
+}
+
+/**
+ * True when `control` is one of a dropdown's own buttons. They sit beside its input, and one that removes a choice
+ * is called after it. A link there, or the button that sends the form, is not the dropdown's.
+ */
+const isInDropdown = (control: Element): boolean => {
+  const parent = native(control, 'parentElement')
+  const box = parent && native(parent, 'parentElement')
+  return (
+    !!box &&
+    !native(control, 'matches')('a[href], [type="submit"]') &&
+    native(box, 'querySelector')(':scope > [role="combobox"], :scope > * > [role="combobox"]') !== null
+  )
+}
+
+/**
+ * The text inside `control` when it is in one piece, or the label of its only image when it has no text. A control
+ * with more than that is a card, and the rest of a card is somebody's name, email or total.
+ */
+const getOnlyLabel = (control: Element, maxLength: number): string => {
+  let holder: Element | null = null
+  let split = false
+  const images: Element[] = []
+  const filter = (node: Node) => {
+    if (!isElement(node)) {
+      return 1 /* FILTER_ACCEPT */
+    }
+    // An element between two texts makes them two, even a <br> or a separator that is not read.
+    split = true
+    // Rejecting an element leaves out everything inside it too.
+    return native(node, 'matches')(UNREAD) ? 2 /* FILTER_REJECT */ : 1 /* FILTER_ACCEPT */
+  }
+  // From the prototype, because an <img name="createTreeWalker"> on the page replaces the document's own.
+  const walker = Document.prototype.createTreeWalker.call(document, control, 5 /* SHOW_ELEMENT | SHOW_TEXT */, filter)
+  while (walker.nextNode()) {
+    const node = walker.currentNode
+    if (isElement(node)) {
+      if (getWrittenLabel(node)) {
+        images.push(node)
+      }
+    } else if (node.nodeValue?.trim()) {
+      if (holder && (split || holder !== node.parentElement)) {
+        return ''
+      }
+      holder = node.parentElement
+      split = false
+    }
+  }
+  const only = holder ?? (images.length === 1 ? images[0] : null)
+  // A component can show it in a marked part, which the click did not go through.
+  return !only || isShownMarked(only) ? '' : getWrittenLabel(only) || getSafeElementText(only, maxLength)
+}
+
+/**
+ * What the control at or around `el` is called, or '' for none: its `aria-label`, or else its text, or else its
+ * image's `alt`. A field has none, because its label can be the visitor's answer. Nor has a link that reaches
+ * somebody, because its label tends to be the number or address that `getSafeLinkTarget` redacts. `title` is never
+ * read: it often holds a full address, with the query that `getSafeLinkTarget` leaves out.
+ * @see docs/design-notes/utils.md#control-label
+ */
+export const getSafeLabel = (el: Element, maxLength: number): string => {
+  const control = native(el, 'closest')(CONTROL)
+  if (
+    !control ||
+    native(el, 'closest')(FIELD) ||
+    isInDropdown(control) ||
+    getSafeLinkTarget(el)?.endsWith(REDACTED) ||
+    isPrivate(el, control) ||
+    // The label outside can repeat what is marked inside, or name the box inside.
+    native(control, 'querySelector')(`[data-pug-no-capture], ${BOX}`)
+  ) {
+    return ''
+  }
+  // The text of an <input> button. In any other <input> it is what the visitor typed, but that is a FIELD.
+  const value = native(control, 'matches')('input') ? control.getAttribute('value') : ''
+  // Read past what is sent, or the cut could take the year off a date and let the rest of it through.
+  const long = maxLength * 2
+  const label = cut(
+    getWrittenLabel(control) || value || getSafeElementText(control, long) || getOnlyLabel(control, long),
+    long,
+  )
+  return PERSONAL.test(label) ? '' : cut(scrubUrl(label), maxLength)
 }
 
 /**
