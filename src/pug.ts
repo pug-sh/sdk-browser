@@ -931,7 +931,9 @@ export const track: TrackFn = (kind: string, props?: Record<string, unknown>, op
     }
     state.transport.send(event, { immediate }).catch((err: Error) => log.error(`Failed to send event "${kind}":`, err))
     if (consent === 'granted') {
-      state.sessionReplay?.onTrack(kind).catch((err: unknown) => log.error('Session replay failed:', err))
+      state.sessionReplay
+        ?.onTrack(kind, event.sessionId)
+        .catch((err: unknown) => log.error('Session replay failed:', err))
     }
   } catch (err) {
     log.error(`Unexpected error in track("${kind}"):`, err)

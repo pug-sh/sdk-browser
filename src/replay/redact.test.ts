@@ -32,13 +32,18 @@ const recordPage = async (
   }
   const uploaded: string[] = []
   const recorder = startRecording({
-    session: () => ({ sessionId: 'a', startTime: 1, distinctId: 'b', trigger: RecordingTrigger.SHARE }),
+    session: () => ({
+      sessionId: 'a',
+      startTime: 1,
+      distinctId: 'b',
+      trigger: RecordingTrigger.SHARE,
+      maskAllText: options.maskAllText ?? false,
+    }),
     upload: async body => {
       uploaded.push(gunzipSync(fromBinary(UploadRecordingChunkRequestSchema, body).data).toString())
     },
     scrubUrl,
     getSafeLinkTarget,
-    maskAllText: options.maskAllText ?? false,
     log,
   })
   await tick()
@@ -66,7 +71,7 @@ const redactAttributes = (
     },
     timestamp: 0,
   } as unknown as eventWithTime
-  const json = createRedactor(scrubUrl, getSafeLinkTarget, maskAllText)(event) as string
+  const json = createRedactor(scrubUrl, getSafeLinkTarget)(event, maskAllText) as string
   return JSON.parse(json).data.attributes[0].attributes
 }
 
@@ -118,18 +123,75 @@ describe('createRedactor', () => {
     expect(redactAttributes(attributes, { maskAllText: true })).toEqual({})
   })
 
+  describe('a document or drawing in CSS', () => {
+    const blank = 'data:image/gif;base64,R0lGODlhAQABAAAAACwAAAAAAQABAAA='
+    const drawing = "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg'><text>SECRET</text></svg>"
+    const encoded = `data:image/svg+xml,${encodeURIComponent('<svg><text>SECRET</text></svg>')}`
+
+    it.each([
+      ['in quotes', `width: 32px; background: url("${drawing}") no-repeat`],
+      ['without quotes', `background: red url( ${encoded}), url(/a.png)`],
+      ['without the quotes it needs', `background: url(${drawing}); color: red`],
+      ['in image-set()', `background: image-set('${encoded}' 1x, '/b.png' 2x)`],
+      ['in a custom property', `--avatar: url('${encoded}')`],
+    ])('gives way to a blank image with all text masked, %s', (_name, style) => {
+      const masked = style.replace(drawing, blank).replace(encoded, blank)
+
+      expect(redactAttributes({ style })).toEqual({ style })
+      expect(redactAttributes({ style }, { maskAllText: true })).toEqual({ style: masked })
+    })
+
+    it('takes the whole declaration or attribute with it when a quote inside cuts it short', () => {
+      for (const style of [`background: url('${drawing}')`, `background: image-set('${drawing}' 1x)`]) {
+        expect(redactAttributes({ style }, { maskAllText: true })).toEqual({})
+      }
+      expect(
+        redactAttributes({ style: { width: '32px', '--avatar': `url('${drawing}')` } }, { maskAllText: true }),
+      ).toEqual({ style: { width: '32px' } })
+    })
+
+    it('gives way to one in any case when it is a document', () => {
+      expect(redactAttributes({ style: 'background: url("data:text/html,<h1>SECRET</h1>")' })).toEqual({
+        style: `background: url("${blank}")`,
+      })
+    })
+
+    it('is found in a change to a single property too', async () => {
+      // Long enough that rrweb reports only the difference.
+      const json = await recordPage(`<i style="width: 32px; font-family: ${'a'.repeat(200)}"></i>`, {
+        maskAllText: true,
+        change: () => {
+          find('i').style.setProperty('list-style-image', `url("${encoded}")`)
+          find('i').style.setProperty('background-image', `url("${encoded}")`, 'important')
+        },
+      })
+
+      expect(json).toContain('"style":{')
+      expect(json).toContain('"important"')
+      expect(json).not.toContain('SECRET')
+    })
+
+    it.each(['@', '/a.png 1x, @ 2x', '/a.png 1x,@ 2x'])('takes a srcset="%s" with it', candidates => {
+      const srcset = candidates.replace('@', encoded)
+
+      expect(redactAttributes({ srcset })).toEqual({ srcset })
+      expect(redactAttributes({ srcset }, { maskAllText: true })).toEqual({})
+    })
+  })
+
   it('drops a change of a kind that can hold text it does not look for', () => {
-    const redact = createRedactor(scrubUrl, getSafeLinkTarget, false)
+    const redact = createRedactor(scrubUrl, getSafeLinkTarget)
     const data = { source: IncrementalSource.CanvasMutation, commands: [{ args: ['SECRET'] }] }
     expect(
-      redact({ type: EventType.IncrementalSnapshot, data, timestamp: 0 } as unknown as eventWithTime),
+      redact({ type: EventType.IncrementalSnapshot, data, timestamp: 0 } as unknown as eventWithTime, false),
     ).toBeUndefined()
   })
 
   it('drops an event of a kind it does not know', () => {
-    const redact = createRedactor(scrubUrl, getSafeLinkTarget, false)
+    const redact = createRedactor(scrubUrl, getSafeLinkTarget)
 
-    expect(redact({ type: EventType.Custom, data: { tag: 'a', payload: 'SECRET' }, timestamp: 0 })).toBeUndefined()
+    const event = { type: EventType.Custom, data: { tag: 'a', payload: 'SECRET' }, timestamp: 0 } as const
+    expect(redact(event, false)).toBeUndefined()
   })
 
   it('keeps the attributes a page is styled by', () => {
@@ -227,6 +289,7 @@ describe('createRedactor', () => {
     `url("/a.png?q=O'Brien&token=SECRET")`,
     `.a{font-family:'Inter'}.b{background:url(/b.png?token=SECRET)}.c{color:red}.e{content:'e'}`,
     `/* don't */ .b{background:url(/b.png?token=SECRET)} .c{content:'c'}`,
+    `url(/a.png?q='&token=SECRET) no-repeat`,
   ])('scrubs only the addresses in the CSS %s', css => {
     expect(redactAttributes({ style: css }).style).toBe(css.replaceAll('SECRET', 'redacted'))
   })
@@ -307,7 +370,8 @@ describe('createRedactor', () => {
     it.each([false, true])(
       'leaves out pictures put into an editor, but not others (all text masked: %s)',
       async maskAllText => {
-        const media = '<img src="https://e.com/SECRET.jpg" srcset="/SECRET.png 2x"><video poster="/SECRET.png"></video>'
+        const media = `<img src="https://e.com/SECRET.jpg" srcset="/SECRET.png 2x"><video poster="/SECRET.png"></video>
+          <i style="width: 1em; background: url(/SECRET.png)"></i><i style="background: url('/SECRET.png')"></i>`
         const json = await recordPage(`<img src="https://e.com/shown.jpg"><div contenteditable>${media}</div>`, {
           maskAllText,
           change: () => find('div').insertAdjacentHTML('beforeend', media),
@@ -317,6 +381,13 @@ describe('createRedactor', () => {
         expect(json).not.toContain('SECRET')
       },
     )
+
+    it('leaves an editor its fonts and the parts of drawings that it refers to', async () => {
+      const style = `font-family: 'Open Sans'; fill: url(#a); clip-path: url('#b')`
+      const json = await recordPage(`<div contenteditable><i style="${style}"></i></div>`)
+
+      expect(json).toContain(`"style":"${style}"`)
+    })
 
     it('is masked on a page in design mode', async () => {
       Object.defineProperty(Document.prototype, 'designMode', { configurable: true, get: () => 'on' })
@@ -512,9 +583,9 @@ describe('createRedactor', () => {
       document.body.innerHTML = '<p></p><div data-pug-no-capture></div>'
       record.mirror.add(find('p'), { id: 1 } as serializedNodeWithId)
       record.mirror.add(find('div'), { id: 2 } as serializedNodeWithId)
-      const redact = createRedactor(scrubUrl, getSafeLinkTarget, false)
+      const redact = createRedactor(scrubUrl, getSafeLinkTarget)
       const event = (data: object) =>
-        redact({ type: EventType.IncrementalSnapshot, data, timestamp: 0 } as unknown as eventWithTime)
+        redact({ type: EventType.IncrementalSnapshot, data, timestamp: 0 } as unknown as eventWithTime, false)
       const click = (id: number) => event({ source: IncrementalSource.MouseInteraction, type: 2, id, x: 5, y: 5 })
       const move = (...ids: number[]) =>
         event({ source: IncrementalSource.MouseMove, positions: ids.map(id => ({ id, x: 5, y: 5, timeOffset: 0 })) })

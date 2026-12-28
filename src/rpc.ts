@@ -124,18 +124,24 @@ export const connectHeaders = (apiKey: string): Record<string, string> => ({
  * `read` turns the 2xx response into the result, inside the same timeout.
  *
  * Throws an {@link RpcError} for server rejections, network drops and timeouts, or the raw error for
- * a permanent local failure the batch layer must not retry.
+ * a permanent local failure the batch layer must not retry, such as an abort by `init.signal`.
  */
 export const connectFetch = async <T>(
   endpoint: string,
   apiKey: string,
   path: string,
-  init: Omit<RequestInit, 'headers' | 'signal'>,
+  init: Omit<RequestInit, 'headers'>,
   read: (res: Response) => Promise<T>,
   timeoutMs: number = DEFAULT_TIMEOUT_MS,
 ): Promise<T> => {
   const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  const abort = () => controller.abort()
+  const timer = setTimeout(abort, timeoutMs)
+  // Joined by hand: AbortSignal.any() needs Safari 17.4.
+  init.signal?.addEventListener('abort', abort)
+  if (init.signal?.aborted) {
+    abort()
+  }
   try {
     const res = await fetch(`${endpoint.replace(/\/+$/, '')}/${path}`, {
       ...init,
@@ -153,7 +159,7 @@ export const connectFetch = async <T>(
     // A timeout aborts the controller; a network-level rejection throws TypeError. Both are
     // transient, so the batch layer keeps the events queued. The original rides as `cause` so
     // CORS/DNS/mixed-content drops are not all logged alike.
-    if (controller.signal.aborted) {
+    if (controller.signal.aborted && !init.signal?.aborted) {
       throw new RpcError('RPC timed out', GrpcCode.DeadlineExceeded, err)
     }
     if (err instanceof TypeError) {
@@ -164,6 +170,7 @@ export const connectFetch = async <T>(
     throw err
   } finally {
     clearTimeout(timer)
+    init.signal?.removeEventListener('abort', abort)
   }
 }
 

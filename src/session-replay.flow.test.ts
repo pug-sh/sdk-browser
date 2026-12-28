@@ -12,6 +12,7 @@ vi.hoisted(() => vi.useFakeTimers())
 
 let settings: object
 let isDown: boolean
+let isSlow: boolean
 const uploads: { sessionId: string; distinctId: string; trigger: number; keepalive: boolean; text: string }[] = []
 const events: { sessionId: string; distinctId: string }[] = []
 
@@ -23,6 +24,9 @@ const fetchMock = vi.fn(async (input: string | Request, { body, keepalive = fals
   if (url.includes('UploadRecordingChunk')) {
     const { sessionId, distinctId, trigger, data } = fromBinary(UploadRecordingChunkRequestSchema, body as Uint8Array)
     uploads.push({ sessionId, distinctId, trigger, keepalive, text: gunzipSync(data).toString() })
+    if (isSlow) {
+      return new Promise<Response>(() => {})
+    }
     return isDown ? new Response('{"code":"unavailable"}', { status: 503 }) : new Response()
   }
   const batch = fromBinary(BatchCreateRequestSchema, body as Uint8Array)
@@ -69,6 +73,7 @@ const start = (options: Partial<Parameters<typeof init>[1]> = {}): void => {
 beforeEach(() => {
   settings = { enabled: true, share: 1, maskAllText: false }
   isDown = false
+  isSlow = false
   uploads.length = 0
   events.length = 0
   vi.stubGlobal('fetch', fetchMock)
@@ -156,6 +161,69 @@ describe('session replay, from init() to the network', () => {
       expect(uploads).toHaveLength(sent)
     },
   )
+
+  it.each([
+    ['setTrackingConsent()', () => setTrackingConsent('denied')],
+    [
+      'an init() without consent after a destroy()',
+      () => {
+        destroy()
+        start({ trackingConsent: 'denied', sessionReplay: false })
+      },
+    ],
+  ])('cuts off an upload under way on %s', async (_name, withdraw) => {
+    start()
+    track('page_view')
+    await settle()
+    isSlow = true
+    await changePage('SECRET')
+    await advance(10_000)
+    const request = fetchMock.mock.lastCall?.[1]
+    expect(uploads).toHaveLength(2)
+    expect(request?.signal?.aborted).toBe(false)
+
+    withdraw()
+    expect(request?.signal?.aborted).toBe(true)
+  })
+
+  it('records nothing of a session until an event has carried it', async () => {
+    start()
+    track('page_view')
+    await settle()
+    reset()
+    await changePage('SECRET')
+    await advance(10_000)
+    expect(uploads).toHaveLength(1)
+
+    await changePage('next visitor')
+    track('page_view')
+    await settle()
+    await changePage('and what they do')
+    await advance(10_000)
+    const { sessionId, distinctId } = events[1]
+    expect(sessionId).not.toBe(events[0].sessionId)
+    expect(uploads[1]).toMatchObject({ sessionId, distinctId, text: expect.stringContaining('and what they do') })
+    expect(uploads.some(({ text }) => text.includes('SECRET'))).toBe(false)
+  })
+
+  it('does not record the next visitor when `beforeSend` resets on the event that asked for it', async () => {
+    settings = { enabled: true, share: 0, triggers: { eventNames: ['signed_out'] }, maskAllText: false }
+    start({
+      beforeSend: event => {
+        if (event.kind === 'signed_out') {
+          reset()
+        }
+      },
+    })
+    track('signed_out')
+    await settle()
+    track('page_view')
+    await settle()
+    await changePage('next visitor')
+    await advance(10_000)
+
+    expect(uploads).toEqual([])
+  })
 
   it('does not record the visitor after the one whose event asked for it', async () => {
     settings = { enabled: true, share: 0, triggers: { eventNames: ['signed_out'] }, maskAllText: false }

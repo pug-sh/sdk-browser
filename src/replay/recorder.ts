@@ -32,6 +32,7 @@ export interface RecordedSession {
   readonly startTime: number
   readonly distinctId: string
   readonly trigger: RecordingTrigger
+  readonly maskAllText: boolean
 }
 
 /**
@@ -44,7 +45,6 @@ export interface ReplayHost {
   readonly upload: (body: Uint8Array<ArrayBuffer>, keepalive: boolean) => Promise<void>
   readonly scrubUrl: (url: string) => string
   readonly getSafeLinkTarget: (el: Element) => string | undefined
-  readonly maskAllText: boolean
   readonly log: typeof log
 }
 
@@ -63,7 +63,7 @@ interface RecordedEvent {
 type Stream = Pick<ChunkMessage, 'sessionId' | 'streamId' | 'sequenceNumber' | 'streamStartTime'>
 
 export const startRecording = (host: ReplayHost): Recorder => {
-  const redact = createRedactor(host.scrubUrl, host.getSafeLinkTarget, host.maskAllText)
+  const redact = createRedactor(host.scrubUrl, host.getSafeLinkTarget)
 
   let stream: Stream | null = null
   let events: RecordedEvent[] = []
@@ -249,13 +249,15 @@ export const startRecording = (host: ReplayHost): Recorder => {
     if (stopped) {
       return
     }
+    // Ahead of follow(): the input that begins a session comes before its settings do, and still ends a pause.
+    if (event.type === EventType.IncrementalSnapshot && VISITOR_SOURCES.has(event.data.source)) {
+      lastVisitorInput = event.timestamp
+    }
     const session = follow()
     if (!session) {
       return
     }
-    if (event.type === EventType.IncrementalSnapshot && VISITOR_SOURCES.has(event.data.source)) {
-      lastVisitorInput = event.timestamp
-    } else if (event.timestamp - lastVisitorInput > IDLE_MS) {
+    if (event.timestamp - lastVisitorInput > IDLE_MS) {
       cut()
       needsSnapshot = true
       return
@@ -264,7 +266,7 @@ export const startRecording = (host: ReplayHost): Recorder => {
       queueSnapshot() // shows what this one changed
       return
     }
-    const redacted = redact(event)
+    const redacted = redact(event, session.maskAllText)
     if (!redacted) {
       return
     }

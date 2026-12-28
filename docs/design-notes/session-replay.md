@@ -27,13 +27,22 @@ cookieless visitor has neither. Withdrawing consent discards what is not uploade
 queue. That includes the recordings of earlier sessions, whose last chunks can wait minutes to be sent again:
 `stoppedRecorders` keeps hold of them, outside the controller, because an `init()` after `destroy()` makes a
 new one. That `init()` can have replay off, so `pug.ts` discards them itself, with or without a controller.
+An upload under way is cancelled too, as far as a page can: the server may have it by then, and Chromium sends
+a `keepalive` request to its end all the same.
 
-Everything hangs off `track()`. A session exists once an event has carried it, so there is nothing to record
-before the first event, and `currentSession()` never starts or extends one: recording must not keep a
-session alive that its events let expire.
+Everything hangs off `track()`. A session is recorded once an event has carried it, and not before: on a page
+being recorded, `reset()` and `rotate()` begin one that may never send any. So only an event sets `picked`, the
+session to record. `currentSession()` never starts or extends one either: recording must not keep a session
+alive that its events let expire.
 
 An event counts for the session it was sent in and no other. The settings and the recorder arrive later, and
 with `track('signed_out')` and then `reset()`, the next visitor would be recorded for what the last one did.
+`track()` hands over the id that the event carries, because a `reset()` in `beforeSend` comes even before that.
+
+The settings are read for each session, not once for the page. A page can stay open for days, and would go on
+recording plain text after the project has chosen to mask it. That is why `maskAllText` comes with the session
+and not with the recorder, which goes on from one session to the next. The price is that the input which begins
+a session on an open page is not in its recording, since it comes before the settings do.
 
 ## Why the share is worked out from the session id
 
@@ -42,11 +51,13 @@ Drawing a random number needs the result stored, or a session's pages and tabs d
 nothing stored.
 
 A trigger does need storing, and goes on the session record itself (`replayTrigger`). There the session's
-other pages and tabs find it, and every teardown that clears the session clears it.
+other pages and tabs find it, and every teardown that clears the session clears it. It is written only after
+the settings have arrived, so it leaves alone what another tab has stored meanwhile: later activity, or a
+trigger of its own.
 
 ## Why the recorder is a second file on the CDN
 
-It is 34 KB gzipped, against 53 KB for the rest of the SDK, and most visitors are never recorded. A classic
+It is 35 KB gzipped, against 53 KB for the rest of the SDK, and most visitors are never recorded. A classic
 script cannot be split with `import()`, so `build-cdn.mjs` swaps `load.ts` for `load-cdn.ts`, which adds a
 `<script>` for the file beside the one it came from. jsDelivr and unpkg also serve `pug.min.js` at the
 package's own address, such as `…/npm/@pug-sh/browser@1`, which has no file beside it, so from there the
@@ -58,8 +69,12 @@ build fails if the recorder's file holds any other module of ours.
 
 The page's `nonce` and `crossorigin` are passed on. If the page pinned `pug.min.js` with `integrity`, the
 recorder is pinned too, to a hash the build puts into `pug.min.js`; without it the pin would vouch for a
-script that runs an unpinned one. No hash is set otherwise, since checking one across origins needs CORS on
-the server.
+script that runs an unpinned one.
+
+It is also pinned when `pug.min.js` was loaded with a relative `src`. A deferred script is requested first and
+run later, and markup injected in between can hold a `<base>`, which then leads `script.src`, and the recorder
+with it, to someone else's server. The nonce would let that file run, and the hash does not. An absolute `src`
+cannot be led astray, so it gets no hash, since checking one across origins needs CORS on the server.
 
 A script counts as the recorder only once it has set `window.__pugReplay`. A server can answer for a file it
 lacks with the site's index page, which fires `load` like any other script.
@@ -105,9 +120,11 @@ which saves it the work.
 - **other traces of what a visitor entered**: `selected` on an `<option>`, the attributes of a mention or an
   image inside an editor, the `value` of a web component, and the copies a page keeps, such as
   `data-replicated-value` around a `<textarea>` that grows with its text. Also the pictures and media in an
-  editor, and `<selectedcontent>`, where a customizable `<select>` copies the chosen option.
+  editor, background images included, and `<selectedcontent>`, where a customizable `<select>` copies the
+  chosen option.
 - **where on a marked region the visitor points or clicks**, which on a keypad says what they enter.
-- **a document in a `data:` URL**, and under "mask all text" an SVG image in one.
+- **a document in a `data:` URL**, and under "mask all text" an SVG image in one, whether in an attribute of
+  its own, a `srcset` or a `style`.
 - **what nobody sees**: a `<meta>`'s `content`, inline event handlers, a sandboxed iframe's
   `srcdoc`, and JSON in an attribute. Astro, Inertia and Livewire keep a page's state in one, such as
   `data-page='{"user":…}'`.
@@ -147,8 +164,10 @@ happened before it.
 One upload at a time and in order, since the server takes a session's start from the first chunk to arrive.
 A chunk stays queued until it is acknowledged; the server overwrites a repeat, so resending is safe.
 
-- A page being left sends what it can as `keepalive` requests. Browsers allow 64 KiB of those in flight, and
-  the events' own farewell needs its share, so recordings get 32 KiB. It stops at the first chunk that does
+- A page being left sends what it can as `keepalive` requests, all at once, since nothing of ours runs after
+  that. One can then arrive before the chunk ahead of it, or without it. Browsers allow 64 KiB of those in
+  flight, and the events' own farewell needs its share, so recordings get 32 KiB. A request counts until it is
+  settled, even if an ordinary upload has delivered its chunk meanwhile. It stops at the first chunk that does
   not fit, because later ones cannot play without it. `destroy()` sends the events first, since only a
   recording is sent again when it fails.
 - `add` starts the upload in a microtask. Started at once, the last chunk of a page being hidden went out
@@ -195,9 +214,11 @@ up in its error tracking.
   closed shadow root does not cover what is slotted into it.
 - What a page copies out of a field into its own text, such as a preview, is recorded as text, unless it is
   marked or all text is masked.
-- "Mask all text" leaves in what a style sheet writes with `content`, and attributes of a site's own making
-  that have no hyphen in their name, such as `<div user="…">`. A page styled by attribute values that are not
-  on the list of states looks different when played back.
+- A recording whose first chunk was lost as the page closed cannot be played, even if later ones arrived.
+- "Mask all text" leaves in what a style sheet writes with `content` or draws as an inline SVG, which is how
+  many pages do their icons, and attributes of a site's own making that have no hyphen in their name, such as
+  `<div user="…">`. A page styled by attribute values that are not on the list of states looks different when
+  played back.
 - An inline file of more than about 10 MB in a `url(…)` without quotes ends the recording, because a pattern
   of rrweb's fails on it.
 - Images, videos and fonts load from their own URLs at playback, so one that needs a login or has expired

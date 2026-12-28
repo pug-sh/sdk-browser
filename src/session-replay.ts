@@ -17,12 +17,18 @@ const SETTINGS_RETRY_MS = 60_000
 // Stopped, but their last chunks may be waiting to be sent again. Withdrawn consent has to reach those too, even
 // after a destroy() and another init().
 const stoppedRecorders: RecorderModule.Recorder[] = []
+let uploads: AbortController | undefined
 
-/** For a withdrawal. Not tied to a controller, since the init() that hears of it may have replay off. */
+/**
+ * For a withdrawal, so it cancels the uploads under way too. Not tied to a controller, since the init() that
+ * hears of it may have replay off.
+ */
 export const discardStoppedRecordings = (): void => {
   for (const earlier of stoppedRecorders.splice(0)) {
     earlier.stop(true)
   }
+  uploads?.abort()
+  uploads = undefined
 }
 
 type Settings = Partial<Omit<GetRecordingSettingsResponse, '$typeName' | '$unknown'>>
@@ -42,9 +48,12 @@ export const createSessionReplay = (endpoint: string, apiKey: string, isGranted:
     throw new TypeError('createSessionReplay requires the isGranted consent gate')
   }
 
-  let settings: Promise<Settings> | undefined
+  // Read again for each session, or a page left open for days would never hear that the project now masks all text.
+  let settings: { readonly sessionId: string; readonly answer: Promise<Settings> } | undefined
   let recorderModule: Promise<typeof RecorderModule | undefined> | undefined
   let recorder: RecorderModule.Recorder | undefined
+  // The session to record. One that a reset() has begun is not it until an event has carried it.
+  let picked: Pick<RecorderModule.RecordedSession, 'sessionId' | 'trigger' | 'maskAllText'> | undefined
   let destroyed = false
   // The last session reported as left out, so that it is reported once and not at every event.
   let leftOut: string | undefined
@@ -53,7 +62,7 @@ export const createSessionReplay = (endpoint: string, apiKey: string, isGranted:
     log.debug("Session replay is waiting for 'granted' consent.")
   }
 
-  const fetchSettings = async (): Promise<Settings> => {
+  const fetchSettings = async (sessionId: string): Promise<Settings> => {
     try {
       // Read as JSON: the message's descriptor would cost the bundle more than everything else here.
       const answer = await connectFetch(
@@ -73,7 +82,9 @@ export const createSessionReplay = (endpoint: string, apiKey: string, isGranted:
       } else {
         log.debug('Session replay is waiting: its settings could not be read:', err)
         setTimeout(() => {
-          settings = undefined
+          if (settings?.sessionId === sessionId) {
+            settings = undefined
+          }
         }, SETTINGS_RETRY_MS)
       }
       return {}
@@ -90,43 +101,47 @@ export const createSessionReplay = (endpoint: string, apiKey: string, isGranted:
     recorder = undefined
   }
 
+  const allowed = () => (!destroyed && isGranted() ? currentSession() : null)
+
+  const session = (): RecorderModule.RecordedSession | null => {
+    const current = allowed()
+    return picked && current?.sessionId === picked.sessionId
+      ? { ...current, ...picked, distinctId: resolveDistinctId() }
+      : null
+  }
+
   return {
     /** Told of every event sent with full consent, since any can start a session or trigger its recording. */
-    onTrack: async (kind: string): Promise<void> => {
-      const tracked = currentSession()?.sessionId
-      const allowed = () => (!destroyed && isGranted() ? currentSession() : null)
-      // An event speaks for its own session only, which a reset() can have ended by the time of an answer below.
-      const isCurrent = () => !!tracked && allowed()?.sessionId === tracked
+    onTrack: async (kind: string, sessionId: string): Promise<void> => {
+      // An event speaks for its own session only, which a reset() can have ended, even in `beforeSend`.
+      const isCurrent = () => allowed()?.sessionId === sessionId
 
-      settings ??= fetchSettings()
-      const { enabled, share = 0, triggers, maskAllText } = await settings
-      if (!enabled || !isCurrent()) {
+      if (settings?.sessionId !== sessionId) {
+        settings = { sessionId, answer: fetchSettings(sessionId) }
+      }
+      const { enabled, share = 0, triggers, maskAllText } = await settings.answer
+      if (!isCurrent()) {
+        return
+      }
+      if (!enabled) {
+        stop(false)
         return
       }
 
-      const session = (): RecorderModule.RecordedSession | null => {
-        const current = allowed()
-        const trigger =
-          current?.replayTrigger ?? (current && isInShare(current.sessionId, share) ? RecordingTrigger.SHARE : 0)
-        return current && trigger ? { ...current, trigger, distinctId: resolveDistinctId() } : null
-      }
-
-      if (!session()) {
+      if (!currentSession()?.replayTrigger && !isInShare(sessionId, share)) {
         const trigger =
           (kind === 'rage_click' && triggers?.rageClicked && RecordingTrigger.RAGE_CLICK) ||
           (kind === 'dead_click' && triggers?.deadClicked && RecordingTrigger.DEAD_CLICK) ||
           (triggers?.eventNames?.includes(kind) && RecordingTrigger.EVENT)
-        if (trigger) {
-          setReplayTrigger(trigger)
+        if (!trigger) {
+          stop(false)
+          if (leftOut !== sessionId) {
+            leftOut = sessionId
+            log.debug(`Session replay leaves out session ${sessionId}: not in the project's share, and not triggered.`)
+          }
+          return
         }
-      }
-      if (!session()) {
-        stop(false)
-        if (leftOut !== tracked) {
-          leftOut = tracked
-          log.debug(`Session replay leaves out session ${tracked}: not in the project's share, and not triggered.`)
-        }
-        return
+        setReplayTrigger(trigger)
       }
 
       recorderModule ??= loadRecorder().catch((err: unknown) => {
@@ -136,6 +151,12 @@ export const createSessionReplay = (endpoint: string, apiKey: string, isGranted:
       const loaded = await recorderModule
       // Asked again: the session or the consent may have ended meanwhile.
       if (loaded && isCurrent()) {
+        picked = {
+          sessionId,
+          trigger: currentSession()?.replayTrigger ?? RecordingTrigger.SHARE,
+          // Masked unless the project says otherwise, so an answer that lacks it cannot expose text.
+          maskAllText: maskAllText !== false,
+        }
         recorder ??= loaded.startRecording({
           session,
           upload: async (body, keepalive) => {
@@ -146,15 +167,13 @@ export const createSessionReplay = (endpoint: string, apiKey: string, isGranted:
               endpoint,
               apiKey,
               `${SERVICE}UploadRecordingChunk`,
-              { method: 'POST', body, keepalive },
+              { method: 'POST', body, keepalive, signal: (uploads ??= new AbortController()).signal },
               async res => requireProtobuf(res, 'UploadRecordingChunk'),
               UPLOAD_TIMEOUT_MS,
             )
           },
           scrubUrl,
           getSafeLinkTarget,
-          // Masked unless the project says otherwise, so an answer that lacks it cannot expose text.
-          maskAllText: maskAllText !== false,
           log,
         })
         recorder.onTrack(kind)

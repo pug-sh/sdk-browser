@@ -22,6 +22,7 @@ const load = async (attributes: Record<string, string> | null) => {
 
 beforeEach(() => {
   vi.resetModules()
+  vi.stubGlobal('__PUG_REPLAY_SRI__', 'sha384-recorder')
 })
 
 afterEach(() => {
@@ -85,22 +86,40 @@ describe('loadRecorder', () => {
   })
 
   it('holds the recorder to its hash on a page that holds this script to one', async () => {
-    vi.stubGlobal('__PUG_REPLAY_SRI__', 'sha384-recorder')
-    const { added } = await load({ src: '/pug.min.js', integrity: 'sha384-core', crossorigin: 'anonymous' })
+    const { added } = await load({
+      src: 'https://cdn.example.com/pug.min.js',
+      integrity: 'sha384-core',
+      crossorigin: 'anonymous',
+    })
 
     expect(added.integrity).toBe('sha384-recorder')
     expect(added.crossOrigin).toBe('anonymous')
   })
 
-  it('asks for no hash otherwise, since checking one needs CORS on the CDN', async () => {
-    const { added } = await load({ src: '/pug.min.js' })
+  it.each(['/assets/pug.min.js', 'pug.min.js', '../pug.min.js?v=2'])(
+    'holds it to its hash when a <base> may have led src="%s" elsewhere before this script ran',
+    async src => {
+      document.head.innerHTML = '<base href="https://evil.example/">'
+      const { added } = await load({ src })
 
-    expect(added.integrity).toBeFalsy()
-    expect(added.crossOrigin).toBeNull()
-  })
+      expect(added.src).toContain('https://evil.example/')
+      expect(added.integrity).toBe('sha384-recorder')
+      expect(added.crossOrigin).toBe('anonymous')
+    },
+  )
+
+  it.each(['https://cdn.example.com/pug.min.js', '//cdn.example.com/pug.min.js'])(
+    'asks for no hash for src="%s", since checking one needs CORS on the CDN',
+    async src => {
+      const { added } = await load({ src })
+
+      expect(added.integrity).toBeFalsy()
+      expect(added.crossOrigin).toBeNull()
+    },
+  )
 
   it('is fetched with CORS when this script was, which a page can require of every script', async () => {
-    const { added } = await load({ src: '/pug.min.js', crossorigin: 'anonymous' })
+    const { added } = await load({ src: 'https://cdn.example.com/pug.min.js', crossorigin: 'anonymous' })
 
     expect(added.integrity).toBeFalsy()
     expect(added.crossOrigin).toBe('anonymous')

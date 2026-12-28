@@ -213,8 +213,15 @@ describe('unaryCall', () => {
 })
 
 describe('connectFetch', () => {
-  const get = (read: (res: Response) => Promise<unknown>, timeoutMs?: number) =>
-    connectFetch(`${ENDPOINT}/`, API_KEY, 'a.v1.Service/Get?encoding=json', { keepalive: true }, read, timeoutMs)
+  const get = (read: (res: Response) => Promise<unknown>, timeoutMs?: number, signal?: AbortSignal) =>
+    connectFetch(
+      `${ENDPOINT}/`,
+      API_KEY,
+      'a.v1.Service/Get?encoding=json',
+      { keepalive: true, ...(signal && { signal }) },
+      read,
+      timeoutMs,
+    )
 
   it('requests the path with its query, the given options and the key, and returns what `read` makes of it', async () => {
     fetchMock.mockResolvedValue(new Response('{"a":1}'))
@@ -231,6 +238,33 @@ describe('connectFetch', () => {
 
     await expect(get(read)).rejects.toMatchObject({ name: 'RpcError', code: 9 })
     expect(read).not.toHaveBeenCalled()
+  })
+
+  it.each(['before', 'during'])("is cut off by the caller's signal aborted %s it, which is no timeout", async when => {
+    fetchMock.mockImplementation(async (_url, { signal }: RequestInit) => {
+      signal?.throwIfAborted()
+      await new Promise((_resolve, reject) => {
+        signal?.addEventListener('abort', () => reject(signal.reason))
+      })
+    })
+    const caller = new AbortController()
+    if (when === 'before') {
+      caller.abort()
+    }
+    const result = expect(get(res => res.json(), undefined, caller.signal)).rejects.toMatchObject({
+      name: 'AbortError',
+    })
+    caller.abort()
+    await result
+  })
+
+  it('has let go of the signal by the time it is done', async () => {
+    fetchMock.mockResolvedValue(new Response('{}'))
+    const caller = new AbortController()
+    await get(res => res.json(), undefined, caller.signal)
+    caller.abort()
+
+    expect(fetchMock.mock.calls[0][1].signal.aborted).toBe(false)
   })
 
   it('times out while the body is still being read', async () => {

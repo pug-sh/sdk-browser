@@ -222,6 +222,23 @@ describe('createUploadQueue', () => {
       expect(sent()).toEqual(['1 keepalive'])
     })
 
+    it('still counts a keepalive under way whose chunk an ordinary upload has delivered', async () => {
+      const queue = createUploadQueue(upload, onGiveUp, onRetry)
+      queue.add(chunk(1, 20_000))
+      await settled()
+      queue.flush()
+      settle[0].resolve()
+      await settled()
+      queue.add(chunk(2, 20_000))
+      queue.flush()
+      expect(sent()).toEqual(['1', '1 keepalive'])
+
+      settle[1].resolve()
+      await settled()
+      queue.flush()
+      expect(sent()).toEqual(['1', '1 keepalive', '2', '2 keepalive'])
+    })
+
     it('retries a keepalive that failed', async () => {
       const queue = createUploadQueue(upload, onGiveUp, onRetry)
       queue.add(chunk(1))

@@ -20,10 +20,10 @@ interface Item {
 }
 
 /**
- * Uploads chunks one at a time and in order: the server takes a session's start from the first chunk to
- * arrive. A chunk stays queued until it is acknowledged, and resending one is safe, since it overwrites
- * itself. `onGiveUp` runs when no upload can succeed any more, with whether that is ordinary. `onRetry` runs at
- * the first failure of a run.
+ * Uploads chunks one at a time and in order, except on a page being left: the server takes a session's start
+ * from the first chunk to arrive. A chunk stays queued until it is acknowledged, and resending one is safe,
+ * since it overwrites itself. `onGiveUp` runs when no upload can succeed any more, with whether that is
+ * ordinary. `onRetry` runs at the first failure of a run.
  */
 export const createUploadQueue = (
   upload: (body: Uint8Array<ArrayBuffer>, keepalive: boolean) => Promise<void>,
@@ -32,6 +32,8 @@ export const createUploadQueue = (
 ) => {
   let queue: Item[] = []
   let sending = false
+  // Of all keepalive requests under way, also for a chunk that its ordinary upload has taken off the queue.
+  let leavingBytes = 0
   let failures = 0
   let lastFailure: unknown
   let retryTimer: ReturnType<typeof setTimeout> | undefined
@@ -100,23 +102,24 @@ export const createUploadQueue = (
       queueMicrotask(pump)
     },
     /**
-     * Sends what is queued so that it survives the page closing. Stops at the first chunk that does not
-     * fit: the chunks after it cannot be played without it.
+     * Sends what is queued so that it survives the page closing, all at once, since nothing here runs after
+     * that. Stops at the first chunk that does not fit: the chunks after it cannot be played without it.
      */
     flush: (): void => {
-      let room = MAX_KEEPALIVE_BYTES
       for (const item of queue) {
-        room -= item.body.length
-        if (room < 0) {
+        if (item.leaving) {
+          continue
+        }
+        if (leavingBytes + item.body.length > MAX_KEEPALIVE_BYTES) {
           return
         }
-        if (!item.leaving) {
-          item.leaving = true
-          void send(item, true).then(() => {
-            item.leaving = false
-            void pump()
-          })
-        }
+        item.leaving = true
+        leavingBytes += item.body.length
+        void send(item, true).then(() => {
+          item.leaving = false
+          leavingBytes -= item.body.length
+          void pump()
+        })
       }
     },
     clear,

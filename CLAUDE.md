@@ -210,9 +210,10 @@ and `'granted'` consent.
 - Every recorded event passes `replay/redact.ts`, which goes from each node out through slots, shadow roots and
   frames, and hides a node it cannot place. Two things are left to rrweb: `maskAllInputs` masks what is typed
   into fields, and `BLOCKED` in `recorder.ts` leaves out hidden and file inputs and `<noscript>`.
-- Leaving `'granted'` discards what is not uploaded yet, including that of recorders stopped before, also when
-  this `init()` has replay off (`discardStoppedRecordings`).
-- An event can start or count towards the recording of its own session only.
+- Leaving `'granted'` discards what is not uploaded yet, uploads under way and recorders stopped before
+  included, also when this `init()` has replay off (`discardStoppedRecordings`).
+- An event can start or count towards the recording of its own session only, and no session is recorded until
+  an event has carried it. The settings, `maskAllText` among them, are read for each session.
 - `currentSession()` never starts or extends a session.
 
 ### `src/profile.ts`: identity ([design note](docs/design-notes/profile.md))

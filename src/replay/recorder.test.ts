@@ -21,12 +21,14 @@ const FIRST: RecordedSession = {
   startTime: START - 60_000,
   distinctId: 'anon-1',
   trigger: RecordingTrigger.SHARE,
+  maskAllText: false,
 }
 const SECOND: RecordedSession = {
   sessionId: '00000000-0000-7000-8000-000000000002',
   startTime: START,
   distinctId: 'anon-2',
   trigger: RecordingTrigger.EVENT,
+  maskAllText: false,
 }
 
 let session: RecordedSession | null
@@ -40,7 +42,6 @@ const start = (host: Partial<ReplayHost> = {}): void => {
     upload,
     scrubUrl,
     getSafeLinkTarget,
-    maskAllText: false,
     log,
     ...host,
   })
@@ -216,6 +217,23 @@ describe('startRecording', () => {
     expect(upload).toHaveBeenCalledTimes(3)
   })
 
+  it('masks all text in the sessions that ask for it, and in no other', async () => {
+    start()
+    session = { ...SECOND, maskAllText: true }
+    await changePage('SECRET')
+    await advance(1000)
+    session = FIRST
+    await changePage('shown')
+    await advance(1000)
+
+    const texts = chunks().map(({ message, text }) => [message.sessionId, /first|SECRET|shown/.exec(text)?.[0]])
+    expect(texts).toEqual([
+      [FIRST.sessionId, 'first'],
+      [SECOND.sessionId, undefined],
+      [FIRST.sessionId, 'shown'],
+    ])
+  })
+
   it('begins a new session with the rule that its first event inserted', async () => {
     const sheet = addStyle('.a { color: red }')
     start()
@@ -289,6 +307,20 @@ describe('startRecording', () => {
     expect(isSnapshot(resumed.events)).toBe(true)
     expect(resumed.text).toContain('nobody is looking')
     expect(resumed.message.streamId).toBe(chunks()[0].message.streamId)
+  })
+
+  it('is not still paused in the session that the next input begins', async () => {
+    start()
+    await advance(5 * 60_000 + 1)
+    session = null
+    await click() // whose session is there only once the project's settings are read
+    session = SECOND
+    await changePage('opened by the click')
+    await advance(1000)
+
+    const { message, text } = chunks()[1]
+    expect(message.sessionId).toBe(SECOND.sessionId)
+    expect(text).toContain('opened by the click')
   })
 
   it.each([
@@ -725,7 +757,6 @@ describe('the recorder as the second file it is on the CDN', () => {
       upload,
       scrubUrl,
       getSafeLinkTarget,
-      maskAllText: false,
       log,
     })
     await advance()

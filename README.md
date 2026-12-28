@@ -501,7 +501,7 @@ init('your-project-id', { apiKey: 'your-api-key', sessionReplay: true })
 
 That alone records nothing. A session is recorded only when:
 
-- session replay is on in the project's settings, which choose the share of sessions to record, and the events, rage clicks and dead clicks that start a recording in the others;
+- session replay is on in the project's settings, which choose the share of sessions to record, and the events, rage clicks and dead clicks that start a recording in the others. A change to them takes effect at a visitor's next page load or session;
 - the visitor's [consent](#tracking-consent-api) is `'granted'`. Under the default, `'cookieless'`, nothing is recorded. When consent is withdrawn, recording stops, and what has not been uploaded yet is discarded. Your site's other open tabs go on recording until they are told too.
 
 Rage and dead clicks can start a recording only while `autoCapture` captures them. A recording starts with an event that is sent, so with `autoCapture: false` it waits for your first `track()`, and `dryRun` turns it off. For most other reasons, [`debug: true`](#debugging) logs why nothing is recorded.
@@ -528,7 +528,7 @@ Images, videos and fonts load from their own URLs when you play a recording, so 
 
 #### What it costs the page
 
-The recorder, built on [rrweb](https://github.com/rrweb-io/rrweb), is a separate download of about 34 KB gzipped, made only for a session that is recorded. The npm package loads it with a dynamic `import()`, which Vite, webpack, Rollup and Next.js put into a file of its own. A bundler that does not split code, such as esbuild without its `splitting` option, puts it into your main file instead, where every visitor downloads it. The CDN build fetches `pug-replay.min.js` from beside `pug.min.js`, so allow both files in your Content Security Policy, and serve both if you host the SDK yourself. A page that loads `pug.min.js` with a `nonce` or an `integrity` hash gets the recorder with that nonce, or with the recorder's own hash.
+The recorder, built on [rrweb](https://github.com/rrweb-io/rrweb), is a separate download of about 35 KB gzipped, made only for a session that is recorded. The npm package loads it with a dynamic `import()`, which Vite, webpack, Rollup and Next.js put into a file of its own. A bundler that does not split code, such as esbuild without its `splitting` option, puts it into your main file instead, where every visitor downloads it. The CDN build fetches `pug-replay.min.js` from beside `pug.min.js`, so allow both files in your Content Security Policy. If you host the SDK yourself, serve both, unchanged and from the same release. A page that loads `pug.min.js` with a `nonce` gets the recorder with that nonce. If it loads `pug.min.js` with an `integrity` hash or from a relative URL, the recorder is held to its own hash.
 
 A recording begins with a snapshot of the whole page, which blocks it for a moment: on a desktop computer, about 30 ms for a page of 1,000 elements and half a second for one of 40,000. Phones take longer. After five minutes without input from the visitor the recording pauses, and it goes on when they are back.
 

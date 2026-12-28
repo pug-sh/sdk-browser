@@ -247,6 +247,31 @@ describe('setReplayTrigger', () => {
     expect(mockStorage.getItem(SESSION_KEY)).toBe(other)
   })
 
+  it('keeps the later activity and the trigger that another tab has stored for the same session', () => {
+    const id = resolveSessionId()
+    const stored = () => JSON.parse(storedValue(mockStorage.getItem(SESSION_KEY)) as string)
+    const later = { ...stored(), lastActivityTime: Date.now() + 5000, replayTrigger: 4 }
+    mockStorage.setItem(SESSION_KEY, persisted(JSON.stringify(later)))
+    setReplayTrigger(3)
+
+    expect(stored()).toEqual(later)
+    expect(currentSession()).toEqual(later)
+    expect(resolveSessionId()).toBe(id)
+  })
+
+  it('does not go back to the activity stored, which lags behind in a cookie', () => {
+    resolveSessionId()
+    const stored = () => JSON.parse(storedValue(mockStorage.getItem(SESSION_KEY)) as string)
+    const { lastActivityTime } = stored()
+    mockStorage.setItem(
+      SESSION_KEY,
+      persisted(JSON.stringify({ ...stored(), lastActivityTime: lastActivityTime - 9000 })),
+    )
+    setReplayTrigger(3)
+
+    expect(stored()).toMatchObject({ lastActivityTime, replayTrigger: 3 })
+  })
+
   it('writes nothing to the device without full consent, or without a session', () => {
     setReplayTrigger(3)
     expect(mockStorage.getItem(SESSION_KEY)).toBeNull()

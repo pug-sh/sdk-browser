@@ -4,7 +4,7 @@ import { RecordingTrigger } from './gen/common/v1/recording_pb.js'
 import { log } from './logger.js'
 import type { Recorder, ReplayHost } from './replay/recorder.js'
 import { configureSession, currentSession, destroySession, resetIdentity, resolveSessionId, rotate } from './session.js'
-import { createSessionReplay, type SessionReplay } from './session-replay.js'
+import { createSessionReplay, discardStoppedRecordings, type SessionReplay } from './session-replay.js'
 import type { GrantedGate } from './tracking-consent.js'
 import { getSafeLinkTarget, scrubUrl } from './utils.js'
 
@@ -25,8 +25,7 @@ let replay: SessionReplay
 
 /** What `track()` does for an event with full consent. */
 const track = async (kind = 'page_view'): Promise<void> => {
-  resolveSessionId()
-  await replay.onTrack(kind)
+  await replay.onTrack(kind, resolveSessionId())
 }
 
 const host = (): ReplayHost => startRecording.mock.calls[0][0]
@@ -60,7 +59,7 @@ describe('createSessionReplay', () => {
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
-  it('reads the settings once, with a GET that carries the key', async () => {
+  it('reads the settings once in a session, with a GET that carries the key', async () => {
     await track()
     await track('click')
 
@@ -71,6 +70,44 @@ describe('createSessionReplay', () => {
     )
     expect(init?.method ?? 'GET').toBe('GET')
     expect(init?.headers).toMatchObject({ 'x-api-key': 'key' })
+  })
+
+  describe('on a page still open in the next session', () => {
+    it('follows a change of the settings to mask all text', async () => {
+      await track()
+      expect(host().session()?.maskAllText).toBe(false)
+      answer({ ...ON, maskAllText: true })
+      await track()
+      expect(host().session()?.maskAllText).toBe(false)
+
+      rotate()
+      await track()
+      expect(host().session()).toMatchObject({ sessionId: currentSession()?.sessionId, maskAllText: true })
+      expect(startRecording).toHaveBeenCalledOnce()
+    })
+
+    it('stops once replay is off for the project', async () => {
+      await track()
+      answer({ enabled: false })
+      rotate()
+      await track()
+
+      expect(recorder.stop).toHaveBeenCalledExactlyOnceWith(false)
+      expect(startRecording).toHaveBeenCalledOnce()
+    })
+
+    it.each([
+      ['rotate()', rotate],
+      ['resetIdentity()', resetIdentity],
+    ])('records nothing between %s and the event that carries it', async (_name, end) => {
+      await track()
+      end()
+      expect(currentSession()).not.toBeNull()
+      expect(host().session()).toBeNull()
+
+      await track()
+      expect(host().session()?.sessionId).toBe(currentSession()?.sessionId)
+    })
   })
 
   it('records the session that events carry', async () => {
@@ -154,6 +191,16 @@ describe('createSessionReplay', () => {
       const tracked = track('checkout')
       resetIdentity()
       await tracked
+
+      expect(currentSession()?.replayTrigger).toBeUndefined()
+      expect(loadRecorder).not.toHaveBeenCalled()
+    })
+
+    it('does not record the next visitor when `beforeSend` resets on the event', async () => {
+      answer({ ...ON, share: 0, triggers })
+      const sent = resolveSessionId()
+      resetIdentity()
+      await replay.onTrack('checkout', sent)
 
       expect(currentSession()?.replayTrigger).toBeUndefined()
       expect(loadRecorder).not.toHaveBeenCalled()
@@ -243,10 +290,10 @@ describe('createSessionReplay', () => {
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
-  it("hands the recorder the SDK's own redaction and log, and the project's choice of masking", async () => {
+  it("hands the recorder the SDK's own redaction and log", async () => {
     await track()
 
-    expect(host()).toMatchObject({ scrubUrl, getSafeLinkTarget, log, maskAllText: false })
+    expect(host()).toMatchObject({ scrubUrl, getSafeLinkTarget, log })
   })
 
   it('does not start when consent went away while the recorder was loading', async () => {
@@ -272,7 +319,7 @@ describe('createSessionReplay', () => {
     answer({ ...ON, maskAllText })
     await track()
 
-    expect(host().maskAllText).toBe(true)
+    expect(host().session()?.maskAllText).toBe(true)
   })
 
   it('uploads with the key, as a keepalive when asked', async () => {
@@ -332,6 +379,33 @@ describe('createSessionReplay', () => {
       replay.stop(true)
 
       expect(recorder.stop.mock.calls).toEqual([[false], [true]])
+    })
+
+    it.each([
+      ['on the page', () => replay.stop(true)],
+      [
+        'after a destroy(), which alone lets it finish',
+        () => {
+          replay.destroy()
+          expect(fetchMock.mock.lastCall?.[1]?.signal?.aborted).toBe(false)
+          discardStoppedRecordings()
+        },
+      ],
+    ])('cuts off an upload under way when withdrawn %s, but not a later one', async (_name, withdraw) => {
+      await track()
+      const { upload } = host()
+      fetchMock.mockImplementation(
+        (_url, init) =>
+          new Promise((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => reject(init.signal?.reason))
+          }),
+      )
+      const uploaded = expect(upload(new Uint8Array(1), false)).rejects.toMatchObject({ name: 'AbortError' })
+      withdraw()
+      await uploaded
+
+      void upload(new Uint8Array(1), false).catch(() => {})
+      expect(fetchMock.mock.lastCall?.[1]?.signal?.aborted).toBe(false)
     })
   })
 
@@ -405,6 +479,17 @@ describe('createSessionReplay', () => {
       await track()
       expect(startRecording).toHaveBeenCalledOnce()
       expect(warn).not.toHaveBeenCalled()
+    })
+
+    it('does not read those of the next session twice because the last ones failed', async () => {
+      fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      await track()
+      rotate()
+      await track()
+      await vi.advanceTimersByTimeAsync(60_000)
+      await track()
+
+      expect(fetchMock).toHaveBeenCalledTimes(2)
     })
 
     it.each([

@@ -349,8 +349,9 @@ export const resolveSessionId = (): string => {
 }
 
 /**
- * The session events are carrying, or null before the first event and once it has expired. Never
- * starts, extends or re-reads one, so recording a session cannot keep it alive.
+ * This tab's session, or null before the first event and once it has expired. After a rotate() or
+ * resetIdentity(), no event has carried it yet. Never starts, extends or re-reads one, so recording a
+ * session cannot keep it alive.
  */
 export const currentSession = (): StoredState | null => (state && !isExpired(state) ? state : null)
 
@@ -359,11 +360,19 @@ export const setReplayTrigger = (replayTrigger: number): void => {
   if (!state) {
     return
   }
-  state = { ...state, replayTrigger }
+  const stored = mayWriteToDevice() ? read() : null
   // Another tab can have stored a new session meanwhile, whose ids a reset() put there.
-  if (mayWriteToDevice() && read()?.sessionId === state.sessionId) {
-    write(state)
+  if (stored?.sessionId !== state.sessionId) {
+    state = { ...state, replayTrigger }
+    return
   }
+  // Or, for the same one, a later event and a trigger of its own.
+  state = {
+    ...state,
+    lastActivityTime: Math.max(state.lastActivityTime, stored.lastActivityTime),
+    replayTrigger: stored.replayTrigger ?? replayTrigger,
+  }
+  write(state)
 }
 
 /**

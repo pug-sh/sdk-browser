@@ -35,9 +35,10 @@ const MEDIA = /^(?:background|cite|data|poster|rr_src|src|srcset)$/
 const INLINE_DOCUMENT = /^\s*data:(?!(?:audio|font|image|video)\/|text\/css|application\/[\w.-]*font)[^,\s]*,/i
 const INLINE_DRAWING = /^\s*data:image\/svg/i
 
-// Whole tokens, comments too, so that a quote inside one is not taken for the start of the next.
+// Whole tokens, comments too, so that a quote inside one is not taken for the start of the next. A url() that does
+// not start with a quote goes on to its `)`, over any quote inside.
 const CSS_URL =
-  /\/\*[^]*?\*\/|(url\(\s*)([^"'\\)]*(?:\\[^][^"'\\)]*)*)|("[^"\\\n]*(?:\\[^][^"\\\n]*)*|'[^'\\\n]*(?:\\[^][^'\\\n]*)*)(["']?)/gi
+  /\/\*[^]*?\*\/|(url\(\s*)?("[^"\\\n]*(?:\\[^][^"\\\n]*)*|'[^'\\\n]*(?:\\[^][^'\\\n]*)*)(["']?)|(url\(\s*)([^\\)]*(?:\\[^][^\\)]*)*)/gi
 
 const UNSEEN = /^(?:on|content$|srcdoc$)/
 
@@ -70,6 +71,16 @@ const UNREDACTED: ReadonlySet<IncrementalSource> = new Set([
 ])
 
 const mask = (text: string): string => text.replace(/\S/g, '*')
+
+/** Strings outside a url() too (`isInUrl` false), since @import and image-set() take an address as one. */
+const mapCssUrls = (css: string, map: (url: string, isInUrl: boolean) => string): string =>
+  css.replace(CSS_URL, (token, open = '', quoted?: string, close = '', bareOpen?: string, bare = '') =>
+    quoted
+      ? open + quoted[0] + map(quoted.slice(1), open !== '') + close
+      : bareOpen
+        ? bareOpen + map(bare, true)
+        : token,
+  )
 
 // Read off the built-in prototypes: a form's field or a web component's own property can be named like any of these.
 const read = <T extends Node, K extends keyof T>(prototype: T, key: K, node: Node): T[K] =>
@@ -108,9 +119,8 @@ const shownIn = (node: Node): Node | null | undefined => {
 export const createRedactor = (
   scrubUrl: (url: string) => string,
   getSafeLinkTarget: (el: Element) => string | undefined,
-  maskAllText: boolean,
 ) => {
-  const around = maskAllText ? MASKED : SHOWN
+  let around = SHOWN
   // For one event only: by the next, the page can have changed.
   const levels = new Map<Node, number>()
 
@@ -151,6 +161,17 @@ export const createRedactor = (
     const isForScripts = (name: string): boolean =>
       isWebComponent ? !STRUCTURE.test(name) : (isDrawing ? /^(?:data|aria)-/ : /[-:@]/).test(name)
 
+    const holdsText = (url: string): boolean => INLINE_DOCUMENT.test(url) || (isMasked && INLINE_DRAWING.test(url))
+
+    // By the rules for a URL in an attribute of its own. One like url(#a) is no picture but a part of this page.
+    const cleanStyle = (css: string): string | undefined => {
+      const style = mapCssUrls(css, (url, isInUrl) =>
+        holdsText(url) || (place === ENTERED && isInUrl && !url.startsWith('#')) ? BLANK_IMAGE : url,
+      )
+      // A drawing with the wrong quotes in it goes on after what CSS takes for its end.
+      return isMasked && /<|%3c/i.test(style) ? undefined : style
+    }
+
     // Undefined drops the attribute.
     const clean = (name: string, value: string): string | undefined => {
       if ((tag === 'a' || tag === 'area') && /^(?:xlink:)?href$/.test(name)) {
@@ -159,7 +180,8 @@ export const createRedactor = (
       if (UNSEEN.test(name) || JSON_VALUE.test(value) || (tag === 'option' && name === 'selected')) {
         return undefined
       }
-      if (INLINE_DOCUMENT.test(value) || (isMasked && INLINE_DRAWING.test(value))) {
+      const isSrcset = name.endsWith('srcset')
+      if ((isSrcset ? value.split(/\s+|,(?=data:)/i) : [value]).some(holdsText)) {
         return undefined
       }
       // A picture put into an editor is as much the visitor's as the text around it.
@@ -174,15 +196,23 @@ export const createRedactor = (
       ) {
         return mask(value)
       }
-      if (name === 'style' || name === '_cssText') {
+      if (name === 'style') {
+        return cleanStyle(value)
+      }
+      if (name === '_cssText') {
         return value // its URLs are scrubbed below, with those of all other CSS
       }
-      return name.endsWith('srcset') ? value.replace(/\S+/g, scrubUrl) : scrubUrl(value)
+      return isSrcset ? value.replace(/\S+/g, scrubUrl) : scrubUrl(value)
     }
 
     for (const [name, value] of Object.entries(attributes)) {
       if (typeof value === 'string') {
         attributes[name] = clean(name, value)
+      } else if (name === 'style' && value) {
+        // Only what has changed in it: each property's value, some in a list with its priority.
+        attributes[name] = JSON.parse(JSON.stringify(value), (_, part) =>
+          typeof part === 'string' ? cleanStyle(part) : part,
+        )
       }
     }
   }
@@ -219,8 +249,9 @@ export const createRedactor = (
    * The event as JSON, redacted, or undefined when none of it may be recorded. Changes `event` in place:
    * rrweb keeps its nodes, but reads only their ids.
    */
-  return (event: eventWithTime): RedactedJson | undefined => {
+  return (event: eventWithTime, maskAllText: boolean): RedactedJson | undefined => {
     levels.clear()
+    around = maskAllText ? MASKED : SHOWN
     if (event.type === EventType.Meta) {
       event.data.href = scrubUrl(event.data.href)
     } else if (event.type === EventType.FullSnapshot) {
@@ -269,17 +300,9 @@ export const createRedactor = (
       return undefined
     }
     // CSS reaches an event six ways (attributes, sheets, inserted rules…), so its URLs are looked for in every
-    // string. In quotes too, since @import and image-set() take one without url().
+    // string.
     return JSON.stringify(event, (_, value) =>
-      typeof value === 'string'
-        ? value.replace(CSS_URL, (token, open?: string, bare = '', quoted?: string, close = '') =>
-            open
-              ? open + scrubUrl(bare)
-              : quoted && /[?#]/.test(quoted)
-                ? quoted[0] + scrubUrl(quoted.slice(1)) + close
-                : token,
-          )
-        : value,
+      typeof value === 'string' ? mapCssUrls(value, scrubUrl) : value,
     ) as RedactedJson
   }
 }

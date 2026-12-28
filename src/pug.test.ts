@@ -1497,6 +1497,7 @@ describe('the identity-retained warning on a non-authoritative init', () => {
 
 describe('session replay', () => {
   const options = { apiKey: 'api-key', autoCapture: false, trackingConsent: 'granted', sessionReplay: true } as const
+  const sessionId = '01234567-0123-7123-8123-012345678901' // from the mocked resolveSessionId()
 
   it.each([undefined, false, 'true', 1, {}])('is off for %j', async sessionReplay => {
     const { init, track } = await importPug()
@@ -1538,7 +1539,7 @@ describe('session replay', () => {
     setTrackingConsent('denied')
     track('denied')
 
-    expect(replaySpies.onTrack.mock.calls).toEqual([['sent']])
+    expect(replaySpies.onTrack.mock.calls).toEqual([['sent', sessionId]])
   })
 
   it('is told of the page view that init() captures', async () => {
@@ -1549,7 +1550,7 @@ describe('session replay', () => {
     const { init } = await importPug()
     init('project-id', { ...options, autoCapture: true })
 
-    expect(replaySpies.onTrack.mock.calls).toEqual([['page_view']])
+    expect(replaySpies.onTrack.mock.calls).toEqual([['page_view', sessionId]])
   })
 
   it.each(['denied', 'cookieless'] as const)('discards the recording when consent turns %s', async consent => {

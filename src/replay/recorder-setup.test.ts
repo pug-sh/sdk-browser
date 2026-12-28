@@ -15,11 +15,16 @@ it('stops when rrweb fails while it installs its observers', async () => {
   const upload = vi.fn(async () => {})
   const log = { debug: vi.fn(), warn: vi.fn(), error: vi.fn() }
   startRecording({
-    session: () => ({ sessionId: 'a', startTime: 1, distinctId: 'b', trigger: RecordingTrigger.SHARE }),
+    session: () => ({
+      sessionId: 'a',
+      startTime: 1,
+      distinctId: 'b',
+      trigger: RecordingTrigger.SHARE,
+      maskAllText: false,
+    }),
     upload,
     scrubUrl: url => url,
     getSafeLinkTarget: () => undefined,
-    maskAllText: false,
     log,
   })
   await new Promise(resolve => setTimeout(resolve, 10))
