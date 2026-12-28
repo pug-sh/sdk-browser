@@ -123,11 +123,16 @@ the part after its last delimiter. In a route (`#/reset;token=`) or after a `;` 
 A whole name that starts with a `/` is a route, and one is never read across a `;`, which is why
 `#/reset-password;step=2` and `?password;step=2` keep their `step`.
 
+In a query only the whole name counts, unless a `/` comes first (`?/reset/token=`), so `promo%2Fcode` is not
+`code`, and a listed `id` is not `user%2Fid`. v0.1.14 redacted both. A fragment can be a route, so `#user/id=`
+is read as `id` too.
+
 A *replacement* list is exact-match by name, still case-insensitive, being the integrator's own
 statement. It is looked for in all the same places, and its names can hold a delimiter too: the text before
-the `=` only has to end in one, after a delimiter, so `Order #` and `d[/data/phone]` are found. A name with
-an `=` in it is found in the page's own params, but not inside another param's value. Each name is kept both
-decoded and as written, so `user%5Bid%5D` is `user[id]`, and a literal `%74oken` is still found.
+the `=` only has to end in one, after a delimiter (a `/` only where it can be a route's), so `Order #` and
+`d[/data/phone]` are found. A name with an `=` in it is found in the page's own params, but not inside
+another param's value. Each name is kept both decoded and as written, so `user%5Bid%5D` is `user[id]`, and a
+literal `%74oken` is still found.
 
 A space and a `+` count as one character. The `+` that stands for a space is encoded again inside another
 param's value, so a listed `Order ID` is `Order%2BID` in `next=%2Fcb%3FOrder%2BID%3D7`.
