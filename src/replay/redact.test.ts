@@ -4,7 +4,7 @@ import type { eventWithTime, serializedNodeWithId } from '@rrweb/types'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { RecordingTrigger } from '../gen/common/v1/recording_pb.js'
 import { UploadRecordingChunkRequestSchema } from '../gen/sdk/recordings/v1/recordings_pb.js'
-import { configureUrlRedaction, getSafeLinkTarget, scrubUrl } from '../utils.js'
+import { configureUrlRedaction, getSafeLinkTarget, scrubResolvedUrl as scrubUrl } from '../utils.js'
 import { startRecording } from './recorder.js'
 import { createRedactor, dropInlineFiles } from './redact.js'
 import { EventType, IncrementalSource, record } from './vendor.js'
@@ -15,6 +15,18 @@ const find = <E extends Element = HTMLElement>(selector: string, root: ParentNod
   root.querySelector(selector) as E
 const setText = (el: Element, text: string) => {
   ;(el.firstChild as Text).data = text
+}
+const createTestRedactor = () =>
+  createRedactor(
+    scrubUrl,
+    getSafeLinkTarget,
+    () => {},
+    () => {},
+  )
+const sheetOf = (css: string): CSSStyleSheet => {
+  const sheet = new CSSStyleSheet()
+  sheet.replaceSync(css)
+  return sheet
 }
 const render = (host: Element, html: string): ShadowRoot => {
   const root = host.attachShadow({ mode: 'open' })
@@ -71,8 +83,18 @@ const redactAttributes = (
     },
     timestamp: 0,
   } as unknown as eventWithTime
-  const json = createRedactor(scrubUrl, getSafeLinkTarget)(event, maskAllText) as string
+  const json = createTestRedactor()(event, maskAllText) as string
   return JSON.parse(json).data.attributes[0].attributes
+}
+
+/** Of a rule that the page inserts into the style sheet of a <link>. */
+const redactRule = (rule: string, href: string): string => {
+  const link = document.head.appendChild(document.createElement('link'))
+  Object.defineProperty(link, 'sheet', { value: { href } })
+  record.mirror.add(link, { id: 1 } as serializedNodeWithId)
+  const data = { source: IncrementalSource.StyleSheetRule, id: 1, adds: [{ rule, index: 0 }] }
+  const event = { type: EventType.IncrementalSnapshot, data, timestamp: 0 } as unknown as eventWithTime
+  return JSON.parse(createTestRedactor()(event, false) as string).data.adds[0].rule
 }
 
 afterEach(() => {
@@ -130,15 +152,21 @@ describe('createRedactor', () => {
 
     it.each([
       ['in quotes', `width: 32px; background: url("${drawing}") no-repeat`],
-      ['without quotes', `background: red url( ${encoded}), url(/a.png)`],
+      ['without quotes', `background: red url( ${encoded}), url(https://a.test/a.png)`],
       ['without the quotes it needs', `background: url(${drawing}); color: red`],
-      ['in image-set()', `background: image-set('${encoded}' 1x, '/b.png' 2x)`],
+      ['in image-set()', `background: image-set('${encoded}' 1x, 'https://a.test/b.png' 2x)`],
       ['in a custom property', `--avatar: url('${encoded}')`],
     ])('gives way to a blank image with all text masked, %s', (_name, style) => {
       const masked = style.replace(drawing, blank).replace(encoded, blank)
 
       expect(redactAttributes({ style })).toEqual({ style })
       expect(redactAttributes({ style }, { maskAllText: true })).toEqual({ style: masked })
+    })
+
+    it('is found behind a space, which the browser skips', () => {
+      expect(redactAttributes({ style: `background: url(" ${encoded}")` }, { maskAllText: true })).toEqual({
+        style: `background: url("${blank}")`,
+      })
     })
 
     it('takes the whole declaration or attribute with it when a quote inside cuts it short', () => {
@@ -180,7 +208,7 @@ describe('createRedactor', () => {
   })
 
   it('drops a change of a kind that can hold text it does not look for', () => {
-    const redact = createRedactor(scrubUrl, getSafeLinkTarget)
+    const redact = createTestRedactor()
     const data = { source: IncrementalSource.CanvasMutation, commands: [{ args: ['SECRET'] }] }
     expect(
       redact({ type: EventType.IncrementalSnapshot, data, timestamp: 0 } as unknown as eventWithTime, false),
@@ -188,7 +216,7 @@ describe('createRedactor', () => {
   })
 
   it('drops an event of a kind it does not know', () => {
-    const redact = createRedactor(scrubUrl, getSafeLinkTarget)
+    const redact = createTestRedactor()
 
     const event = { type: EventType.Custom, data: { tag: 'a', payload: 'SECRET' }, timestamp: 0 } as const
     expect(redact(event, false)).toBeUndefined()
@@ -241,6 +269,25 @@ describe('createRedactor', () => {
     expect(json).toMatch(/"srcset":"[^ ]+\/a\.png\?sig=redacted 1x, [^ ]+\/b\.png\?sig=redacted 2x"/)
   })
 
+  it('takes out the name and password that the page was opened with', async () => {
+    document.head.innerHTML = `<base href="https://SECRET-name:SECRET-password@a.test/shop/">
+      <style>.sheet { background: url(sheet.png) }</style>`
+    const json = await recordPage(
+      `<img src="image.png" srcset="/set.png 2x"><i style="background: url('style.png')"></i><video></video>`,
+      {
+        change: () => {
+          document.styleSheets[0].insertRule('.rule { background: url(/rule.png) }')
+          find('video').setAttribute('poster', 'poster.png')
+        },
+      },
+    )
+
+    expect(json).not.toContain('SECRET')
+    for (const path of ['shop/image', 'set', 'shop/style', 'shop/sheet', 'rule', 'shop/poster']) {
+      expect(json).toContain(`https://a.test/${path}.png`)
+    }
+  })
+
   it("records of a link's address what a click on it would send", async () => {
     document.head.innerHTML = '<link rel="preload" href="/font?family=Inter">'
     const json = await recordPage(
@@ -279,19 +326,244 @@ describe('createRedactor', () => {
   })
 
   it.each([
-    '@import "/a.css?token=SECRET" print; .b { color: red }',
-    `image-set("/a.png?token=SECRET" 1x, linear-gradient(rgb(0 0 0), red) 2x, '/b,c.png?token=SECRET' 3x)`,
-    'url("/a(1).png?token=SECRET&a=1") no-repeat',
-    'url(/a.png?token=SECRET) no-repeat, url(/b.png?token=SECRET)',
-    'URL(/a.png?token=SECRET)',
-    'url(\n\t/a.png?token=SECRET)',
-    'url(/a\\(1\\).png?token=SECRET)',
-    `url("/a.png?q=O'Brien&token=SECRET")`,
-    `.a{font-family:'Inter'}.b{background:url(/b.png?token=SECRET)}.c{color:red}.e{content:'e'}`,
-    `/* don't */ .b{background:url(/b.png?token=SECRET)} .c{content:'c'}`,
-    `url(/a.png?q='&token=SECRET) no-repeat`,
+    '@import "https://a.test/a.css?token=SECRET" print; .b { color: red }',
+    `image-set("https://a.test/a.png?token=SECRET" 1x, linear-gradient(rgb(0 0 0), red) 2x, 'https://a.test/b,c.png?token=SECRET' 3x)`,
+    'url("https://a.test/a(1).png?token=SECRET&a=1") no-repeat',
+    'url(https://a.test/a.png?token=SECRET) no-repeat, url(https://a.test/b.png?token=SECRET)',
+    'URL(https://a.test/a.png?token=SECRET)',
+    'url(\n\thttps://a.test/a.png?token=SECRET)',
+    'url(https://a.test/a\\(1\\).png?token=SECRET)',
+    `url("https://a.test/a.png?q=O'Brien&token=SECRET")`,
+    `.a{font-family:'Inter'}.b{background:url(https://a.test/b.png?token=SECRET)}.c{color:red}.e{content:'e'}`,
+    `/* don't */ .b{background:url(https://a.test/b.png?token=SECRET)} .c{content:'c'}`,
+    `url(https://a.test/a.png?q='&token=SECRET) no-repeat`,
+    String.raw`.a{content:"\f101"}.b{background:url(https://a.test/b.png?token=SECRET)}`,
+    String.raw`.a{content:'\f101'}.b{background:url(https://a.test/b.png?token=SECRET)}`,
+    '/* a */ .b{background:url(https://a.test/b.png?token=SECRET)} /* b */',
   ])('scrubs only the addresses in the CSS %s', css => {
     expect(redactAttributes({ style: css }).style).toBe(css.replaceAll('SECRET', 'redacted'))
+  })
+
+  describe('an address relative to the page', () => {
+    // Long enough that rrweb reports only the difference.
+    const long = `font-family: ${'a'.repeat(200)}`
+    const page = () => document.styleSheets[0]
+
+    it.each<[string, () => void]>([
+      ['a style', () => find('i').style.setProperty('background-image', 'url(/a.png)')],
+      ['a poster', () => find('video').setAttribute('poster', '/a.png')],
+      ['an inserted rule', () => page().insertRule('i { background: url(/a.png) }')],
+      ['one in @media', () => (page().cssRules[1] as CSSMediaRule).insertRule('i { background: url(/a.png) }')],
+      [
+        'one without url()',
+        () =>
+          page().insertRule('i { background: image-set(linear-gradient(to bottom right, red, blue) 1x, "/a.png" 2x) }'),
+      ],
+      ['an inserted @import', () => page().insertRule('@import "/a.png"')],
+      ['a rule', () => (page().cssRules[0] as CSSStyleRule).style.setProperty('background-image', 'url(/a.png)')],
+      ['the text of a <style>', () => setText(find('style'), 'i { background: url(/a.png) }')],
+      [
+        'the constructed style sheets',
+        () => {
+          document.adoptedStyleSheets = [sheetOf('i { background: url(/a.png) }')]
+        },
+      ],
+      [
+        'one of them',
+        () => {
+          const sheet = sheetOf('i { color: red }')
+          document.adoptedStyleSheets = [sheet]
+          sheet.replaceSync('i { background: url(/a.png) }')
+        },
+      ],
+    ])('is recorded in full when it comes with a change to %s', async (_name, change) => {
+      document.head.innerHTML = '<style>i { color: red } @media screen { b { color: red } }</style>'
+      const json = await recordPage(`<i style="${long}"></i><video></video>`, { change })
+      document.adoptedStyleSheets = []
+
+      expect(json).toMatch(/[("]http:\/\/localhost:3000\/a\.png[)"\\]/)
+      expect(json).not.toMatch(/[("]\/a\.png/)
+    })
+
+    it('goes by the <base> of the frame it is in', async () => {
+      document.body.innerHTML = '<iframe></iframe>'
+      const page = find<HTMLIFrameElement>('iframe').contentDocument as Document
+      page.head.innerHTML = `<base href="https://b.test/embed/">
+        <style>i { background: var(--p) url(sheet.png); background-size: cover }</style>`
+      page.body.innerHTML = `<i style="${long}"></i><video></video>`
+      const json = await recordPage(null, {
+        change: async () => {
+          find('i', page).style.setProperty('background-image', 'url(style.png)')
+          find('video', page).setAttribute('poster', 'poster.png')
+          page.styleSheets[0].insertRule('i { background: url(rule.png) }')
+          await tick()
+          setText(find('style', page), 'i { background: url(text.png) }')
+        },
+      })
+
+      for (const name of ['sheet', 'style', 'poster', 'rule', 'text']) {
+        expect(json).toContain(`https://b.test/embed/${name}.png`)
+      }
+    })
+
+    it('is recorded in full in the poster of a first snapshot', async () => {
+      expect(await recordPage('<video poster=" a.png?token=SECRET"></video>')).toContain(
+        '"poster":"http://localhost:3000/a.png?token=redacted"',
+      )
+      expect(redactAttributes({ poster: '' }, { el: document.createElement('video') })).toEqual({ poster: '' })
+    })
+
+    it.each([
+      ['url(a.png)', 'url(https://a.test/css/a.png)'],
+      ['url("../a b.png")', 'url("https://a.test/css/../a b.png")'],
+      [String.raw`url(/a\(1\).png)`, String.raw`url(https://a.test/a\(1\).png)`],
+      [String.raw`url(\/a.png)`, String.raw`url(https://a.test\/a.png)`],
+      ['url(//b.test/a.png)', 'url(https://b.test/a.png)'],
+      ['url(?image=1.png)', 'url(https://a.test/css/app.css?image=1.png)'],
+      ['url( "a.png" )', 'url( "https://a.test/css/a.png" )'],
+      ['url(" a.png")', 'url("https://a.test/css/a.png")'],
+      ['url(" https://b.test/a.png")', 'url("https://b.test/a.png")'],
+    ])('goes by the file of a <link>, as in %s', (written, recorded) => {
+      expect(redactRule(`i{background:${written}}`, 'https://a.test/css/app.css')).toBe(`i{background:${recorded}}`)
+    })
+
+    it('is found behind a quote in a class name, as Tailwind writes one', () => {
+      const name = String.raw`.bg-\[url\(\'\/a\.png\'\)\]`
+
+      expect(redactRule(`${name}{background:url('/a.png?token=SECRET')}`, 'https://a.test/css/app.css')).toBe(
+        `${name}{background:url('https://a.test/a.png?token=redacted')}`,
+      )
+    })
+
+    it('is found at the start of a long style sheet', () => {
+      const rest = 'i{color:red}'.repeat(99)
+
+      expect(redactRule(`@import "a.css";${rest}`, 'https://a.test/css/app.css')).toBe(
+        `@import "https://a.test/css/a.css";${rest}`,
+      )
+    })
+
+    it('does not let the base end the url() early', () => {
+      expect(redactRule('i{background:url(b.png)}', "https://a.test/it's(1)/a.css")).toBe(
+        String.raw`i{background:url(https://a.test/it\'s\(1\)/b.png)}`,
+      )
+    })
+
+    it('is completed on a page with a frame named sheet, which nothing may be read from', async () => {
+      Object.defineProperty(document, 'sheet', {
+        configurable: true,
+        get: () => ({
+          get href() {
+            throw new DOMException('Blocked a frame from accessing a cross-origin frame.', 'SecurityError')
+          },
+        }),
+      })
+      const json = await recordPage('<p></p>', {
+        change: () => {
+          document.adoptedStyleSheets = [sheetOf('i { background: url(/a.png) }')]
+        },
+      })
+      document.adoptedStyleSheets = []
+      Reflect.deleteProperty(document, 'sheet')
+
+      expect(json).toContain('http://localhost:3000/a.png')
+    })
+
+    it('stays as it is when its base has no place for it', () => {
+      expect(redactRule('i{background:url(/a.png)}', 'data:text/css,i{}')).toBe('i{background:url(/a.png)}')
+    })
+
+    it.each([
+      'i{fill:url(#a)}',
+      'i{content:"/a.png"}',
+      `i{font-family:'a',"/a"}`,
+      'i{background:url(data:image/gif;base64,AAAA)}',
+      'i{background:url()}',
+      'i{background:image-set("https://b.test/a.png" type("image/png"))}',
+      'i{background:image-set("https://b.test/a.png" 1x);font-family:a,"b"}',
+      'i{background:image-set("https://b.test/a.png" 1x)}b{font-family:a,"b"}',
+      String.raw`i{background:url(https\:\/\/b.test\/a.png)}`,
+      String.raw`.bg-\[url\(\'\/a\.png\'\)\]{color:red}`,
+    ])('is not seen in %s', css => {
+      expect(redactRule(css, 'https://a.test/css/app.css')).toBe(css)
+    })
+
+    it('is left alone in the text of the page', async () => {
+      const json = await recordPage('<p>url(/a.png)</p>', { change: () => setText(find('p'), 'url(/b.png)') })
+
+      expect(json).toContain('"url(/a.png)"')
+      expect(json).toContain('"url(/b.png)"')
+    })
+  })
+
+  // rrweb looks for the CSS of a <link> by its href.
+  describe('a <link> that shows another file than its href names', () => {
+    const SHEET = 'http://localhost:3000/shop/assets/app.css'
+
+    const recordLink = async (href: string, sheet: object | null, more: Record<string, string> = {}) => {
+      history.replaceState(null, '', '/shop/cart/')
+      const link = document.head.appendChild(document.createElement('link'))
+      for (const [name, value] of Object.entries({ rel: 'stylesheet', href, ...more })) {
+        link.setAttribute(name, value)
+      }
+      Object.defineProperty(link, 'sheet', { value: sheet })
+      const json = await recordPage('<p></p>')
+      return JSON.parse(json.match(/"tagName":"link","attributes":(\{.*?\}),"childNodes"/)?.[1] ?? '')
+    }
+
+    afterEach(() => {
+      history.replaceState(null, '', '/')
+    })
+
+    it.each([
+      ['after a pushState(), as it is relative', 'assets/app.css'],
+      ['while that one is loading', '/new.css'],
+    ])('is recorded with the CSS that it shows %s', async (_name, href) => {
+      const sheet = sheetOf('i { background: url("a.png?token=SECRET"); }')
+      Object.defineProperty(sheet, 'href', { value: SHEET })
+
+      expect((await recordLink(href, sheet))._cssText).toBe(
+        'i { background: url("http://localhost:3000/shop/assets/a.png?token=redacted"); }',
+      )
+    })
+
+    const cssRules = vi.fn(() => {
+      throw new DOMException('Cannot access rules', 'SecurityError')
+    })
+    const unreadable = (href: string) => Object.defineProperty({ href }, 'cssRules', { get: cssRules })
+
+    it('is recorded with the address of a file that a script may not read, scrubbed', async () => {
+      const { _cssText } = await recordLink('/new.css', unreadable('https://b.test/a.css?token=SECRET'))
+
+      expect(_cssText).toBe('@import "https://b.test/a.css?token=redacted";')
+    })
+
+    it('is blank while it shows none, though another <link> shows the file', async () => {
+      const shown = Object.defineProperty(sheetOf('i { color: red; }'), 'href', { value: SHEET })
+      Object.defineProperty(document, 'styleSheets', { value: [shown], configurable: true })
+      const { _cssText } = await recordLink(SHEET, null, { rel: 'preload', as: 'style' })
+      Reflect.deleteProperty(document, 'styleSheets')
+
+      expect(_cssText).toBe(' ')
+    })
+
+    it('stays a <link>, with nothing read out, when the two are the same', async () => {
+      cssRules.mockClear()
+
+      expect(await recordLink('https://b.test/a.css', unreadable('https://b.test/a.css'))).toEqual({
+        rel: 'stylesheet',
+        href: 'https://b.test/a.css',
+      })
+      expect(cssRules).not.toHaveBeenCalled()
+    })
+
+    it('is not read out when it is marked', async () => {
+      cssRules.mockClear()
+
+      const attributes = await recordLink('/new.css', unreadable(SHEET), { 'data-pug-no-capture': '' })
+      expect(attributes).not.toHaveProperty('_cssText')
+      expect(cssRules).not.toHaveBeenCalled()
+    })
   })
 
   it('follows redactUrlParams', () => {
@@ -302,7 +574,29 @@ describe('createRedactor', () => {
     expect(redactAttributes({ href: '/?ref=x&token=y' })).toEqual({ href: '/?ref=x&token=y' })
   })
 
+  it('shows a form as the visitor left it, not as the HTML has it', async () => {
+    document.body.innerHTML = `<input type="checkbox" checked><input type="radio" checked><input type="radio">
+      <input value="SECRET">`
+    const [box, first, second, text] = document.querySelectorAll('input')
+    box.checked = false
+    first.checked = false
+    second.checked = true
+    text.value = ''
+    const json = await recordPage(null)
+
+    expect(json.match(/(?<="tagName":"input","attributes":)\{.*?\}/g)).toEqual([
+      '{"type":"checkbox"}',
+      '{"type":"radio"}',
+      '{"type":"radio","checked":true}',
+      '{"value":""}',
+    ])
+  })
+
   describe('what a visitor enters', () => {
+    it('is no value in an <input> inside a drawing, which has none', async () => {
+      expect(await recordPage('<svg><input value="SECRET"></svg>')).not.toContain('SECRET')
+    })
+
     it('is masked in a field as it was first filled, even once the visitor has cleared it', async () => {
       const fields = '<input value="SECRET-a"><input type="password" value="SECRET-b"><textarea>SECRET-c</textarea>'
       const fillAndClear = () => {
@@ -371,7 +665,8 @@ describe('createRedactor', () => {
       'leaves out pictures put into an editor, but not others (all text masked: %s)',
       async maskAllText => {
         const media = `<img src="https://e.com/SECRET.jpg" srcset="/SECRET.png 2x"><video poster="/SECRET.png"></video>
-          <i style="width: 1em; background: url(/SECRET.png)"></i><i style="background: url('/SECRET.png')"></i>`
+          <i style="width: 1em; background: url(/SECRET.png)"></i><i style="background: url('/SECRET.png')"></i>
+          <i style="background: image-set('/SECRET.png' 1x, '/SECRET.png' 2x)"></i>`
         const json = await recordPage(`<img src="https://e.com/shown.jpg"><div contenteditable>${media}</div>`, {
           maskAllText,
           change: () => find('div').insertAdjacentHTML('beforeend', media),
@@ -583,7 +878,7 @@ describe('createRedactor', () => {
       document.body.innerHTML = '<p></p><div data-pug-no-capture></div>'
       record.mirror.add(find('p'), { id: 1 } as serializedNodeWithId)
       record.mirror.add(find('div'), { id: 2 } as serializedNodeWithId)
-      const redact = createRedactor(scrubUrl, getSafeLinkTarget)
+      const redact = createTestRedactor()
       const event = (data: object) =>
         redact({ type: EventType.IncrementalSnapshot, data, timestamp: 0 } as unknown as eventWithTime, false)
       const click = (id: number) => event({ source: IncrementalSource.MouseInteraction, type: 2, id, x: 5, y: 5 })
@@ -741,8 +1036,14 @@ describe('dropInlineFiles', () => {
     expect(drop(json, 10)).toBe(json)
   })
 
+  it('copes with the style sheet of an icon font', () => {
+    const css = String.raw`.a::before{content:"\f101"}`.repeat(30_000)
+
+    expect(redactRule(css, 'https://a.test/a.css')).toBe(css)
+  }, 1000)
+
   it('copes with a style that holds a file of 16 MB', () => {
-    const file = 'A'.repeat(16 * 1024 * 1024)
+    const file = `data:image/jpeg;base64,${'A'.repeat(16 * 1024 * 1024)}`
     for (const css of [`url(${file})`, `url("${file}")`]) {
       expect((redactAttributes({ style: css }).style as string).length).toBe(css.length)
     }

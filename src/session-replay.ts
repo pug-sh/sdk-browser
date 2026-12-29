@@ -8,7 +8,7 @@ import type * as RecorderModule from './replay/recorder.js'
 import { connectFetch, requireProtobuf } from './rpc.js'
 import { currentSession, setReplayTrigger } from './session.js'
 import type { GrantedGate } from './tracking-consent.js'
-import { getSafeLinkTarget, scrubUrl } from './utils.js'
+import { getSafeLinkTarget, scrubResolvedUrl } from './utils.js'
 
 const SERVICE = 'sdk.recordings.v1.RecordingsService/'
 const UPLOAD_TIMEOUT_MS = 30_000
@@ -172,7 +172,7 @@ export const createSessionReplay = (endpoint: string, apiKey: string, isGranted:
               UPLOAD_TIMEOUT_MS,
             )
           },
-          scrubUrl,
+          scrubUrl: scrubResolvedUrl,
           getSafeLinkTarget,
           log,
         })

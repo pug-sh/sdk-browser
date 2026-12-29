@@ -16,6 +16,7 @@ const REFUSED = codes({ PermissionDenied: 7, ResourceExhausted: 8, FailedPrecond
 
 interface Item {
   readonly body: Uint8Array<ArrayBuffer>
+  readonly isOptional: boolean
   leaving: boolean
 }
 
@@ -92,8 +93,8 @@ export const createUploadQueue = (
   }
 
   return {
-    add: (body: Uint8Array<ArrayBuffer>): void => {
-      queue.push({ body, leaving: false })
+    add: (body: Uint8Array<ArrayBuffer>, isOptional = false): void => {
+      queue.push({ body, isOptional, leaving: false })
       if (queue.reduce((total, item) => total + item.body.length, 0) > MAX_BACKLOG_BYTES) {
         giveUp(lastFailure ?? new Error('uploads are not getting through'), true)
         return
@@ -103,11 +104,12 @@ export const createUploadQueue = (
     },
     /**
      * Sends what is queued so that it survives the page closing, all at once, since nothing here runs after
-     * that. Stops at the first chunk that does not fit: the chunks after it cannot be played without it.
+     * that. Stops at the first chunk that does not fit: the chunks after it cannot be played without it. An
+     * optional one is left to its ordinary upload, so that it takes no room from them.
      */
     flush: (): void => {
       for (const item of queue) {
-        if (item.leaving) {
+        if (item.leaving || item.isOptional) {
           continue
         }
         if (leavingBytes + item.body.length > MAX_KEEPALIVE_BYTES) {

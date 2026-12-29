@@ -147,8 +147,9 @@ each of its params: a link of 64,000 characters took 1.4 s instead of 16 ms.
 
 On a page opened as `https://name:password@…`, every address that the browser completes with the page's own starts with
 that name and password, and `form.action` sent them. `location.href` leaves them out, in Chromium, Firefox and WebKit.
-So an address read off an element, as `form.action` is, goes through `scrubResolvedUrl` instead.
-`redactUrlParams: false` does not change that. It asks for URLs as they are, and `$url` has no login either.
+So an address read off an element goes through `scrubResolvedUrl` instead: `form.action`, and all those in a
+[recording](session-replay.md#what-rrweb-leaves-in). `redactUrlParams: false` does not change that. It asks for URLs as
+they are, and `$url` has no login either.
 
 ### What it does not see
 

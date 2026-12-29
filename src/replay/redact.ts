@@ -1,4 +1,5 @@
 import type { eventWithTime, serializedNodeWithId } from '@rrweb/types'
+import { absoluteCssUrls, followLink, mapCssUrls, missingBase, readLink, readStyle, restoreCss } from './css.js'
 import { EventType, IncrementalSource, NodeType, record } from './vendor.js'
 
 /** A recorded event as JSON, redacted. Only this module makes one, so nothing else can be uploaded. */
@@ -35,11 +36,6 @@ const MEDIA = /^(?:background|cite|data|poster|rr_src|src|srcset)$/
 const INLINE_DOCUMENT = /^\s*data:(?!(?:audio|font|image|video)\/|text\/css|application\/[\w.-]*font)[^,\s]*,/i
 const INLINE_DRAWING = /^\s*data:image\/svg/i
 
-// Whole tokens, comments too, so that a quote inside one is not taken for the start of the next. A url() that does
-// not start with a quote goes on to its `)`, over any quote inside.
-const CSS_URL =
-  /\/\*[^]*?\*\/|(url\(\s*)?("[^"\\\n]*(?:\\[^][^"\\\n]*)*|'[^'\\\n]*(?:\\[^][^'\\\n]*)*)(["']?)|(url\(\s*)([^\\)]*(?:\\[^][^\\)]*)*)/gi
-
 const UNSEEN = /^(?:on|content$|srcdoc$)/
 
 // Frameworks park a page's whole state in attributes such as data-page='{"user":…}'. A Tailwind class can start
@@ -72,19 +68,19 @@ const UNREDACTED: ReadonlySet<IncrementalSource> = new Set([
 
 const mask = (text: string): string => text.replace(/\S/g, '*')
 
-/** Strings outside a url() too (`isInUrl` false), since @import and image-set() take an address as one. */
-const mapCssUrls = (css: string, map: (url: string, isInUrl: boolean) => string): string =>
-  css.replace(CSS_URL, (token, open = '', quoted?: string, close = '', bareOpen?: string, bare = '') =>
-    quoted
-      ? open + quoted[0] + map(quoted.slice(1), open !== '') + close
-      : bareOpen
-        ? bareOpen + map(bare, true)
-        : token,
-  )
-
 // Read off the built-in prototypes: a form's field or a web component's own property can be named like any of these.
 const read = <T extends Node, K extends keyof T>(prototype: T, key: K, node: Node): T[K] =>
   Reflect.get(prototype, key, node)
+
+const baseOf = (node: Node | null | undefined): string => read(Node.prototype, 'baseURI', node ?? document)
+
+/** What the addresses in a changed style sheet are relative to: for a <link>, the file it loads. */
+const baseOfSheet = (id: number | undefined): string => {
+  const owner = record.mirror.getNode(id ?? -1)
+  // On a document or a web component, `sheet` can be the page's own: a frame of that name, for one.
+  const file = owner?.nodeName === 'LINK' && (owner as HTMLLinkElement).sheet?.href
+  return file || baseOf(owner)
+}
 
 const ownLevel = (node: Node): number => {
   const type = read(Node.prototype, 'nodeType', node)
@@ -119,6 +115,8 @@ const shownIn = (node: Node): Node | null | undefined => {
 export const createRedactor = (
   scrubUrl: (url: string) => string,
   getSafeLinkTarget: (el: Element) => string | undefined,
+  onCssLoad: (owner: HTMLStyleElement | HTMLLinkElement, css: string, more?: { title: string }) => void,
+  onCssFail: (err: unknown) => void,
 ) => {
   let around = SHOWN
   // For one event only: by the next, the page can have changed.
@@ -145,7 +143,10 @@ export const createRedactor = (
       return ''
     }
     // A style sheet's text is no text of the page's.
-    return level !== SHOWN && !/^style$/i.test(`${node?.parentNode?.nodeName}`) ? mask(text) : text
+    if (/^style$/i.test(`${node?.parentNode?.nodeName}`)) {
+      return absoluteCssUrls(text, baseOf(node))
+    }
+    return level !== SHOWN ? mask(text) : text
   }
 
   const cleanAttributes = (id: number, attributes: Record<string, unknown>): void => {
@@ -165,8 +166,8 @@ export const createRedactor = (
 
     // By the rules for a URL in an attribute of its own. One like url(#a) is no picture but a part of this page.
     const cleanStyle = (css: string): string | undefined => {
-      const style = mapCssUrls(css, (url, isInUrl) =>
-        holdsText(url) || (place === ENTERED && isInUrl && !url.startsWith('#')) ? BLANK_IMAGE : url,
+      const style = mapCssUrls(absoluteCssUrls(css, baseOf(el)), (url, isAddress) =>
+        holdsText(url) || (place === ENTERED && isAddress() && !url.startsWith('#')) ? BLANK_IMAGE : url,
       )
       // A drawing with the wrong quotes in it goes on after what CSS takes for its end.
       return isMasked && /<|%3c/i.test(style) ? undefined : style
@@ -200,7 +201,13 @@ export const createRedactor = (
         return cleanStyle(value)
       }
       if (name === '_cssText') {
-        return value // its URLs are scrubbed below, with those of all other CSS
+        // Its URLs are scrubbed below, with those of all other CSS.
+        const owner = el as HTMLStyleElement | HTMLLinkElement
+        return restoreCss(value, owner, css => onCssLoad(owner, css), onCssFail)
+      }
+      if (name === 'poster') {
+        const url = value.trim()
+        return scrubUrl(missingBase(url, baseOf(el)) + url)
       }
       return isSrcset ? value.replace(/\S+/g, scrubUrl) : scrubUrl(value)
     }
@@ -214,6 +221,11 @@ export const createRedactor = (
           typeof part === 'string' ? cleanStyle(part) : part,
         )
       }
+    }
+    if (tag === 'link') {
+      const link = el as HTMLLinkElement
+      // Without the title: of style sheets that have one, the player shows only those named like the first.
+      followLink(link, css => onCssLoad(link, css, { title: '' }))
     }
   }
 
@@ -231,12 +243,33 @@ export const createRedactor = (
         node.childNodes = []
         return
       }
-      const { value } = attributes
-      if (FIELD_TAGS.has(tagName) && typeof value === 'string' && !BUTTON_TYPES.test(`${attributes.type}`)) {
-        attributes.value = '*'.repeat(value.length)
+      const el = record.mirror.getNode(node.id)
+      if (FIELD_TAGS.has(tagName)) {
+        // Where the field is empty or not ticked now, rrweb leaves in what the page's HTML says.
+        const { value, checked } = el as HTMLInputElement
+        if (!checked) {
+          delete attributes.checked
+        }
+        if (typeof attributes.value === 'string' && !BUTTON_TYPES.test(`${attributes.type}`)) {
+          attributes.value = '*'.repeat(value?.length ?? 0) // none on an <input> inside a drawing
+        }
       }
       if (tagName === 'textarea') {
         node.childNodes = [] // what it was first filled with, and only there once the visitor has cleared it
+      }
+      if (tagName === 'link') {
+        const link = el as HTMLLinkElement
+        // rrweb looks for the CSS by the `href`. That names another file while the <link> is loading it, and, when it is
+        // relative, after a pushState(). And another <link> can show the file while this one, a preload, does not.
+        if ((link.sheet || attributes._cssText) && link.sheet?.href !== link.href) {
+          attributes._cssText = readLink(link)
+        }
+      }
+      if (tagName === 'style' && !attributes._cssText && node.childNodes.length === 0) {
+        const css = readStyle(el as HTMLStyleElement)
+        if (css) {
+          attributes._cssText = css
+        }
       }
       cleanAttributes(node.id, attributes)
     }
@@ -252,6 +285,7 @@ export const createRedactor = (
   return (event: eventWithTime, maskAllText: boolean): RedactedJson | undefined => {
     levels.clear()
     around = maskAllText ? MASKED : SHOWN
+    let base: string | undefined
     if (event.type === EventType.Meta) {
       event.data.href = scrubUrl(event.data.href)
     } else if (event.type === EventType.FullSnapshot) {
@@ -296,13 +330,21 @@ export const createRedactor = (
       if (event.data.positions.length === 0) {
         return undefined
       }
+    } else if (
+      event.data.source === IncrementalSource.StyleSheetRule ||
+      event.data.source === IncrementalSource.StyleDeclaration ||
+      event.data.source === IncrementalSource.AdoptedStyleSheet
+    ) {
+      base = baseOfSheet(event.data.id)
     } else if (UNREDACTED.has(event.data.source)) {
       return undefined
     }
     // CSS reaches an event six ways (attributes, sheets, inserted rules…), so its URLs are looked for in every
     // string.
     return JSON.stringify(event, (_, value) =>
-      typeof value === 'string' ? mapCssUrls(value, scrubUrl) : value,
+      typeof value === 'string'
+        ? mapCssUrls(base === undefined ? value : absoluteCssUrls(value, base), scrubUrl)
+        : value,
     ) as RedactedJson
   }
 }

@@ -6,7 +6,7 @@ import type { Recorder, ReplayHost } from './replay/recorder.js'
 import { configureSession, currentSession, destroySession, resetIdentity, resolveSessionId, rotate } from './session.js'
 import { createSessionReplay, discardStoppedRecordings, type SessionReplay } from './session-replay.js'
 import type { GrantedGate } from './tracking-consent.js'
-import { getSafeLinkTarget, scrubUrl } from './utils.js'
+import { getSafeLinkTarget, scrubResolvedUrl } from './utils.js'
 
 const recorder = vi.hoisted(() => ({ onTrack: vi.fn(), stop: vi.fn() }) satisfies Record<keyof Recorder, unknown>)
 const startRecording = vi.hoisted(() => vi.fn((_host: ReplayHost) => recorder))
@@ -293,7 +293,7 @@ describe('createSessionReplay', () => {
   it("hands the recorder the SDK's own redaction and log", async () => {
     await track()
 
-    expect(host()).toMatchObject({ scrubUrl, getSafeLinkTarget, log })
+    expect(host()).toMatchObject({ scrubUrl: scrubResolvedUrl, getSafeLinkTarget, log })
   })
 
   it('does not start when consent went away while the recorder was loading', async () => {

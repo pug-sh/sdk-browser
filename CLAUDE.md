@@ -210,6 +210,10 @@ and `'granted'` consent.
 - Every recorded event passes `replay/redact.ts`, which goes from each node out through slots, shadow roots and
   frames, and hides a node it cannot place. Two things are left to rrweb: `maskAllInputs` masks what is typed
   into fields, and `BLOCKED` in `recorder.ts` leaves out hidden and file inputs and `<noscript>`.
+- `replay/css.ts` repairs the CSS that is recorded of a page: it puts the base in front of relative addresses, takes
+  from the source the values that the browser leaves out when a script reads a rule, keeps the conditions of an
+  `@import`, and reads out a `<link>` again that has come to show another file. All of it passes the redactor, so the
+  URLs in it are scrubbed like any other.
 - Leaving `'granted'` discards what is not uploaded yet, uploads under way and recorders stopped before
   included, also when this `init()` has replay off (`discardStoppedRecordings`).
 - An event can start or count towards the recording of its own session only, and no session is recorded until

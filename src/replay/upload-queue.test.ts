@@ -187,6 +187,21 @@ describe('createUploadQueue', () => {
       expect(sent()).toEqual(['1 keepalive', '2'])
     })
 
+    it('passes over an optional chunk, which gets there by itself if the page stays', async () => {
+      const queue = createUploadQueue(upload, onGiveUp, onRetry)
+      queue.add(chunk(1, 40_000), true)
+      await settled()
+      queue.add(chunk(2, 20_000), true)
+      queue.add(chunk(3, 30_000))
+      queue.flush()
+      expect(sent()).toEqual(['1', '3 keepalive'])
+
+      settle[0].resolve()
+      settle[1].resolve()
+      await settled()
+      expect(sent()).toEqual(['1', '3 keepalive', '2'])
+    })
+
     it('sends all that fits, and only what failed again', async () => {
       const queue = createUploadQueue(upload, onGiveUp, onRetry)
       queue.add(chunk(1))

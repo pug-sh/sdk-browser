@@ -10,6 +10,7 @@ once there is a session to record.
 | `replay/load.ts`, `replay/load-cdn.ts` | fetch the recorder: `import()` for npm, a `<script>` for the CDN |
 | `replay/recorder.ts` | runs rrweb, cuts its events into chunks, follows the session |
 | `replay/redact.ts` | takes out what rrweb's masking leaves in |
+| `replay/css.ts` | repairs the recorded page's CSS: relative addresses, values that the browser leaves out, `@import`s, and `<link>`s that show another file |
 | `replay/encode.ts` | writes the upload message |
 | `replay/upload-queue.ts` | uploads in order, retries, gives up |
 | `replay/vendor.ts` | the only module that imports rrweb and fflate |
@@ -57,7 +58,7 @@ trigger of its own.
 
 ## Why the recorder is a second file on the CDN
 
-It is 35 KB gzipped, against 53 KB for the rest of the SDK, and most visitors are never recorded. A classic
+It is 37 KB gzipped, against 53 KB for the rest of the SDK, and most visitors are never recorded. A classic
 script cannot be split with `import()`, so `build-cdn.mjs` swaps `load.ts` for `load-cdn.ts`, which adds a
 `<script>` for the file beside the one it came from. jsDelivr and unpkg also serve `pug.min.js` at the
 package's own address, such as `…/npm/@pug-sh/browser@1`, which has no file beside it, so from there the
@@ -85,7 +86,8 @@ As dependencies, rrweb and fflate would bring every consumer 14 packages and 15 
 `scripts/build-vendor.mjs` bundles them into `dist/replay/vendor.js`, with the licence notice from the top of
 `vendor.ts`. It then fails the build if `dist/` imports anything that is not in `dependencies`: a stray
 `import … from '@rrweb/types'` works in this repo and breaks the build of every consumer. Both are pinned
-exactly, because `redact.ts` depends on the shape of rrweb's events, so an upgrade needs testing.
+exactly, because `redact.ts` depends on the shape of rrweb's events, and `css.ts` and `recordReset` on how it works
+inside, so an upgrade needs testing.
 
 ## Why no protobuf descriptors
 
@@ -129,9 +131,11 @@ which saves it the work.
   `srcdoc`, and JSON in an attribute. Astro, Inertia and Livewire keep a page's state in one, such as
   `data-page='{"user":…}'`.
 - **a link's address**, down to what the click tracker would send, using its own rule.
-- **URL params that `redactUrlParams` covers**, in attributes and CSS. A URL that the page shows as text is recorded as text. CSS alone reaches an event six ways
-  (style attributes, sheets, inserted rules, adopted sheets…), so its URLs are looked for in
-  every string of the event.
+- **the name and password that a page was opened with**, as in `https://name:password@…`. Every address that is
+  completed with the page's own would repeat them. [`scrubResolvedUrl`](utils.md#scruburl) takes them out.
+- **URL params that `redactUrlParams` covers**, in attributes and CSS. A URL that the page shows as text is recorded
+  as text. CSS alone reaches an event six ways (style attributes, sheets, inserted rules, adopted sheets…), so its
+  URLs are looked for in every string of the event.
 - **under "mask all text", text in attributes**: `alt`, `title`, `placeholder`, ARIA labels, and what is there
   for scripts, which is `data-*` and whatever a web component is given. Common states are kept, as in
   `data-state="open"`, because the page's CSS asks for them. They are a list, and not any single word, since a
@@ -146,15 +150,100 @@ would play back as empty boxes.
 
 **Hidden and file inputs and `<noscript>`** are blocked, as `data-pug-no-capture` regions are.
 
+## What rrweb misses
+
+A page can also play back wrong because rrweb records too little of it.
+
+**Relative addresses.** rrweb makes most addresses full ones, but not a `poster`, nor those in a constructed style
+sheet, in an inserted rule or in a style that a script sets. The dashboard then looks for `/a.png` on its own domain.
+`css.ts` puts the base in front, which for a rule in a `<link>`'s sheet is that of its file. Resolving the address
+instead would mean undoing its CSS escapes and putting them back. Page text is left alone, and so are `url(#id)`,
+which points into the page, and strings that are no address, as in `content`.
+
+**Values set with a variable.** Of `background: var(--photo); background-size: cover`, `cssText` gives
+`background-image: ;`. The browser does not look into a value with `var()` or `env()` before it is used, so once a
+part of the shorthand is overridden, it cannot say what the others are. Nor can it for a system font, as in
+`font: menu; font-size: 15px`. Of 231 style sheets with `var()` that we looked at, 22 lost something this way, most
+often a border.
+
+`css.ts` takes such rules from the source, which is the text of the `<style>` or the file of the `<link>`:
+
+- The browser splits the source into rules. Where a block has a `var()` or the like, its declarations are renamed to
+  custom properties first, because those are read out as they were written.
+- A rule is replaced only if the browser reads out the same for the page's rule and the one in the source. One that
+  a script has changed stays as it is.
+- If anything is missing, the file is fetched after the snapshot, usually from the browser's cache, and the style
+  sheet is then sent again, whole. Sending only the rules would be smaller, but they are found by their position, and
+  that differs between browsers: Firefox keeps a rule for `::-moz-range-thumb`, for one, and Chrome drops it.
+- So are the files it imports, if anything is missing from them. It is sent again once, when all are there. If one were
+  sent for each, a dozen imports would upload it a dozen times.
+- A file that a script may not read is not fetched, nor is a `blob:`, which the page can have revoked: the browser
+  could log an error. A name and password are taken out of the address, because `fetch` refuses one that has them.
+- The player makes a `<link>` anew from its attributes in the snapshot, so its `media` goes along, which many pages
+  switch from `print` to `all`. It would leave a `<style>` empty, so that one is sent as a change of its text.
+
+**Style sheets that import others.** rrweb puts the rules of an imported file where its `@import` was. `css.ts` makes
+up for what that changes, by reading out the style sheet again. It first compares what rrweb wrote for the `@import`s,
+since that is right for most, such as a web font's. To read out 10,000 rules again took 100 ms.
+
+- The rules lose the condition they were imported under, such as `print` or `layer(base)`, so they are put into an
+  `@media`, `@supports` or `@layer` that says the same.
+- An `@import` of a file that a script may not read stays one, for the player to load. It is moved ahead of all rules,
+  because it does not count after one, except for an `@layer a, b;` at the start, which sets the order of the layers.
+  Nor does it count inside an `@media`, so when the file that holds it has a condition itself, that file is left to
+  the player too.
+- rrweb fails on a style sheet while a file that it imports is still loading. A snapshot then has the text of the
+  `<style>`, but one that a script adds is recorded empty. `readStyle` has it read out after all. Firefox has no sheet
+  to read yet, so there the text is recorded.
+
+**A `<link>` that shows another file.** rrweb looks for the CSS of a `<link>` by its `href`. That names another file
+while the `<link>` is loading it, and, when it is relative, once `pushState` has led into another folder. Of two with
+the same address, a preload is given the CSS that only the other shows. In a snapshot, `redact.ts` then records what
+the `<link>` itself shows. rrweb also never looks again at one that had loaded by the snapshot, so a page that
+switches its theme with `href` or `disabled` would be replayed in the old one. After a change to its attributes,
+`followLink` in `css.ts` looks whether it has another sheet:
+
+- It asks the `<link>` instead of waiting for a `load` event, which Chrome 131 does not send for a second file, though
+  151 does. It asks less and less often, for 51 seconds. Each change starts that over, so of several within 100 ms only
+  the last is read out.
+- While the new file loads, Chrome and WebKit still give the old sheet and Firefox gives none, which is also what the
+  visitor sees. The replay does the same.
+- A file that a script may not read is recorded as an `@import` of it, for the player to load.
+- When the `<link>` shows nothing, a blank is recorded. For an empty text the player would make a `<link>` again, and
+  load the file it knows from before.
+- The `title` is taken off. Of the style sheets that have one, a browser shows only the first and those with the same,
+  so the player would leave out the one that the page has switched to.
+
+**Style sheets added with `push()`.** rrweb sees when a page assigns `document.adoptedStyleSheets`, unless to an
+empty list, but not when it changes the list that is there. The recorder compares the list after every event, and
+assigns it to itself when it has changed. A new snapshot would do as well, but blocks the page for longer.
+
+**Form resets.** A reset changes the fields without an `input` or a `change` event. rrweb also looks at a field
+again when a script sets its value, and `recordReset` sets that off for each field without changing it. A
+`<select>` is left out: its masked value matches none of its options, so it would turn blank.
+
+**Radio buttons of the same name in two forms.** When one is ticked, rrweb reports all others of that name as
+unticked, though only those in its own form are, and does not report them again once that is true. So the recorder keeps
+the report of one that is still ticked, and sends it when it has come true.
+
+**Fields that are empty or not ticked any more.** For those, a snapshot of rrweb's says what the page's HTML does.
+`redact.ts` takes out `checked`, and masks `value` to the length that the field has now.
+
+**Text edited in a `<style>` in the `<head>`.** rrweb's `slimDOMOptions: 'all'` leaves out white space there, and
+takes the text of a `<style>`, which it keeps elsewhere, for that. So the recorder switches on all but that option.
+
 ## Chunks
 
 A chunk is cut every ten seconds, after 4 million characters, when the session changes and when the page is
 hidden or left. The first snapshot is uploaded at once: nothing plays without it, and a visitor who leaves
 within seconds would otherwise leave nothing.
 
+A style sheet that is sent again gets a chunk of its own, which the queue can pass over when the page is left. The rage
+and dead clicks to count wait for the next chunk, as this one can get lost.
+
 The server takes at most 900 KiB compressed, so a larger chunk is split in two until its parts fit. A single
 event over the limit loses its smaller inline files too, and if that is not enough, recording stops for the
-page with one warning.
+page with one warning. A style sheet that is sent again is only left out.
 
 A chunk keeps the distinct id it was started under, so an `identify()` or `reset()` cannot relabel what
 happened before it.
@@ -168,8 +257,9 @@ A chunk stays queued until it is acknowledged; the server overwrites a repeat, s
   that. One can then arrive before the chunk ahead of it, or without it. Browsers allow 64 KiB of those in
   flight, and the events' own farewell needs its share, so recordings get 32 KiB. A request counts until it is
   settled, even if an ordinary upload has delivered its chunk meanwhile. It stops at the first chunk that does
-  not fit, because later ones cannot play without it. `destroy()` sends the events first, since only a
-  recording is sent again when it fails.
+  not fit, because later ones cannot play without it. They can without a style sheet that is sent again, so that is
+  left to its ordinary upload, and takes no room from what the visitor did last. `destroy()` sends the events first,
+  since only a recording is sent again when it fails.
 - `add` starts the upload in a microtask. Started at once, the last chunk of a page being hidden went out
   twice: once from `add`, and again from the `flush` right after.
 - It gives up after ten retries in a row, which takes about five minutes, or once 4 MiB are waiting. A failed
@@ -219,6 +309,23 @@ up in its error tracking.
   many pages do their icons, and attributes of a site's own making that have no hyphen in their name, such as
   `<div user="…">`. A page styled by attribute values that are not on the list of states looks different when
   played back.
+- A value set with a variable stays lost where there is no source to take it from: in the rules that styled-components
+  and Emotion, in production, have inserted before a snapshot, in constructed style sheets, and in a `style` that a
+  script sets part by part. So it does for a `<link>` whose file the page's Content Security Policy does not let
+  scripts fetch.
+- A style sheet pushed to the list of a shadow root or an iframe is recorded only once the page assigns that list, or
+  with the next snapshot.
+- A style sheet that a script switches off with `sheet.disabled`, or a `<style>` with `disabled`, is still shown,
+  because no attribute changes. For a `<link>`, `disabled` is one, but not while its file is still loading.
+- An `@import` that is left to the player comes ahead of the files imported before it, so where its rules and theirs
+  differ, theirs count.
+- A relative address leads to the wrong place in a snapshot taken after `pushState` has led into another folder, except
+  in the file of a `<link>`. The browser went by the path at the time it read the address, which nothing tells us.
+- An address in an attribute of an SVG such as `mask="url(…)"`, or in the `background` of a `<tr>`, stays relative.
+- An iframe with a `srcdoc` that is added while recording can play back empty.
+- A form reset inside a shadow root is not replayed, because its `reset` event stays in there.
+- When a replay is skipped ahead, rrweb's player can lose a change to a constructed style sheet, or to a radio
+  button in an iframe or in a form that was added while recording. Played through, it shows both.
 - An inline file of more than about 10 MB in a `url(…)` without quotes ends the recording, because a pattern
   of rrweb's fails on it.
 - Images, videos and fonts load from their own URLs at playback, so one that needs a login or has expired

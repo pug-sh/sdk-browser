@@ -108,7 +108,7 @@ export interface InitOptions {
    * out. The rest of the page is recorded as it looks, so mark what must not be. `beforeSend` does not
    * see recordings; `redactUrlParams` applies to the URLs in them.
    *
-   * The recorder is a separate download, about 34 KB gzipped, made only for a session that is recorded, unless
+   * The recorder is a separate download, about 37 KB gzipped, made only for a session that is recorded, unless
    * your bundler does not split code.
    */
   readonly sessionReplay?: boolean | undefined

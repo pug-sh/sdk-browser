@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { RecordingTrigger } from '../gen/common/v1/recording_pb.js'
 import { UploadRecordingChunkRequestSchema } from '../gen/sdk/recordings/v1/recordings_pb.js'
 import { GrpcCode, RpcError } from '../rpc.js'
-import { configureUrlRedaction, getSafeLinkTarget, scrubUrl } from '../utils.js'
+import { configureUrlRedaction, getSafeLinkTarget, scrubResolvedUrl as scrubUrl } from '../utils.js'
 import { type RecordedSession, type Recorder, type ReplayHost, startRecording } from './recorder.js'
 import { EventType, IncrementalSource, record } from './vendor.js'
 
@@ -158,6 +158,19 @@ describe('startRecording', () => {
       [`Session replay is recording session ${FIRST.sessionId}.`],
       [`Session replay is recording session ${SECOND.sessionId}.`],
     ])
+  })
+
+  it('leaves out what the <head> has for others than the visitor', async () => {
+    document.head.innerHTML = `<title>first</title><script>1</script><link rel="shortcut icon">
+      <meta name="description"><meta property="og:title"><meta name="robots"><meta http-equiv="refresh">
+      <meta name="author"><meta name="csrf-token">`
+    start()
+    await advance()
+    document.title = 'second'
+    await advance(10_000)
+
+    expect(chunks()).toHaveLength(1)
+    expect(chunks()[0].text.match(/(?<="tagName":")\w+/g)).toEqual(['html', 'head', 'title', 'body', 'p', 'button'])
   })
 
   it('then uploads what happens in ten-second chunks', async () => {
@@ -742,6 +755,539 @@ describe('startRecording', () => {
       .flatMap(({ events }) => events)
       .filter(({ type, data }) => type === EventType.IncrementalSnapshot && data.source === IncrementalSource.Input)
     expect(typed).toHaveLength(2)
+  })
+})
+
+describe('what rrweb does not record by itself', () => {
+  const sheetOf = (css: string): CSSStyleSheet => {
+    const sheet = new CSSStyleSheet()
+    sheet.replaceSync(css)
+    return sheet
+  }
+
+  const changesFrom = async (source: IncrementalSource) => {
+    await advance(10_000)
+    return chunks()
+      .flatMap(({ events }) => events)
+      .filter(
+        ({ type, data }) => type === EventType.IncrementalSnapshot && (data as { source: number }).source === source,
+      )
+      .map(({ data }) => data as unknown as Record<string, unknown>)
+  }
+
+  afterEach(() => {
+    document.adoptedStyleSheets = []
+  })
+
+  it('is a style sheet that the page pushes to its list, or takes out of it again', async () => {
+    start()
+    await advance()
+    document.adoptedStyleSheets.push(sheetOf('.pushed { color: red }'))
+    await changePage('a')
+    document.adoptedStyleSheets.push(sheetOf('.next { color: red }'))
+    const list = [...document.adoptedStyleSheets]
+    await changePage('b')
+    expect([...document.adoptedStyleSheets].map(sheet => list.indexOf(sheet))).toEqual([0, 1])
+    document.adoptedStyleSheets[0] = sheetOf('.other { color: red }')
+    await changePage('b2')
+    document.adoptedStyleSheets.length = 0
+    await changePage('c')
+    await changePage('d')
+
+    const changes = await changesFrom(IncrementalSource.AdoptedStyleSheet)
+    expect(changes.map(({ styleIds }) => (styleIds as number[]).length)).toEqual([1, 2, 2, 0])
+    expect(new Set(changes.map(({ id }) => id))).toEqual(new Set([record.mirror.getId(document)]))
+    expect(JSON.stringify(changes[2])).toContain('.other')
+    expect(JSON.stringify(changes[0])).toContain('.pushed')
+    expect(JSON.stringify(changes[1])).toContain('.next')
+  })
+
+  it('is not recorded twice when rrweb does see it', async () => {
+    document.adoptedStyleSheets = [sheetOf('.first { color: red }')]
+    start()
+    await changePage('a')
+    document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheetOf('.second { color: red }')]
+    await changePage('b')
+    document.adoptedStyleSheets.push(sheetOf('.third { color: red }'))
+    session = SECOND // begins with a snapshot, after which rrweb records the list by itself
+    await changePage('c')
+
+    const changes = await changesFrom(IncrementalSource.AdoptedStyleSheet)
+    expect(changes.map(({ styleIds }) => (styleIds as number[]).length)).toEqual([1, 2, 3])
+  })
+
+  it('does not end the recording in a browser without such a list', async () => {
+    vi.spyOn(Document.prototype, 'adoptedStyleSheets', 'get').mockReturnValue(undefined as never)
+    start()
+    await changePage('a')
+
+    expect((await changesFrom(IncrementalSource.Mutation)).length).toBe(1)
+    expect(log.warn).not.toHaveBeenCalled()
+  })
+
+  it('is a style sheet pushed just before a shadow root gets its own', async () => {
+    const root = (document.querySelector('p') as HTMLElement).attachShadow({ mode: 'open' })
+    start()
+    await advance()
+    document.adoptedStyleSheets.push(sheetOf('.pushed { color: red }'))
+    root.adoptedStyleSheets = [sheetOf('.inside { color: red }')]
+    await advance()
+
+    expect(JSON.stringify(await changesFrom(IncrementalSource.AdoptedStyleSheet))).toContain('.pushed')
+  })
+
+  it('is what a form reset does when a field is named elements', async () => {
+    document.body.innerHTML = '<form><input></form>'
+    const form = document.querySelector('form') as HTMLFormElement
+    const input = document.querySelector('input') as HTMLInputElement
+    Object.defineProperty(form, 'elements', { value: input }) // what the name does in a browser, but not in jsdom
+    start()
+    await advance()
+    input.value = 'typed'
+    await advance()
+    form.reset()
+
+    expect((await changesFrom(IncrementalSource.Input)).map(({ text }) => text)).toEqual(['*****', ''])
+  })
+
+  it('is what a form reset does in a frame', async () => {
+    const page = document.body.appendChild(document.createElement('iframe')).contentDocument as Document
+    page.body.innerHTML = '<form><input></form>'
+    start()
+    await advance()
+    ;(page.querySelector('input') as HTMLInputElement).value = 'typed'
+    await advance()
+    page.querySelector('form')?.reset()
+
+    expect((await changesFrom(IncrementalSource.Input)).map(({ text }) => text)).toEqual(['*****', ''])
+  })
+
+  it('is what a form reset does to the fields', async () => {
+    document.body.innerHTML = `<form><input id="text"><input id="box" type="checkbox"><textarea></textarea>
+      <select><option>a</option></select><input type="hidden" value="SECRET"></form>`
+    const [text, box] = document.querySelectorAll('input')
+    document.querySelector('form')?.addEventListener('reset', event => event.stopPropagation())
+    start()
+    await advance()
+    text.value = 'typed'
+    box.checked = true
+    await advance()
+    document.querySelector('form')?.reset()
+    await advance()
+
+    const fields = (await changesFrom(IncrementalSource.Input)).map(({ id, text: value, isChecked }) => {
+      const { id: name, localName } = record.mirror.getNode(id as number) as Element
+      return [name || localName, value, isChecked]
+    })
+    expect(fields).toEqual([
+      ['text', '*****', false],
+      ['box', 'on', true],
+      ['text', '', false],
+      ['box', 'on', false],
+      ['textarea', '', false],
+    ])
+  })
+
+  // Once one is ticked, rrweb says so of all others of its name, also of those in another form, which stay ticked.
+  describe('is when a radio button is no longer ticked, which', () => {
+    const pick = async (id: string): Promise<void> => {
+      ;(document.querySelector(`#${id}`) as HTMLInputElement).click()
+      await advance()
+    }
+
+    const ticksOf = async (id: string) =>
+      (await changesFrom(IncrementalSource.Input))
+        .filter(change => (record.mirror.getNode(change.id as number) as Element).id === id)
+        .map(({ isChecked }) => isChecked)
+
+    beforeEach(async () => {
+      document.body.innerHTML = `<p></p><form><input type="radio" name="size" id="a"><input type="radio" name="size" id="b" checked></form>
+        <form><input type="radio" name="size" id="c"></form>`
+      start()
+      await advance()
+    })
+
+    it('is recorded of one in the same form, and not of one in another', async () => {
+      await pick('c')
+      await pick('a')
+      expect(await ticksOf('b')).toEqual([false])
+      document.querySelector('form')?.reset()
+
+      expect(await ticksOf('b')).toEqual([false, true])
+      expect(await ticksOf('c')).toEqual([true])
+    })
+
+    it.each<[string, () => void]>([
+      ['its form is reset', () => document.querySelectorAll('form')[1].reset()],
+      [
+        'a script clears it',
+        () => {
+          ;(document.querySelector('#c') as HTMLInputElement).checked = false
+        },
+      ],
+    ])('is recorded of one in another form once %s', async (_name, clear) => {
+      await pick('c')
+      await pick('a')
+      clear()
+      await changePage('later')
+
+      expect(await ticksOf('c')).toEqual([true, false])
+    })
+
+    it('is no sign that the visitor is back', async () => {
+      await pick('c')
+      await pick('a')
+      await advance(6 * 60_000)
+      upload.mockClear()
+      document.querySelectorAll('form')[1].reset()
+      await changePage('while away')
+      await advance(10_000)
+
+      expect(upload).not.toHaveBeenCalled()
+    })
+
+    it('is recorded even when nothing else happens before the visitor leaves', async () => {
+      await pick('c')
+      await pick('a')
+      document.querySelectorAll('form')[1].reset()
+      await advance(5000)
+      await hidePage()
+
+      expect(chunks().at(-1)?.events.at(-1)?.timestamp).toBe(Date.now())
+      expect(await ticksOf('c')).toEqual([true, false])
+    })
+  })
+
+  it('does not take an event of the page for a form reset', async () => {
+    start()
+    await advance()
+    document.querySelector('p')?.dispatchEvent(new CustomEvent('reset', { bubbles: true }))
+    await changePage('a')
+
+    expect((await changesFrom(IncrementalSource.Mutation)).length).toBe(1)
+    expect(log.warn).not.toHaveBeenCalled()
+  })
+
+  // Such a field says that it is ticked.
+  it('leaves what is typed into a text field with a checked attribute to rrweb', async () => {
+    document.body.innerHTML = '<input checked>'
+    start()
+    await advance()
+    const input = document.querySelector('input') as HTMLInputElement
+    input.value = 'four'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+
+    expect((await changesFrom(IncrementalSource.Input)).map(({ text }) => text)).toEqual(['****'])
+  })
+
+  it('is a <style> added while a file that it imports is loading', async () => {
+    const add = (text: string) => {
+      const style = document.head.appendChild(document.createElement('style'))
+      style.textContent = text
+      return style
+    }
+    const load = ({ sheet }: HTMLStyleElement) => {
+      Object.defineProperty(sheet?.cssRules[0], 'styleSheet', { value: null })
+    }
+    const addWithoutSheet = (text: string) => Object.defineProperty(add(text), 'sheet', { value: null })
+    start()
+    await advance()
+    load(add('@import "font.css";.own { color: red; }'))
+    addWithoutSheet('@import "firefox.css";.own { color: red; }')
+    const inserted = add('')
+    inserted.sheet?.insertRule('@import "inserted.css"')
+    load(inserted)
+    addWithoutSheet('.forbidden-by-csp { color: red; }')
+    add('')
+
+    const [{ adds }] = (await changesFrom(IncrementalSource.Mutation)) as {
+      adds: { node: { attributes?: object } }[]
+    }[]
+    expect(adds.flatMap(({ node }) => node.attributes ?? []).reverse()).toEqual([
+      { _cssText: '@import url("http://localhost:3000/font.css");.own { color: red; }' },
+      { _cssText: '@import "http://localhost:3000/firefox.css";.own { color: red; }' },
+      { _cssText: '@import url("http://localhost:3000/inserted.css");' },
+      {},
+      {}, // or the player would drop the text that the page puts into it later
+    ])
+  })
+
+  describe('is what a <link> loses, which', () => {
+    const css = '.hero { background: var(--photo); background-size: cover; }'
+    let link: HTMLLinkElement
+    let load: () => void
+    let fail: () => void
+
+    beforeEach(() => {
+      const request = new Promise((resolve, reject) => {
+        load = () => resolve(new Response(css))
+        fail = () => reject(new TypeError('Failed to fetch'))
+      })
+      vi.stubGlobal('fetch', () => request)
+      link = document.head.appendChild(document.createElement('link'))
+      link.href = 'https://a.test/app.css'
+      link.media = 'print'
+      const sheet = sheetOf(css)
+      Object.defineProperty(sheet, 'href', { value: link.href })
+      Object.defineProperty(link, 'sheet', { value: sheet })
+      Object.defineProperty(document, 'styleSheets', { value: [sheet], configurable: true })
+    })
+
+    afterEach(() => {
+      Reflect.deleteProperty(document, 'styleSheets')
+      vi.unstubAllGlobals()
+    })
+
+    it('is uploaded as soon as its file is there', async () => {
+      start()
+      await advance()
+      expect(chunks()[0].text).not.toContain('var(--photo)')
+      await advance(1000)
+      load()
+      await advance()
+
+      expect(upload).toHaveBeenCalledTimes(2)
+      expect(chunks()[1].text).toContain('background: var(--photo)')
+      expect(chunks()[1].events[0].timestamp).toBe(Date.now())
+    })
+
+    it('is uploaded with the media that the page has set meanwhile', async () => {
+      start()
+      await advance()
+      link.media = 'all'
+      await advance()
+      load()
+      await advance()
+
+      expect(chunks()[2].events.map(({ data }) => data)).toEqual([
+        expect.objectContaining({
+          attributes: [{ id: record.mirror.getId(link), attributes: { _cssText: css, media: 'all' } }],
+        }),
+      ])
+    })
+
+    // The player leaves one empty that gets its CSS in an attribute.
+    it('is uploaded as the text of a <style> that imports the file', async () => {
+      const style = document.head.appendChild(document.createElement('style'))
+      style.textContent = '@import "https://a.test/app.css";.own { color: red; }'
+      Object.defineProperty(style.sheet?.cssRules[0], 'styleSheet', { value: link.sheet })
+      link.remove()
+      start()
+      await advance()
+      load()
+      await advance()
+
+      expect(chunks()[1].events.map(({ data }) => data)).toEqual([
+        expect.objectContaining({
+          attributes: [],
+          texts: [{ id: record.mirror.getId(style.firstChild), value: `${css}.own { color: red; }` }],
+        }),
+      ])
+    })
+
+    it('does not hold up what the visitor does before leaving', async () => {
+      start()
+      await advance()
+      upload.mockReturnValue(new Promise(() => {}))
+      await changePage('before')
+      load()
+      await advance()
+      await changePage('after')
+      await hidePage()
+
+      const kept = chunks().filter(({ keepalive }) => keepalive)
+      expect(kept.map(({ text }) => text.match(/before|after|--photo/g))).toEqual([['before'], ['after']])
+    })
+
+    it('does not take along the clicks to count, as it can get lost', async () => {
+      start()
+      await advance()
+      recorder?.onTrack('rage_click')
+      recorder?.onTrack('dead_click')
+      load()
+      await advance()
+      await changePage('after')
+      await hidePage()
+
+      expect(chunks().map(({ message }) => [message.rageClickCount, message.deadClickCount])).toEqual([
+        [0, 0],
+        [0, 0],
+        [1, 1],
+      ])
+    })
+
+    it('ends the recording, not in an error of the page, when it cannot be recorded', async () => {
+      start()
+      await advance()
+      vi.spyOn(record.mirror, 'getId').mockImplementationOnce(() => {
+        throw new Error('boom')
+      })
+      load()
+      await advance()
+
+      expect(log.warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('stopped'), new Error('boom'))
+    })
+
+    it('stays lost when its file cannot be loaded, which only a debug log tells', async () => {
+      start()
+      await advance()
+      fail()
+      await advance(10_000)
+
+      expect(upload).toHaveBeenCalledOnce()
+      expect(log.debug).toHaveBeenCalledWith(expect.stringContaining('could not record'), expect.any(TypeError))
+      expect(log.warn).not.toHaveBeenCalled()
+    })
+
+    it('goes to the session that began while the file was loading', async () => {
+      start()
+      await advance()
+      session = SECOND
+      await changePage('a')
+      load()
+      await advance()
+
+      const { message, events } = chunks()[2]
+      expect(message.sessionId).toBe(SECOND.sessionId)
+      expect(events.map(({ data }) => data)).toEqual([
+        expect.objectContaining({
+          attributes: [{ id: record.mirror.getId(link), attributes: { _cssText: css, media: 'print' } }],
+        }),
+      ])
+    })
+
+    it.each<[string, () => void]>([
+      ['the recording is stopped', () => recorder?.stop(true)],
+      ['the page takes the <link> out', () => link.remove()],
+    ])('is not recorded when %s first', async (_name, change) => {
+      start()
+      await advance()
+      change()
+      load()
+      await advance(10_000)
+
+      for (const { text } of chunks()) {
+        expect(text).not.toContain('var(--photo)')
+      }
+      expect(log.warn).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('is another file that a <link> is given, which', () => {
+    const DARK = '.dark { color: blue; }'
+    let link: HTMLLinkElement
+
+    const addLink = (href: string): HTMLLinkElement => {
+      const added = document.head.appendChild(document.createElement('link'))
+      added.rel = 'stylesheet'
+      added.href = href
+      return added
+    }
+
+    const show = (css: string | null, on = link): void => {
+      const sheet = css === null ? null : Object.defineProperty(sheetOf(css), 'href', { value: on.href })
+      Object.defineProperty(on, 'sheet', { value: sheet, configurable: true })
+      Object.defineProperty(document, 'styleSheets', { value: sheet ? [sheet] : [], configurable: true })
+    }
+
+    const uploadedCss = async () =>
+      (await changesFrom(IncrementalSource.Mutation))
+        .flatMap(({ attributes }) => attributes as { id: number; attributes: Record<string, unknown> }[])
+        .filter(({ attributes }) => '_cssText' in attributes)
+
+    beforeEach(async () => {
+      link = addLink('https://a.test/light.css')
+      show('.light { color: red; }')
+      start()
+      await advance()
+      expect(chunks()[0].text).toContain('.light')
+    })
+
+    afterEach(() => {
+      Reflect.deleteProperty(document, 'styleSheets')
+    })
+
+    // With an empty title, or the player would go on showing the style sheet that it has shown first.
+    it('is uploaded once it has loaded, though no event tells', async () => {
+      link.href = 'https://a.test/dark.css'
+      link.title = 'dark'
+      await advance(3000)
+      show(DARK)
+
+      expect(await uploadedCss()).toEqual([
+        { id: record.mirror.getId(link), attributes: { _cssText: DARK, media: '', title: '' } },
+      ])
+    })
+
+    // As when the visitor changes the theme. While the file loads, Firefox gives no sheet at all.
+    it('is uploaded when the page switches it minutes later, after a blank', async () => {
+      await advance(120_000)
+      link.href = 'https://a.test/dark.css'
+      show(null)
+      await advance(1000)
+      show(DARK)
+
+      expect((await uploadedCss()).map(({ attributes }) => attributes._cssText)).toEqual([' ', DARK])
+    })
+
+    it('is left out when it is too large to upload, and the recording goes on', async () => {
+      link.href = 'https://a.test/dark.css'
+      show(`.dark { content: "${randomBytes(1_100_000).toString('base64')}"; }`)
+      await advance(1000)
+      await changePage('after')
+
+      expect(await uploadedCss()).toEqual([])
+      expect(chunks().at(-1)?.text).toContain('after')
+      expect(log.debug).toHaveBeenCalledWith(expect.stringContaining('could not record'), new Error('it is too large'))
+      expect(log.warn).not.toHaveBeenCalled()
+    })
+
+    it('is uploaded as blank when the page switches it off', async () => {
+      link.setAttribute('disabled', '')
+      show(null)
+
+      expect((await uploadedCss()).map(({ attributes }) => attributes._cssText)).toEqual([' '])
+    })
+
+    it('is not uploaded again when rrweb has noticed it', async () => {
+      const added = addLink('https://a.test/added.css')
+      await advance()
+      for (const css of ['.added { color: red; }', DARK]) {
+        added.href = `https://a.test/${css.length}.css`
+        show(css, added)
+        added.dispatchEvent(new Event('load'))
+        await advance(1000)
+      }
+
+      // Ours would have a media and a title.
+      expect((await uploadedCss()).map(({ attributes }) => attributes)).toEqual([
+        { _cssText: '.added { color: red; }' },
+        { _cssText: DARK },
+      ])
+    })
+
+    it('is followed in a snapshot that is taken while it loads', async () => {
+      session = SECOND
+      link.href = 'https://a.test/dark.css'
+      await advance()
+      const [, snapshot] = chunks()
+      expect(snapshot.message.sessionId).toBe(SECOND.sessionId)
+      expect(snapshot.text).toContain('.light')
+      show(DARK)
+
+      expect((await uploadedCss()).map(({ attributes }) => attributes._cssText)).toEqual([DARK])
+    })
+
+    it('is not uploaded after a stop', async () => {
+      link.href = 'https://a.test/dark.css'
+      await advance()
+      recorder?.stop(false)
+      upload.mockClear()
+      show(DARK)
+      await advance(60_000)
+
+      expect(upload).not.toHaveBeenCalled()
+    })
   })
 })
 

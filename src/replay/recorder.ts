@@ -1,4 +1,4 @@
-import type { eventWithTime } from '@rrweb/types'
+import type { eventWithTime, RecordPlugin } from '@rrweb/types'
 import { uuidv7 } from 'uuidv7'
 import type { RecordingTrigger } from '../gen/common/v1/recording_pb.js'
 import type { log } from '../logger.js'
@@ -18,6 +18,21 @@ const MAX_INLINE_FILE_CHARS = 32 * 1024
 
 const BLOCKED = `${MARKED},input[type="hidden" i],input[type="file" i],noscript`
 
+// All that 'all' stands for but headWhitespace, with which rrweb takes no notice of what changes in the text of a
+// <style> in the <head>.
+const SLIM_DOM = {
+  script: true,
+  comment: true,
+  headFavicon: true,
+  headMetaDescKeywords: true,
+  headMetaSocial: true,
+  headMetaRobots: true,
+  headMetaHttpEquiv: true,
+  headMetaAuthorship: true,
+  headMetaVerification: true,
+  headTitleMutations: true,
+}
+
 const VISITOR_SOURCES: ReadonlySet<IncrementalSource> = new Set([
   IncrementalSource.MouseMove,
   IncrementalSource.MouseInteraction,
@@ -26,6 +41,34 @@ const VISITOR_SOURCES: ReadonlySet<IncrementalSource> = new Set([
   IncrementalSource.TouchMove,
   IncrementalSource.Drag,
 ])
+
+// A reset does not say which fields it changes. rrweb looks at a field again, a moment later, when one of the setters
+// it wraps is called on it. This one fails on all but an <option>, so it leaves the field alone.
+const recordReset = ({ target }: Event): void => {
+  const setter = Object.getOwnPropertyDescriptor(HTMLOptionElement.prototype, 'selected')?.set
+  try {
+    for (const field of Reflect.get(HTMLFormElement.prototype, 'elements', target) as Iterable<Element>) {
+      // Not a <select>: its masked value is none of its options, so it would turn blank.
+      if (field.tagName !== 'SELECT') {
+        try {
+          setter?.call(field, false)
+        } catch {}
+      }
+    }
+  } catch {
+    // An event of the page's own that is called reset too.
+  }
+}
+
+/** A plugin, so that rrweb installs it in frames too. */
+const FORM_RESETS: RecordPlugin = {
+  name: 'form-resets',
+  options: {},
+  observer: (_callback, { document }) => {
+    document.addEventListener('reset', recordReset, true)
+    return () => document.removeEventListener('reset', recordReset, true)
+  },
+}
 
 export interface RecordedSession {
   readonly sessionId: string
@@ -63,8 +106,6 @@ interface RecordedEvent {
 type Stream = Pick<ChunkMessage, 'sessionId' | 'streamId' | 'sequenceNumber' | 'streamStartTime'>
 
 export const startRecording = (host: ReplayHost): Recorder => {
-  const redact = createRedactor(host.scrubUrl, host.getSafeLinkTarget)
-
   let stream: Stream | null = null
   let events: RecordedEvent[] = []
   let chars = 0
@@ -79,6 +120,7 @@ export const startRecording = (host: ReplayHost): Recorder => {
   let resyncTimer: ReturnType<typeof setTimeout> | undefined
   let isBehind = false
   let lastVisitorInput = Date.now()
+  let adopted: readonly CSSStyleSheet[] = []
   let stopRrweb: (() => void) | undefined
   let stopped = false
 
@@ -125,26 +167,55 @@ export const startRecording = (host: ReplayHost): Recorder => {
       }
     }
 
+  const onCssFail = (reason: unknown): void => {
+    host.log.debug('Session replay could not record all CSS:', reason)
+  }
+
+  const redact = createRedactor(
+    host.scrubUrl,
+    host.getSafeLinkTarget,
+    guarded((el: HTMLStyleElement | HTMLLinkElement, css: string, more?: { title: string }): void => {
+      const { mirror } = record
+      const isLink = 'href' in el
+      cut() // the CSS gets a chunk of its own, which a page being left can do without
+      onEvent({
+        type: EventType.IncrementalSnapshot,
+        data: {
+          source: IncrementalSource.Mutation,
+          removes: [],
+          adds: [],
+          // The player makes a <link> anew, from what the snapshot says of it and this. A <style> would end up empty.
+          attributes: isLink ? [{ id: mirror.getId(el), attributes: { _cssText: css, media: el.media, ...more } }] : [],
+          texts: isLink ? [] : [{ id: mirror.getId(el.firstChild), value: css }],
+        },
+        timestamp: Date.now(),
+      })
+      cut(true)
+    }),
+    onCssFail,
+  )
+
   const queue = createUploadQueue(host.upload, giveUp, err =>
     host.log.debug('Session replay could not upload, and will try again:', err),
   )
 
-  const enqueue = (part: readonly RecordedEvent[]): void => {
+  const enqueue = (part: readonly RecordedEvent[], isOptional: boolean): void => {
     if (!stream || !owner) {
       return
     }
     let data = gzipSync(strToU8(`[${part.map(event => event.json).join(',')}]`))
     if (data.length > MAX_DATA_BYTES && part.length > 1) {
       const middle = part.length >> 1
-      enqueue(part.slice(0, middle))
-      enqueue(part.slice(middle))
+      enqueue(part.slice(0, middle), isOptional)
+      enqueue(part.slice(middle), isOptional)
       return
     }
     if (data.length > MAX_DATA_BYTES) {
       data = gzipSync(strToU8(`[${dropInlineFiles(part[0].json, 1024)}]`))
     }
     if (data.length > MAX_DATA_BYTES) {
-      giveUp(new Error('it is too large'))
+      const fail = isOptional ? onCssFail : giveUp
+      fail(new Error('it is too large'))
       return
     }
     // Not simply the first and the last: the device's clock can be set back.
@@ -161,28 +232,32 @@ export const startRecording = (host: ReplayHost): Recorder => {
       lastEventTime,
       pageUrl: isFirst ? host.scrubUrl(location.href).slice(0, MAX_PAGE_URL_LENGTH) : '',
       trigger: owner.trigger,
-      rageClickCount,
-      deadClickCount,
+      rageClickCount: isOptional ? 0 : rageClickCount,
+      deadClickCount: isOptional ? 0 : deadClickCount,
       data,
     })
-    rageClickCount = 0
-    deadClickCount = 0
+    if (!isOptional) {
+      rageClickCount = 0
+      deadClickCount = 0
+    }
     stream = { ...stream, streamStartTime, sequenceNumber: stream.sequenceNumber + 1 }
     // Last, because it can give up, which ends the stream.
-    queue.add(chunk)
+    queue.add(chunk, isOptional)
   }
 
-  const cut = guarded((): void => {
+  /** `isOptional` says that what comes later can be played without this chunk. */
+  const cut = guarded((isOptional: boolean = false): void => {
     clearTimeout(cutTimer)
     const part = events
     events = []
     chars = 0
     if (part.length > 0) {
-      enqueue(part)
+      enqueue(part, isOptional)
     }
   })
 
   const leave = (): void => {
+    sendUnticked()
     cut()
     queue.flush()
   }
@@ -287,12 +362,72 @@ export const startRecording = (host: ReplayHost): Recorder => {
     }
   }
 
+  // When a radio button is ticked, rrweb reports all others of its name as unticked, those of other forms too, and then
+  // says nothing once they are. So the report of one that is still ticked waits here until it is true.
+  const unticked = new Map<number, eventWithTime>()
+
+  const isTicked = (id: number): boolean => {
+    const field = record.mirror.getNode(id) as HTMLInputElement | null
+    return field?.type === 'radio' && field.checked
+  }
+
+  const sendUnticked = guarded((): void => {
+    unticked.forEach((event, id) => {
+      if (!needsSnapshot && !isTicked(id)) {
+        unticked.delete(id)
+        onEvent({ ...event, timestamp: Date.now() })
+      }
+    })
+  })
+
+  // rrweb records a new list of style sheets, but not an empty one, nor a change to the one there is, as push() makes.
+  const followSheets = (event: eventWithTime): void => {
+    if (stopped || needsSnapshot) {
+      return
+    }
+    const sheets = Array.from(document.adoptedStyleSheets ?? [])
+    if (sheets.length === adopted.length && sheets.every((sheet, i) => sheet === adopted[i])) {
+      return
+    }
+    adopted = sheets
+    if (sheets.length === 0) {
+      onEvent({
+        type: EventType.IncrementalSnapshot,
+        data: { source: IncrementalSource.AdoptedStyleSheet, id: record.mirror.getId(document), styleIds: [] },
+        timestamp: Date.now(),
+      })
+    } else if (
+      event.type !== EventType.FullSnapshot && // after which rrweb records the list by itself
+      !(
+        event.type === EventType.IncrementalSnapshot &&
+        event.data.source === IncrementalSource.AdoptedStyleSheet &&
+        event.data.id === record.mirror.getId(document)
+      )
+    ) {
+      document.adoptedStyleSheets = sheets
+    }
+  }
+
   const start = guarded((): void => {
     stopRrweb = record({
-      emit: guarded(onEvent),
+      emit: guarded((event: eventWithTime) => {
+        if (
+          event.type === EventType.IncrementalSnapshot &&
+          event.data.source === IncrementalSource.Input &&
+          !event.data.isChecked &&
+          isTicked(event.data.id)
+        ) {
+          unticked.set(event.data.id, event)
+        } else {
+          onEvent(event)
+        }
+        sendUnticked()
+        followSheets(event)
+      }),
+      plugins: [FORM_RESETS],
       maskAllInputs: true,
       blockSelector: BLOCKED,
-      slimDOMOptions: 'all',
+      slimDOMOptions: SLIM_DOM,
       errorHandler: err => {
         // Not running yet: record() would go on without the observers it had still to install.
         if (!stopRrweb) {
