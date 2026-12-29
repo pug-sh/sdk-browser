@@ -8,7 +8,9 @@ import { createSessionReplay, discardStoppedRecordings, type SessionReplay } fro
 import type { GrantedGate } from './tracking-consent.js'
 import { getSafeLinkTarget, scrubResolvedUrl } from './utils.js'
 
-const recorder = vi.hoisted(() => ({ onTrack: vi.fn(), stop: vi.fn() }) satisfies Record<keyof Recorder, unknown>)
+const recorder = vi.hoisted(
+  () => ({ onTrack: vi.fn(), stop: vi.fn(), isDone: vi.fn(() => false) }) satisfies Record<keyof Recorder, unknown>,
+)
 const startRecording = vi.hoisted(() => vi.fn((_host: ReplayHost) => recorder))
 const loadRecorder = vi.hoisted(() => vi.fn(async () => ({ startRecording })))
 vi.mock('./replay/load.js', () => ({ loadRecorder }))
@@ -290,6 +292,17 @@ describe('createSessionReplay', () => {
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
+  it('has all recorders share the limit on what is sent as the page closes', async () => {
+    await track()
+    replay.destroy()
+    replay = createSessionReplay('https://e', 'key', GRANTED)
+    await track()
+
+    const [first, second] = startRecording.mock.calls.map(([{ leaving }]) => leaving)
+    expect(first).toEqual({ bytes: 0 })
+    expect(second).toBe(first)
+  })
+
   it("hands the recorder the SDK's own redaction and log", async () => {
     await track()
 
@@ -379,6 +392,19 @@ describe('createSessionReplay', () => {
       replay.stop(true)
 
       expect(recorder.stop.mock.calls).toEqual([[false], [true]])
+    })
+
+    it('does not reach one that had uploaded everything when the next was stopped', async () => {
+      const recorders = [true, false, true].map(isDone => ({ ...recorder, stop: vi.fn(), isDone: () => isDone }))
+      for (const each of recorders) {
+        startRecording.mockReturnValueOnce(each)
+        await track()
+        replay.destroy()
+        replay = createSessionReplay('https://e', 'key', GRANTED)
+      }
+      discardStoppedRecordings()
+
+      expect(recorders.map(({ stop }) => stop.mock.calls)).toEqual([[[false]], [[false], [true]], [[false], [true]]])
     })
 
     it.each([

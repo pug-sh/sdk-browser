@@ -131,7 +131,7 @@ const loadLosses = async (sheet: CSSStyleSheet, onFail: (err: unknown) => void):
 const isImport = (rule: CSSRule): rule is CSSImportRule => 'styleSheet' in rule
 
 /** The rules of `sheet`, or none for a file that a script may not read. */
-const rulesOf = (sheet: CSSStyleSheet | null): CSSRule[] => {
+export const rulesOf = (sheet: CSSStyleSheet | null): CSSRule[] => {
   try {
     return Array.from(sheet?.cssRules ?? [])
   } catch {

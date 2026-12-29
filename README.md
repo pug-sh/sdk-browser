@@ -517,8 +517,8 @@ A recording shows the page as the visitor saw it, with any names, emails or amou
 | Form fields and `contenteditable` regions | Masked: `*` for each character. Pictures and other media in an editor are left out. Which checkboxes and radio buttons are ticked does show. |
 | Hidden inputs and file inputs | Left out. |
 | [`data-pug-no-capture`](#data-pug-no-capture-dont-capture-element-text) elements | Left out, with everything inside them and where on them the visitor points or clicks. Their size and `class` stay. |
-| JSON in attributes, where frameworks keep a page's state | Left out. |
-| Any other text, including URLs shown as text, and attributes such as `alt`, `title` or `data-*` | Recorded, unless the project's settings mask all text. Even then, common states such as `data-state="open"` are kept, because the page's styles depend on them. |
+| JSON objects and lists in attributes, where frameworks keep a page's state | Left out. |
+| Any other text, including URLs shown as text, and attributes such as `alt`, `title` or `data-*` | Recorded, unless the project's settings mask all text. Even then, these stay: common states such as `data-state="open"`, because the page's styles depend on them; attributes of your own with no hyphen in their name, such as `<div user="Jane">`; and text in your CSS, in `content` or an inline SVG. |
 | Links | Their address is [cut short](#a-clicked-links-address-is-cut-short), as it is for a click. |
 | Other URLs, in attributes and CSS | [Sensitive params](#sensitive-url-params-are-redacted) are redacted. |
 

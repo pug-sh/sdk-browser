@@ -16,8 +16,10 @@ const SETTINGS_RETRY_MS = 60_000
 
 // Stopped, but their last chunks may be waiting to be sent again. Withdrawn consent has to reach those too, even
 // after a destroy() and another init().
-const stoppedRecorders: RecorderModule.Recorder[] = []
+let stoppedRecorders: RecorderModule.Recorder[] = []
 let uploads: AbortController | undefined
+// Here rather than in the recorder, which on the CDN is loaded anew by every init().
+const leaving = { bytes: 0 }
 
 /**
  * For a withdrawal, so it cancels the uploads under way too. Not tied to a controller, since the init() that
@@ -96,7 +98,7 @@ export const createSessionReplay = (endpoint: string, apiKey: string, isGranted:
     if (discard) {
       discardStoppedRecordings()
     } else if (recorder) {
-      stoppedRecorders.push(recorder)
+      stoppedRecorders = [...stoppedRecorders.filter(({ isDone }) => !isDone()), recorder]
     }
     recorder = undefined
   }
@@ -172,6 +174,7 @@ export const createSessionReplay = (endpoint: string, apiKey: string, isGranted:
               UPLOAD_TIMEOUT_MS,
             )
           },
+          leaving,
           scrubUrl: scrubResolvedUrl,
           getSafeLinkTarget,
           log,

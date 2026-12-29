@@ -1,5 +1,14 @@
 import type { eventWithTime, serializedNodeWithId } from '@rrweb/types'
-import { absoluteCssUrls, followLink, mapCssUrls, missingBase, readLink, readStyle, restoreCss } from './css.js'
+import {
+  absoluteCssUrls,
+  followLink,
+  mapCssUrls,
+  missingBase,
+  readLink,
+  readStyle,
+  restoreCss,
+  rulesOf,
+} from './css.js'
 import { EventType, IncrementalSource, NodeType, record } from './vendor.js'
 
 /** A recorded event as JSON, redacted. Only this module makes one, so nothing else can be uploaded. */
@@ -119,8 +128,10 @@ export const createRedactor = (
   onCssFail: (err: unknown) => void,
 ) => {
   let around = SHOWN
-  // For one event only: by the next, the page can have changed.
-  const levels = new Map<Node, number>()
+  // For one event only: by the next, the page can have changed. Weak, or the last one would keep its page in memory.
+  let levels = new WeakMap<Node, number>()
+  // The nodes that have adopted a constructed style sheet, by the number that rrweb gave it after the last snapshot.
+  const adopters = new Map<number | undefined, Set<number>>()
 
   const levelOf = (node: Node | null | undefined): number => {
     if (!node) {
@@ -283,12 +294,13 @@ export const createRedactor = (
    * rrweb keeps its nodes, but reads only their ids.
    */
   return (event: eventWithTime, maskAllText: boolean): RedactedJson | undefined => {
-    levels.clear()
+    levels = new WeakMap()
     around = maskAllText ? MASKED : SHOWN
     let base: string | undefined
     if (event.type === EventType.Meta) {
       event.data.href = scrubUrl(event.data.href)
     } else if (event.type === EventType.FullSnapshot) {
+      adopters.clear()
       cleanNode(event.data.node)
     } else if (event.type !== EventType.IncrementalSnapshot) {
       return undefined
@@ -332,10 +344,33 @@ export const createRedactor = (
       }
     } else if (
       event.data.source === IncrementalSource.StyleSheetRule ||
-      event.data.source === IncrementalSource.StyleDeclaration ||
-      event.data.source === IncrementalSource.AdoptedStyleSheet
+      event.data.source === IncrementalSource.StyleDeclaration
     ) {
-      base = baseOfSheet(event.data.id)
+      const { id, styleId } = event.data
+      const nodes = id === undefined ? adopters.get(styleId) : [id]
+      if (![...(nodes ?? [])].some(isShown)) {
+        adopters.delete(styleId) // so that the next to adopt it gets its rules as they are by then
+        return undefined
+      }
+      base = baseOfSheet(id)
+    } else if (event.data.source === IncrementalSource.AdoptedStyleSheet) {
+      const { data } = event
+      if (!isShown(data.id)) {
+        return undefined
+      }
+      const node = record.mirror.getNode(data.id) as Node
+      const isDocument = read(Node.prototype, 'nodeType', node) === 9 /* DOCUMENT_NODE */
+      const root = isDocument ? (node as Document) : read(Element.prototype, 'shadowRoot', node)
+      data.styleIds.forEach((styleId, i) => {
+        // rrweb gives the rules only once, which can have been for a node that is left out.
+        if (!adopters.has(styleId) && !data.styles?.some(style => style.styleId === styleId)) {
+          const rules = rulesOf(root?.adoptedStyleSheets[i] ?? null)
+          data.styles ??= []
+          data.styles.push({ styleId, rules: rules.map(({ cssText: rule }, index) => ({ rule, index })) })
+        }
+        adopters.set(styleId, (adopters.get(styleId) ?? new Set()).add(data.id))
+      })
+      base = baseOfSheet(data.id)
     } else if (UNREDACTED.has(event.data.source)) {
       return undefined
     }

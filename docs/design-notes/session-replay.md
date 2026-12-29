@@ -28,6 +28,7 @@ cookieless visitor has neither. Withdrawing consent discards what is not uploade
 queue. That includes the recordings of earlier sessions, whose last chunks can wait minutes to be sent again:
 `stoppedRecorders` keeps hold of them, outside the controller, because an `init()` after `destroy()` makes a
 new one. That `init()` can have replay off, so `pug.ts` discards them itself, with or without a controller.
+One that has uploaded everything is dropped when the next is stopped.
 An upload under way is cancelled too, as far as a page can: the server may have it by then, and Chromium sends
 a `keepalive` request to its end all the same.
 
@@ -44,6 +45,9 @@ The settings are read for each session, not once for the page. A page can stay o
 recording plain text after the project has chosen to mask it. That is why `maskAllText` comes with the session
 and not with the recorder, which goes on from one session to the next. The price is that the input which begins
 a session on an open page is not in its recording, since it comes before the settings do.
+
+The event also sets off the session's snapshot, because on a page where nothing moves nothing else would. It does not
+while the visitor is away, or a page that sends events on a timer would be recorded with nobody there.
 
 ## Why the share is worked out from the session id
 
@@ -125,10 +129,13 @@ which saves it the work.
   editor, background images included, and `<selectedcontent>`, where a customizable `<select>` copies the
   chosen option.
 - **where on a marked region the visitor points or clicks**, which on a keypad says what they enter.
+- **what a script puts into a style sheet in a marked region**, which rrweb reports even when the `<style>` itself is
+  marked. A constructed style sheet is left out as long as everything that has adopted it is. rrweb gives its rules only
+  once, to the first that adopts it, so `redact.ts` adds them for the first that is recorded.
 - **a document in a `data:` URL**, and under "mask all text" an SVG image in one, whether in an attribute of
   its own, a `srcset` or a `style`.
 - **what nobody sees**: a `<meta>`'s `content`, inline event handlers, a sandboxed iframe's
-  `srcdoc`, and JSON in an attribute. Astro, Inertia and Livewire keep a page's state in one, such as
+  `srcdoc`, and a JSON object or list in an attribute. Astro, Inertia and Livewire keep a page's state in one, such as
   `data-page='{"user":…}'`.
 - **a link's address**, down to what the click tracker would send, using its own rule.
 - **the name and password that a page was opened with**, as in `https://name:password@…`. Every address that is
@@ -255,8 +262,9 @@ A chunk stays queued until it is acknowledged; the server overwrites a repeat, s
 
 - A page being left sends what it can as `keepalive` requests, all at once, since nothing of ours runs after
   that. One can then arrive before the chunk ahead of it, or without it. Browsers allow 64 KiB of those in
-  flight, and the events' own farewell needs its share, so recordings get 32 KiB. A request counts until it is
-  settled, even if an ordinary upload has delivered its chunk meanwhile. It stops at the first chunk that does
+  flight, and the events' own farewell needs its share, so recordings get 32 KiB. All recorders of the page share it,
+  since one stopped a moment ago can still be sending. A request counts until it is settled, even if an ordinary
+  upload has delivered its chunk meanwhile. It stops at the first chunk that does
   not fit, because later ones cannot play without it. They can without a style sheet that is sent again, so that is
   left to its ordinary upload, and takes no room from what the visitor did last. `destroy()` sends the events first,
   since only a recording is sent again when it fails.
@@ -275,6 +283,14 @@ and given again, or after a session that is not recorded.
 A page left open with a ticking clock on it would record all night. After five minutes without input it
 pauses, and the next input takes a fresh snapshot in the same stream. Media events do not count as input:
 rrweb reports one each time a looping video starts over.
+
+## Letting go of the page
+
+A tab can stay open for days after its last recording, so a stopped recorder keeps nothing of the page. rrweb would,
+even once it is stopped: every element in `record.mirror`, and the last snapshot in the event that it emitted. So the
+one is emptied, and the other is taken out of the event once it is written as JSON. What is left is small, except on
+the CDN, where each `init()` loads the recorder's file again, with a state of its own. That is why the controller
+does not keep recorders that have uploaded everything.
 
 ## Keeping failures out of the page
 

@@ -86,16 +86,20 @@ export interface ReplayHost {
   /** The session to record, or null while there is none, which includes consent being withdrawn. */
   readonly session: () => RecordedSession | null
   readonly upload: (body: Uint8Array<ArrayBuffer>, keepalive: boolean) => Promise<void>
+  /** The size of all keepalive requests under way. A recorder stopped just before shares the browser's limit. */
+  readonly leaving: { bytes: number }
   readonly scrubUrl: (url: string) => string
   readonly getSafeLinkTarget: (el: Element) => string | undefined
   readonly log: typeof log
 }
 
 export interface Recorder {
-  /** Told of every event the SDK tracks, to count the session's rage and dead clicks. */
+  /** Told of every event the SDK tracks, to begin with the session's first, and to count rage and dead clicks. */
   readonly onTrack: (kind: string) => void
   /** Stops for good. `discard` drops what is not uploaded yet instead of sending it, also after an earlier stop. */
   readonly stop: (discard: boolean) => void
+  /** Whether nothing is left to upload. */
+  readonly isDone: () => boolean
 }
 
 interface RecordedEvent {
@@ -147,6 +151,7 @@ export const startRecording = (host: ReplayHost): Recorder => {
     if (!discard) {
       leave()
     }
+    record.mirror.reset() // holds every element of the page, which can stay open for days
   }
 
   const giveUp = (reason: unknown, isOrdinary = false): void => {
@@ -195,8 +200,11 @@ export const startRecording = (host: ReplayHost): Recorder => {
     onCssFail,
   )
 
-  const queue = createUploadQueue(host.upload, giveUp, err =>
-    host.log.debug('Session replay could not upload, and will try again:', err),
+  const queue = createUploadQueue(
+    host.upload,
+    giveUp,
+    err => host.log.debug('Session replay could not upload, and will try again:', err),
+    host.leaving,
   )
 
   const enqueue = (part: readonly RecordedEvent[], isOptional: boolean): void => {
@@ -320,6 +328,8 @@ export const startRecording = (host: ReplayHost): Recorder => {
     }, RESYNC_MS)
   }
 
+  const isAway = (now: number): boolean => now - lastVisitorInput > IDLE_MS
+
   const onEvent = (event: eventWithTime): void => {
     if (stopped) {
       return
@@ -332,7 +342,7 @@ export const startRecording = (host: ReplayHost): Recorder => {
     if (!session) {
       return
     }
-    if (event.timestamp - lastVisitorInput > IDLE_MS) {
+    if (isAway(event.timestamp)) {
       cut()
       needsSnapshot = true
       return
@@ -353,6 +363,7 @@ export const startRecording = (host: ReplayHost): Recorder => {
     events.push({ json, at: event.timestamp })
     chars += json.length
     if (event.type === EventType.FullSnapshot) {
+      delete (event as { data?: unknown }).data // rrweb keeps the event, even once it is stopped
       needsSnapshot = false
       // Uploaded at once, or a visitor who leaves within seconds leaves nothing to play.
       clearTimeout(cutTimer)
@@ -467,14 +478,20 @@ export const startRecording = (host: ReplayHost): Recorder => {
 
   return {
     onTrack: guarded((kind: string): void => {
-      if (!stopped && (kind === 'rage_click' || kind === 'dead_click') && follow()) {
-        if (kind === 'rage_click') {
-          rageClickCount++
-        } else {
-          deadClickCount++
-        }
+      if (!follow()) {
+        return
+      }
+      // The event can have begun a session, on a page where nothing happens that would set off a snapshot.
+      if (needsSnapshot && stopRrweb && !isAway(Date.now())) {
+        queueSnapshot()
+      }
+      if (kind === 'rage_click') {
+        rageClickCount++
+      } else if (kind === 'dead_click') {
+        deadClickCount++
       }
     }),
     stop,
+    isDone: queue.isEmpty,
   }
 }

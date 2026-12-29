@@ -202,7 +202,8 @@ describe('session replay, from init() to the network', () => {
     await advance(10_000)
     const { sessionId, distinctId } = events[1]
     expect(sessionId).not.toBe(events[0].sessionId)
-    expect(uploads[1]).toMatchObject({ sessionId, distinctId, text: expect.stringContaining('and what they do') })
+    expect(uploads[1]).toMatchObject({ sessionId, distinctId, text: expect.stringContaining('next visitor') })
+    expect(uploads[2]).toMatchObject({ sessionId, distinctId, text: expect.stringContaining('and what they do') })
     expect(uploads.some(({ text }) => text.includes('SECRET'))).toBe(false)
   })
 

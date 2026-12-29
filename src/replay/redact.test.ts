@@ -57,6 +57,7 @@ const recordPage = async (
     scrubUrl,
     getSafeLinkTarget,
     log,
+    leaving: { bytes: 0 },
   })
   await tick()
   await options.change?.()
@@ -820,6 +821,134 @@ describe('createRedactor', () => {
       expect(json).toContain('isAttachIframe')
       expect(json).toContain('shown')
       expect(json).not.toContain('SECRET')
+    })
+
+    const mark = () => find('section').setAttribute('data-pug-no-capture', '')
+
+    it.each<[string, string, () => void]>([
+      ['that is marked itself', '<style data-pug-no-capture>.a { color: red }</style>', () => {}],
+      ['in a region that is marked later', '<section><style>.a { color: red }</style></section>', mark],
+    ])('hides what a script puts into a style sheet %s', async (_name, html, change) => {
+      const json = await recordPage(`${html}<style>.a { color: red }</style>`, {
+        change: () => {
+          change()
+          const sheets = Array.from(document.querySelectorAll('style'), ({ sheet }) => sheet as CSSStyleSheet)
+          for (const [i, word] of ['SECRET', 'shown'].entries()) {
+            sheets[i].insertRule(`.b::before { content: "${word}-inserted" }`)
+            const { style } = sheets[i].cssRules[1] as CSSStyleRule
+            style.setProperty('content', `"${word}-set"`)
+          }
+        },
+      })
+
+      expect(json).toContain('shown-inserted')
+      expect(json).toContain('shown-set')
+      expect(json).not.toContain('SECRET')
+    })
+
+    describe('hides a constructed style sheet', () => {
+      const cssOf = (json: string) =>
+        json
+          .split('\n')
+          .flatMap(chunk => JSON.parse(chunk) as eventWithTime[])
+          .flatMap(({ data }) => {
+            const { styles, adds, replaceSync } = data as {
+              styles?: { rules: { rule: string }[] }[]
+              adds?: { rule?: string }[]
+              replaceSync?: string
+            }
+            return [...(styles ?? []).flatMap(({ rules }) => rules), ...(adds ?? [])]
+              .map(({ rule }) => rule)
+              .concat(replaceSync)
+          })
+          .filter(css => css !== undefined)
+
+      it('until one that is recorded adopts it too', async () => {
+        document.body.innerHTML = '<x-frame><x-card></x-card></x-frame><x-card id="shown"></x-card>'
+        render(find('x-frame'), '<div data-pug-no-capture><slot></slot></div>')
+        const inside = render(find('x-card'), '<b>a</b>')
+        const outside = render(find('#shown'), '<b>a</b>')
+        const sheet = sheetOf('.a::before { content: "SECRET-first" }')
+        inside.adoptedStyleSheets = [sheet]
+        const json = await recordPage(null, {
+          change: async () => {
+            inside.adoptedStyleSheets = [sheetOf('.b { color: red }'), sheet]
+            sheet.insertRule('.b::before { content: "SECRET-inserted" }')
+            sheet.replaceSync('.a { color: red } .c { color: blue }')
+            outside.adoptedStyleSheets = [sheetOf('.own { color: red }'), sheet]
+            sheet.insertRule('.d { color: green }')
+            outside.adoptedStyleSheets = [sheet]
+          },
+        })
+
+        expect(cssOf(json)).toEqual([
+          '.own { color: red; }',
+          '.a { color: red; }',
+          '.c { color: blue; }',
+          '.d { color: green }',
+        ])
+      })
+
+      it('that was given a number of one that is recorded', async () => {
+        document.body.innerHTML = '<x-frame><x-card></x-card></x-frame><x-card id="shown"></x-card>'
+        render(find('x-frame'), '<div data-pug-no-capture><slot></slot></div>')
+        const inside = render(find('x-card'), '<b>a</b>')
+        const outside = render(find('#shown'), '<b>a</b>')
+        outside.adoptedStyleSheets = [sheetOf('.a { color: red }')]
+        const json = await recordPage(null, {
+          change: async () => {
+            const sheet = sheetOf('.b::before { content: "SECRET-first" }')
+            outside.adoptedStyleSheets = []
+            inside.adoptedStyleSheets = [sheet]
+            record.takeFullSnapshot() // after which rrweb counts from 1 again
+            await tick()
+            sheet.insertRule('.b::before { content: "SECRET-inserted" }')
+          },
+        })
+
+        expect(cssOf(json)).toEqual(['.a { color: red; }'])
+      })
+
+      it('only once all that have it are marked', async () => {
+        document.body.innerHTML = '<x-card id="shown"></x-card><section><x-card></x-card></section>'
+        const sheet = sheetOf('.a { color: red }')
+        for (const card of document.querySelectorAll('x-card')) {
+          render(card, '<b>a</b>').adoptedStyleSheets = [sheet]
+        }
+        const json = await recordPage(null, {
+          change: () => {
+            mark()
+            sheet.insertRule('.b { color: red }')
+          },
+        })
+
+        expect(cssOf(json)).toEqual(['.a { color: red; }', '.b { color: red }'])
+      })
+
+      it('once all that have it are marked, and gives the next one all its rules', async () => {
+        document.body.innerHTML = '<section><x-card></x-card></section><x-card id="shown"></x-card>'
+        const inside = render(find('x-card'), '<b>a</b>')
+        const outside = render(find('#shown'), '<b>a</b>')
+        const sheet = sheetOf('.a { color: red }')
+        inside.adoptedStyleSheets = [sheet]
+        const json = await recordPage(null, {
+          change: async () => {
+            sheet.insertRule('.b { color: red }')
+            mark()
+            sheet.insertRule('.c::before { content: "SECRET-inserted" }')
+            sheet.replaceSync('.d { color: red }')
+            outside.adoptedStyleSheets = [sheet]
+            sheet.insertRule('.e { color: red }')
+          },
+        })
+
+        expect(cssOf(json)).toEqual([
+          '.a { color: red; }',
+          '.b { color: red }',
+          '.d { color: red; }',
+          '.e { color: red }',
+        ])
+      })
     })
 
     it('does not even show that something changed there', async () => {

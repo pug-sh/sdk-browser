@@ -43,6 +43,7 @@ const start = (host: Partial<ReplayHost> = {}): void => {
     scrubUrl,
     getSafeLinkTarget,
     log,
+    leaving: { bytes: 0 },
     ...host,
   })
 }
@@ -130,6 +131,7 @@ describe('startRecording', () => {
   it('waits for the DOM of a page that is still loading, but not for its images', async () => {
     const readyState = vi.spyOn(document, 'readyState', 'get').mockReturnValue('loading')
     start()
+    recorder?.onTrack('page_view')
     await advance()
     expect(upload).not.toHaveBeenCalled()
 
@@ -260,6 +262,22 @@ describe('startRecording', () => {
     expect(fresh.text).toContain('.b { color: blue; }')
   })
 
+  it('records a new session on a page where nothing happens but its first event', async () => {
+    start()
+    recorder?.onTrack('page_view')
+    await advance()
+    session = SECOND
+    recorder?.onTrack('signed_in')
+    recorder?.onTrack('page_view')
+    await advance()
+
+    expect(chunks().map(({ message }) => message.sessionId)).toEqual([FIRST.sessionId, SECOND.sessionId])
+    for (const { events } of chunks()) {
+      expect(events).toHaveLength(2)
+      expect(isSnapshot(events)).toBe(true)
+    }
+  })
+
   it('keeps the distinct id that a chunk was started under', async () => {
     start()
     await advance()
@@ -320,6 +338,20 @@ describe('startRecording', () => {
     expect(isSnapshot(resumed.events)).toBe(true)
     expect(resumed.text).toContain('nobody is looking')
     expect(resumed.message.streamId).toBe(chunks()[0].message.streamId)
+  })
+
+  it('takes no snapshot for an event that a page sends while the visitor is away', async () => {
+    start()
+    await advance(5 * 60_000 + 1)
+    const takeFullSnapshot = vi.spyOn(record, 'takeFullSnapshot')
+    session = SECOND
+    recorder?.onTrack('heartbeat')
+    await advance()
+    expect(takeFullSnapshot).not.toHaveBeenCalled()
+
+    await click()
+    await advance()
+    expect(chunks().map(({ message }) => message.sessionId)).toEqual([FIRST.sessionId, SECOND.sessionId])
   })
 
   it('is not still paused in the session that the next input begins', async () => {
@@ -448,6 +480,41 @@ describe('startRecording', () => {
 
       expect(upload).toHaveBeenCalledTimes(sent)
       expect(log.warn).not.toHaveBeenCalled()
+    })
+
+    it('is done once the rest is uploaded', async () => {
+      start()
+      await advance()
+      await changePage('last')
+      let arrive = () => {}
+      upload.mockReturnValueOnce(
+        new Promise(resolve => {
+          arrive = resolve
+        }),
+      )
+      recorder?.stop(false)
+      await advance()
+      expect(recorder?.isDone()).toBe(false)
+
+      arrive()
+      await advance()
+      expect(recorder?.isDone()).toBe(true)
+    })
+
+    it('lets go of the page', async () => {
+      const stringify = vi.spyOn(JSON, 'stringify')
+      start()
+      await advance()
+      const id = record.mirror.getId(document.body)
+      expect(record.mirror.getNode(id)).toBe(document.body)
+      recorder?.stop(false)
+
+      expect(record.mirror.getNode(id)).toBeNull()
+      const snapshots = stringify.mock.calls
+        .map(([event]) => event)
+        .filter(({ type }) => type === EventType.FullSnapshot)
+      expect(snapshots).toHaveLength(1)
+      expect(snapshots[0]).not.toHaveProperty('data')
     })
 
     it('puts back the DOM methods it wrapped', () => {
@@ -1304,6 +1371,7 @@ describe('the recorder as the second file it is on the CDN', () => {
       scrubUrl,
       getSafeLinkTarget,
       log,
+      leaving: { bytes: 0 },
     })
     await advance()
     configureUrlRedaction(undefined)

@@ -24,17 +24,17 @@ interface Item {
  * Uploads chunks one at a time and in order, except on a page being left: the server takes a session's start
  * from the first chunk to arrive. A chunk stays queued until it is acknowledged, and resending one is safe,
  * since it overwrites itself. `onGiveUp` runs when no upload can succeed any more, with whether that is
- * ordinary. `onRetry` runs at the first failure of a run.
+ * ordinary. `onRetry` runs at the first failure of a run. `leaving` has the size of all keepalive requests
+ * under way, those of other queues included, and those for a chunk that its ordinary upload has taken off the queue.
  */
 export const createUploadQueue = (
   upload: (body: Uint8Array<ArrayBuffer>, keepalive: boolean) => Promise<void>,
   onGiveUp: (reason: unknown, isOrdinary: boolean) => void,
   onRetry: (reason: unknown) => void,
+  leaving: { bytes: number },
 ) => {
   let queue: Item[] = []
   let sending = false
-  // Of all keepalive requests under way, also for a chunk that its ordinary upload has taken off the queue.
-  let leavingBytes = 0
   let failures = 0
   let lastFailure: unknown
   let retryTimer: ReturnType<typeof setTimeout> | undefined
@@ -112,18 +112,19 @@ export const createUploadQueue = (
         if (item.leaving || item.isOptional) {
           continue
         }
-        if (leavingBytes + item.body.length > MAX_KEEPALIVE_BYTES) {
+        if (leaving.bytes + item.body.length > MAX_KEEPALIVE_BYTES) {
           return
         }
         item.leaving = true
-        leavingBytes += item.body.length
+        leaving.bytes += item.body.length
         void send(item, true).then(() => {
           item.leaving = false
-          leavingBytes -= item.body.length
+          leaving.bytes -= item.body.length
           void pump()
         })
       }
     },
     clear,
+    isEmpty: (): boolean => queue.length === 0,
   }
 }

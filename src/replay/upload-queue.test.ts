@@ -5,6 +5,7 @@ import { createUploadQueue } from './upload-queue.js'
 const chunk = (id: number, size = 1): Uint8Array<ArrayBuffer> => new Uint8Array(size).fill(id)
 const unavailable = () => new RpcError('down', GrpcCode.Unavailable)
 
+let leaving: { bytes: number }
 let settle: { resolve: () => void; reject: (err: unknown) => void }[]
 let onRetry: ReturnType<typeof vi.fn<(reason: unknown) => void>>
 let onGiveUp: ReturnType<typeof vi.fn<(reason: unknown, isOrdinary: boolean) => void>>
@@ -21,6 +22,7 @@ beforeEach(() => {
   vi.useFakeTimers()
   upload.mockReset()
   settle = []
+  leaving = { bytes: 0 }
   onGiveUp = vi.fn()
   onRetry = vi.fn()
 })
@@ -31,7 +33,7 @@ afterEach(() => {
 
 describe('createUploadQueue', () => {
   it('uploads one chunk at a time, in order', async () => {
-    const queue = createUploadQueue(upload, onGiveUp, onRetry)
+    const queue = createUploadQueue(upload, onGiveUp, onRetry, leaving)
     queue.add(chunk(1))
     queue.add(chunk(2))
     await settled()
@@ -43,7 +45,7 @@ describe('createUploadQueue', () => {
   })
 
   it('retries the same chunk, waiting longer each time', async () => {
-    const queue = createUploadQueue(upload, onGiveUp, onRetry)
+    const queue = createUploadQueue(upload, onGiveUp, onRetry, leaving)
     queue.add(chunk(1))
     queue.add(chunk(2))
     await settled()
@@ -69,7 +71,7 @@ describe('createUploadQueue', () => {
   })
 
   it('does not send while it waits to retry', async () => {
-    const queue = createUploadQueue(upload, onGiveUp, onRetry)
+    const queue = createUploadQueue(upload, onGiveUp, onRetry, leaving)
     queue.add(chunk(1))
     await settled()
     settle[0].reject(unavailable())
@@ -81,7 +83,7 @@ describe('createUploadQueue', () => {
   })
 
   it('gives up after about five minutes of failures', async () => {
-    const queue = createUploadQueue(upload, onGiveUp, onRetry)
+    const queue = createUploadQueue(upload, onGiveUp, onRetry, leaving)
     upload.mockImplementation(() => Promise.reject(unavailable()))
     queue.add(chunk(1))
     await vi.advanceTimersByTimeAsync(5 * 60 * 1000)
@@ -92,7 +94,7 @@ describe('createUploadQueue', () => {
   })
 
   it('is as patient with a visitor who keeps switching tabs', async () => {
-    const queue = createUploadQueue(upload, onGiveUp, onRetry)
+    const queue = createUploadQueue(upload, onGiveUp, onRetry, leaving)
     upload.mockImplementation(() => Promise.reject(unavailable()))
     for (let second = 0; second < 5 * 60; second += 10) {
       queue.add(chunk(second))
@@ -108,7 +110,7 @@ describe('createUploadQueue', () => {
   it.each(['Unknown', 'DeadlineExceeded', 'Aborted', 'Internal', 'Unavailable'] as const)(
     'sends a chunk again after %s',
     async code => {
-      const queue = createUploadQueue(upload, onGiveUp, onRetry)
+      const queue = createUploadQueue(upload, onGiveUp, onRetry, leaving)
       queue.add(chunk(1))
       await settled()
       settle[0].reject(new RpcError('no', GrpcCode[code]))
@@ -127,7 +129,7 @@ describe('createUploadQueue', () => {
     ['Unauthenticated', GrpcCode.Unauthenticated, false],
   ])('gives up at once on %s', async (_name, code, isOrdinary) => {
     upload.mockImplementation(() => Promise.reject(new RpcError('no', code)))
-    const queue = createUploadQueue(upload, onGiveUp, onRetry)
+    const queue = createUploadQueue(upload, onGiveUp, onRetry, leaving)
     queue.add(chunk(1))
     queue.add(chunk(2))
     await vi.advanceTimersByTimeAsync(120_000)
@@ -137,7 +139,7 @@ describe('createUploadQueue', () => {
   })
 
   it("gives up on a backlog that would eat the page's memory", async () => {
-    const queue = createUploadQueue(upload, onGiveUp, onRetry)
+    const queue = createUploadQueue(upload, onGiveUp, onRetry, leaving)
     for (let i = 0; i < 4; i++) {
       queue.add(chunk(i, 1024 * 1024))
     }
@@ -149,7 +151,7 @@ describe('createUploadQueue', () => {
 
   describe('flush', () => {
     it('sends a chunk just added once, as a keepalive', async () => {
-      const queue = createUploadQueue(upload, onGiveUp, onRetry)
+      const queue = createUploadQueue(upload, onGiveUp, onRetry, leaving)
       queue.add(chunk(1))
       queue.flush()
       queue.flush()
@@ -159,7 +161,7 @@ describe('createUploadQueue', () => {
     })
 
     it('sends one already on its way again, since closing the page cancels it', async () => {
-      const queue = createUploadQueue(upload, onGiveUp, onRetry)
+      const queue = createUploadQueue(upload, onGiveUp, onRetry, leaving)
       queue.add(chunk(1))
       await settled()
       queue.flush()
@@ -174,7 +176,7 @@ describe('createUploadQueue', () => {
     })
 
     it('stops at the first chunk that does not fit, and leaves the rest to ordinary uploads', async () => {
-      const queue = createUploadQueue(upload, onGiveUp, onRetry)
+      const queue = createUploadQueue(upload, onGiveUp, onRetry, leaving)
       queue.add(chunk(1, 20_000))
       queue.add(chunk(2, 20_000))
       queue.add(chunk(3))
@@ -188,7 +190,7 @@ describe('createUploadQueue', () => {
     })
 
     it('passes over an optional chunk, which gets there by itself if the page stays', async () => {
-      const queue = createUploadQueue(upload, onGiveUp, onRetry)
+      const queue = createUploadQueue(upload, onGiveUp, onRetry, leaving)
       queue.add(chunk(1, 40_000), true)
       await settled()
       queue.add(chunk(2, 20_000), true)
@@ -203,7 +205,7 @@ describe('createUploadQueue', () => {
     })
 
     it('sends all that fits, and only what failed again', async () => {
-      const queue = createUploadQueue(upload, onGiveUp, onRetry)
+      const queue = createUploadQueue(upload, onGiveUp, onRetry, leaving)
       queue.add(chunk(1))
       queue.add(chunk(2))
       queue.flush()
@@ -217,7 +219,7 @@ describe('createUploadQueue', () => {
     })
 
     it('does not wait for the time to retry', async () => {
-      const queue = createUploadQueue(upload, onGiveUp, onRetry)
+      const queue = createUploadQueue(upload, onGiveUp, onRetry, leaving)
       queue.add(chunk(1))
       await settled()
       settle[0].reject(unavailable())
@@ -228,7 +230,7 @@ describe('createUploadQueue', () => {
     })
 
     it('leaves the events their share when a page is hidden and then closed', async () => {
-      const queue = createUploadQueue(upload, onGiveUp, onRetry)
+      const queue = createUploadQueue(upload, onGiveUp, onRetry, leaving)
       queue.add(chunk(1, 20_000))
       queue.add(chunk(2, 20_000))
       queue.flush()
@@ -238,7 +240,7 @@ describe('createUploadQueue', () => {
     })
 
     it('still counts a keepalive under way whose chunk an ordinary upload has delivered', async () => {
-      const queue = createUploadQueue(upload, onGiveUp, onRetry)
+      const queue = createUploadQueue(upload, onGiveUp, onRetry, leaving)
       queue.add(chunk(1, 20_000))
       await settled()
       queue.flush()
@@ -254,8 +256,27 @@ describe('createUploadQueue', () => {
       expect(sent()).toEqual(['1', '1 keepalive', '2', '2 keepalive'])
     })
 
+    it('leaves the events their share when another recorder is still sending', async () => {
+      const stopped = createUploadQueue(upload, onGiveUp, onRetry, leaving)
+      stopped.add(chunk(1, 20_000))
+      stopped.flush()
+      const queue = createUploadQueue(upload, onGiveUp, onRetry, leaving)
+      queue.add(chunk(2, 10_000))
+      queue.flush()
+      settle[1].resolve()
+      await settled()
+      queue.add(chunk(3, 20_000))
+      queue.flush()
+      expect(sent()).toEqual(['1 keepalive', '2 keepalive'])
+
+      settle[0].resolve()
+      await settled()
+      queue.flush()
+      expect(sent()).toEqual(['1 keepalive', '2 keepalive', '3', '3 keepalive'])
+    })
+
     it('retries a keepalive that failed', async () => {
-      const queue = createUploadQueue(upload, onGiveUp, onRetry)
+      const queue = createUploadQueue(upload, onGiveUp, onRetry, leaving)
       queue.add(chunk(1))
       queue.flush()
       settle[0].reject(unavailable())
@@ -265,8 +286,26 @@ describe('createUploadQueue', () => {
     })
   })
 
+  it('is empty once all is uploaded, or cleared, and not while a chunk waits to be sent again', async () => {
+    const queue = createUploadQueue(upload, onGiveUp, onRetry, leaving)
+    expect(queue.isEmpty()).toBe(true)
+    queue.add(chunk(1))
+    await settled()
+    settle[0].reject(unavailable())
+    await settled()
+    expect(queue.isEmpty()).toBe(false)
+    await vi.advanceTimersByTimeAsync(1000)
+    settle[1].resolve()
+    await settled()
+    expect(queue.isEmpty()).toBe(true)
+
+    queue.add(chunk(2))
+    queue.clear()
+    expect(queue.isEmpty()).toBe(true)
+  })
+
   it('sends nothing more once cleared, a retry included', async () => {
-    const queue = createUploadQueue(upload, onGiveUp, onRetry)
+    const queue = createUploadQueue(upload, onGiveUp, onRetry, leaving)
     queue.add(chunk(1))
     queue.add(chunk(2))
     await settled()
@@ -279,7 +318,7 @@ describe('createUploadQueue', () => {
   })
 
   it('does not count a failure that arrives after it was cleared', async () => {
-    const queue = createUploadQueue(upload, onGiveUp, onRetry)
+    const queue = createUploadQueue(upload, onGiveUp, onRetry, leaving)
     queue.add(chunk(1))
     await settled()
     queue.clear()
