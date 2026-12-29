@@ -743,6 +743,73 @@ describe('startRecording', () => {
     })
   })
 
+  it('shows a place in full once its marker is taken off, once a minute at most', async () => {
+    document.body.innerHTML = `<section data-pug-no-capture><b>SECRET</b></section>
+      <x-frame><i data-pug-no-capture></i></x-frame>`
+    const [section, b, frame, i] = document.querySelectorAll('section, b, x-frame, i')
+    frame.attachShadow({ mode: 'open' }).innerHTML = '<div data-pug-no-capture><slot></slot></div>'
+    start()
+    await advance()
+    const snapshots = () =>
+      chunks().flatMap(({ events }) => events.filter(({ type }) => type === EventType.FullSnapshot))
+    const showAgain = async (text: string) => {
+      section.setAttribute('data-pug-no-capture', '')
+      await advance()
+      b.textContent = text
+      section.removeAttribute('data-pug-no-capture')
+      await advance()
+    }
+    i.removeAttribute('data-pug-no-capture')
+    await advance()
+    expect(snapshots()).toHaveLength(1)
+
+    await showAgain('first')
+    expect(snapshots()).toHaveLength(2)
+    expect(JSON.stringify(snapshots()[1])).toContain('first')
+    await showAgain('second')
+    expect(snapshots()).toHaveLength(2)
+    await advance(61_000)
+    expect(snapshots()).toHaveLength(3)
+    expect(JSON.stringify(snapshots()[2])).toContain('second')
+    expect(
+      chunks()
+        .map(({ text }) => text)
+        .join(),
+    ).not.toContain('SECRET')
+  })
+
+  it('reports the style sheets of a web component again once it was moved, but not those of a new one twice', async () => {
+    document.body.innerHTML = '<main></main><aside></aside>'
+    const [main, aside] = document.querySelectorAll('main, aside')
+    const assign = vi.spyOn(ShadowRoot.prototype, 'adoptedStyleSheets', 'set')
+    const sheet = new CSSStyleSheet()
+    sheet.replaceSync('.a { color: red }')
+    const add = (name: string) => {
+      const host = document.createElement(name)
+      host.attachShadow({ mode: 'open' }).adoptedStyleSheets = [sheet]
+      main.append(host)
+      return host
+    }
+    const first = add('x-first')
+    start()
+    await advance()
+    const second = add('x-second')
+    aside.append(document.createElement('div'), first)
+    await advance()
+    await hidePage()
+
+    const id = record.mirror.getId(first)
+    const events = chunks().flatMap(({ events }) => events.map(({ data }) => data as Record<string, unknown>))
+    const lists = events.filter(({ source }) => source === IncrementalSource.AdoptedStyleSheet)
+    expect(lists.map(list => [list.id === id, list.styleIds])).toEqual([
+      [true, [1]],
+      [true, [1]],
+      [false, [1]],
+    ])
+    expect(events.indexOf(lists[1])).toBeGreaterThan(events.findIndex(({ source }) => source === 0))
+    expect(assign.mock.contexts.filter(root => root === second.shadowRoot)).toHaveLength(1)
+  })
+
   it('splits a chunk that compresses to more than the server takes', async () => {
     start()
     await advance()

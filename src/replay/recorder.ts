@@ -311,8 +311,8 @@ export const startRecording = (host: ReplayHost): Recorder => {
     }
   })
 
-  // Makes up for a change that rrweb missed. Once a minute at most, because a snapshot blocks the page for a
-  // moment and the same error can come with every change.
+  // Makes up for a change that rrweb missed, or that was left out. Once a minute at most, because a snapshot blocks the
+  // page for a moment and the same error can come with every change.
   const resync = (): void => {
     if (resyncTimer !== undefined) {
       isBehind = true
@@ -327,6 +327,13 @@ export const startRecording = (host: ReplayHost): Recorder => {
       }
     }, RESYNC_MS)
   }
+
+  // What changed in a place while it was marked is missing, and so is all of it if it was marked from the start. Asked
+  // of a redacted event, which has a change to the marker only if it was taken off.
+  const isUnmarking = (event: eventWithTime): boolean =>
+    event.type === EventType.IncrementalSnapshot &&
+    event.data.source === IncrementalSource.Mutation &&
+    event.data.attributes.some(({ attributes }) => 'data-pug-no-capture' in attributes)
 
   const isAway = (now: number): boolean => now - lastVisitorInput > IDLE_MS
 
@@ -354,6 +361,9 @@ export const startRecording = (host: ReplayHost): Recorder => {
     const redacted = redact(event, session.maskAllText)
     if (!redacted) {
       return
+    }
+    if (isUnmarking(event)) {
+      resync()
     }
     const json = dropInlineFiles(redacted, MAX_INLINE_FILE_CHARS)
     if (events.length === 0) {
@@ -419,6 +429,20 @@ export const startRecording = (host: ReplayHost): Recorder => {
     }
   }
 
+  // The player makes a moved element anew, but rrweb reports the style sheets of a web component only when it is new.
+  const followMoved = (event: eventWithTime): void => {
+    if (event.type !== EventType.IncrementalSnapshot || event.data.source !== IncrementalSource.Mutation) {
+      return
+    }
+    for (const { node } of event.data.adds) {
+      const root = (record.mirror.getNode(node.id) as Element | null)?.shadowRoot
+      // rrweb has put this property on those it knows, and reports what is assigned to it.
+      if (root && Object.prototype.hasOwnProperty.call(root, 'adoptedStyleSheets')) {
+        root.adoptedStyleSheets = [...root.adoptedStyleSheets]
+      }
+    }
+  }
+
   const start = guarded((): void => {
     stopRrweb = record({
       emit: guarded((event: eventWithTime) => {
@@ -434,6 +458,7 @@ export const startRecording = (host: ReplayHost): Recorder => {
         }
         sendUnticked()
         followSheets(event)
+        followMoved(event)
       }),
       plugins: [FORM_RESETS],
       maskAllInputs: true,

@@ -957,6 +957,28 @@ describe('createRedactor', () => {
         ])
       })
 
+      it('once the one that is recorded has another, which had its number before the snapshot', async () => {
+        document.body.innerHTML = '<x-frame><x-card></x-card></x-frame><x-card id="shown"></x-card>'
+        render(find('x-frame'), '<div data-pug-no-capture><slot></slot></div>')
+        const inside = render(find('x-card'), '<b>a</b>')
+        const outside = render(find('#shown'), '<b>a</b>')
+        const [before, after] = [sheetOf('.before { color: red }'), sheetOf('.after { color: red }')]
+        outside.adoptedStyleSheets = [before]
+        const json = await recordPage(null, {
+          change: async () => {
+            outside.adoptedStyleSheets = []
+            record.takeFullSnapshot()
+            await tick()
+            outside.adoptedStyleSheets = [after]
+            inside.adoptedStyleSheets = [after]
+            outside.adoptedStyleSheets[0] = before
+            after.insertRule('.after::before { content: "SECRET-inserted" }')
+          },
+        })
+
+        expect(cssOf(json)).toEqual(['.before { color: red; }', '.after { color: red; }'])
+      })
+
       it('only once all that have it are marked', async () => {
         document.body.innerHTML = '<x-card id="shown"></x-card><section><x-card></x-card></section>'
         const sheet = sheetOf('.a { color: red }')

@@ -116,6 +116,9 @@ what it is shown in, and that leads out through slots, shadow roots and same-ori
 Built-in properties are read off their prototypes, and nothing is remembered from one event to the next. A
 node that is not on the page counts as hidden, because nothing says that it may be recorded.
 
+When a marker is taken off, what changed in there while it was marked is missing, or all of it if it was marked from the
+start. So the recorder then takes a new snapshot, at most once a minute, for a page that takes markers off all the time.
+
 rrweb is still told to mask what is typed into fields, which `redact.ts` relies on, and to block what is marked,
 which saves it the work.
 
@@ -225,6 +228,10 @@ switches its theme with `href` or `disabled` would be replayed in the old one. A
 empty list, but not when it changes the list that is there. The recorder compares the list after every event, and
 assigns it to itself when it has changed. A new snapshot would do as well, but blocks the page for longer.
 
+**Web components that are moved.** The player makes a moved element anew. rrweb reports the constructed style sheets of a
+web component only when it is new to the page, so one that was moved would be played back without them. The recorder then
+assigns the list to itself, which rrweb reports.
+
 **Form resets.** A reset changes the fields without an `input` or a `change` event. rrweb also looks at a field
 again when a script sets its value, and `recordReset` sets that off for each field without changing it. A
 `<select>` is left out: its masked value matches none of its options, so it would turn blank.
@@ -330,7 +337,7 @@ up in its error tracking.
   script sets part by part. So it does for a `<link>` whose file the page's Content Security Policy does not let
   scripts fetch.
 - A style sheet pushed to the list of a shadow root or an iframe is recorded only once the page assigns that list, or
-  with the next snapshot.
+  with the next snapshot. When the page empties that list, only the next snapshot shows it.
 - A style sheet that a script switches off with `sheet.disabled`, or a `<style>` with `disabled`, is still shown,
   because no attribute changes. For a `<link>`, `disabled` is one, but not while its file is still loading.
 - An `@import` that is left to the player comes ahead of the files imported before it, so where its rules and theirs

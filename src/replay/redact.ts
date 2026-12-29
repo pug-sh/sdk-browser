@@ -138,8 +138,9 @@ export const createRedactor = (
   let around = SHOWN
   // For one event only: by the next, the page can have changed. Weak, or the last one would keep its page in memory.
   let levels = new WeakMap<Node, number>()
-  // The nodes that have adopted a constructed style sheet, by the number that rrweb gave it after the last snapshot.
-  const adopters = new Map<number | undefined, Map<number, CSSStyleSheet>>()
+  // The number that rrweb gave each constructed style sheet after the last snapshot, and the nodes that have adopted it.
+  let numbers = new WeakMap<CSSStyleSheet, number>()
+  const adopters = new Map<number | undefined, Set<number>>()
 
   const levelOf = (node: Node | null | undefined): number => {
     if (!node) {
@@ -309,6 +310,7 @@ export const createRedactor = (
       event.data.href = scrubUrl(event.data.href)
     } else if (event.type === EventType.FullSnapshot) {
       adopters.clear()
+      numbers = new WeakMap()
       cleanNode(event.data.node)
     } else if (event.type !== EventType.IncrementalSnapshot) {
       return undefined
@@ -358,7 +360,9 @@ export const createRedactor = (
       // Whether one still has it is asked of its list, because rrweb misses a splice().
       const isRecorded =
         id === undefined
-          ? [...(adopters.get(styleId) ?? [])].some(([node, sheet]) => isShown(node) && sheetsOf(node).includes(sheet))
+          ? [...(adopters.get(styleId) ?? [])].some(
+              node => isShown(node) && sheetsOf(node).some(sheet => numbers.get(sheet) === styleId),
+            )
           : isShown(id)
       if (!isRecorded) {
         adopters.delete(styleId) // so that the next to adopt it gets its rules as they are by then
@@ -378,7 +382,8 @@ export const createRedactor = (
           data.styles ??= []
           data.styles.push({ styleId, rules: rules.map(({ cssText: rule }, index) => ({ rule, index })) })
         }
-        adopters.set(styleId, (adopters.get(styleId) ?? new Map()).set(data.id, sheets[i]))
+        numbers.set(sheets[i], styleId)
+        adopters.set(styleId, (adopters.get(styleId) ?? new Set()).add(data.id))
       })
       base = baseOfSheet(data.id)
     } else if (UNREDACTED.has(event.data.source)) {
