@@ -91,6 +91,14 @@ const baseOfSheet = (id: number | undefined): string => {
   return file || baseOf(owner)
 }
 
+/** The constructed style sheets of a document, or of a web component. */
+const sheetsOf = (id: number): readonly CSSStyleSheet[] => {
+  const node = record.mirror.getNode(id) as Node
+  const isDocument = read(Node.prototype, 'nodeType', node) === 9 /* DOCUMENT_NODE */
+  const root = isDocument ? (node as Document) : read(Element.prototype, 'shadowRoot', node)
+  return root?.adoptedStyleSheets ?? []
+}
+
 const ownLevel = (node: Node): number => {
   const type = read(Node.prototype, 'nodeType', node)
   if (type === 9 /* DOCUMENT_NODE */) {
@@ -131,7 +139,7 @@ export const createRedactor = (
   // For one event only: by the next, the page can have changed. Weak, or the last one would keep its page in memory.
   let levels = new WeakMap<Node, number>()
   // The nodes that have adopted a constructed style sheet, by the number that rrweb gave it after the last snapshot.
-  const adopters = new Map<number | undefined, Set<number>>()
+  const adopters = new Map<number | undefined, Map<number, CSSStyleSheet>>()
 
   const levelOf = (node: Node | null | undefined): number => {
     if (!node) {
@@ -347,8 +355,12 @@ export const createRedactor = (
       event.data.source === IncrementalSource.StyleDeclaration
     ) {
       const { id, styleId } = event.data
-      const nodes = id === undefined ? adopters.get(styleId) : [id]
-      if (![...(nodes ?? [])].some(isShown)) {
+      // Whether one still has it is asked of its list, because rrweb misses a splice().
+      const isRecorded =
+        id === undefined
+          ? [...(adopters.get(styleId) ?? [])].some(([node, sheet]) => isShown(node) && sheetsOf(node).includes(sheet))
+          : isShown(id)
+      if (!isRecorded) {
         adopters.delete(styleId) // so that the next to adopt it gets its rules as they are by then
         return undefined
       }
@@ -358,17 +370,15 @@ export const createRedactor = (
       if (!isShown(data.id)) {
         return undefined
       }
-      const node = record.mirror.getNode(data.id) as Node
-      const isDocument = read(Node.prototype, 'nodeType', node) === 9 /* DOCUMENT_NODE */
-      const root = isDocument ? (node as Document) : read(Element.prototype, 'shadowRoot', node)
+      const sheets = sheetsOf(data.id)
       data.styleIds.forEach((styleId, i) => {
         // rrweb gives the rules only once, which can have been for a node that is left out.
         if (!adopters.has(styleId) && !data.styles?.some(style => style.styleId === styleId)) {
-          const rules = rulesOf(root?.adoptedStyleSheets[i] ?? null)
+          const rules = rulesOf(sheets[i] ?? null)
           data.styles ??= []
           data.styles.push({ styleId, rules: rules.map(({ cssText: rule }, index) => ({ rule, index })) })
         }
-        adopters.set(styleId, (adopters.get(styleId) ?? new Set()).add(data.id))
+        adopters.set(styleId, (adopters.get(styleId) ?? new Map()).set(data.id, sheets[i]))
       })
       base = baseOfSheet(data.id)
     } else if (UNREDACTED.has(event.data.source)) {

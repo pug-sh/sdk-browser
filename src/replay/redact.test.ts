@@ -424,6 +424,14 @@ describe('createRedactor', () => {
       ['url( "a.png" )', 'url( "https://a.test/css/a.png" )'],
       ['url(" a.png")', 'url("https://a.test/css/a.png")'],
       ['url(" https://b.test/a.png")', 'url("https://b.test/a.png")'],
+      [
+        'image-set(url("/a.png") 1x, url(/b.png) 2x, "/c.png" 3x)',
+        'image-set(url("https://a.test/a.png") 1x, url(https://a.test/b.png) 2x, "https://a.test/c.png" 3x)',
+      ],
+      [
+        'image-set(/* ; */ "/a.png" type("/png") 1x, "data:image/gif;base64,AA==" 2x, /* c */ "/b.png" 3x)',
+        'image-set(/* ; */ "https://a.test/a.png" type("/png") 1x, "data:image/gif;base64,AA==" 2x, /* c */ "https://a.test/b.png" 3x)',
+      ],
     ])('goes by the file of a <link>, as in %s', (written, recorded) => {
       expect(redactRule(`i{background:${written}}`, 'https://a.test/css/app.css')).toBe(`i{background:${recorded}}`)
     })
@@ -436,12 +444,14 @@ describe('createRedactor', () => {
       )
     })
 
-    it('is found at the start of a long style sheet', () => {
+    it('is found at the start of a long style sheet, a comment ahead of it or not', () => {
       const rest = 'i{color:red}'.repeat(99)
 
-      expect(redactRule(`@import "a.css";${rest}`, 'https://a.test/css/app.css')).toBe(
-        `@import "https://a.test/css/a.css";${rest}`,
-      )
+      for (const space of [' ', '/* a */ /* b */']) {
+        expect(redactRule(`@import${space}"a.css";${rest}`, 'https://a.test/css/app.css')).toBe(
+          `@import${space}"https://a.test/css/a.css";${rest}`,
+        )
+      }
     })
 
     it('does not let the base end the url() early', () => {
@@ -483,6 +493,7 @@ describe('createRedactor', () => {
       'i{background:image-set("https://b.test/a.png" type("image/png"))}',
       'i{background:image-set("https://b.test/a.png" 1x);font-family:a,"b"}',
       'i{background:image-set("https://b.test/a.png" 1x)}b{font-family:a,"b"}',
+      '@import "https://b.test/a.css";i{content:"/a.png"}',
       String.raw`i{background:url(https\:\/\/b.test\/a.png)}`,
       String.raw`.bg-\[url\(\'\/a\.png\'\)\]{color:red}`,
     ])('is not seen in %s', css => {
@@ -667,7 +678,8 @@ describe('createRedactor', () => {
       async maskAllText => {
         const media = `<img src="https://e.com/SECRET.jpg" srcset="/SECRET.png 2x"><video poster="/SECRET.png"></video>
           <i style="width: 1em; background: url(/SECRET.png)"></i><i style="background: url('/SECRET.png')"></i>
-          <i style="background: image-set('/SECRET.png' 1x, '/SECRET.png' 2x)"></i>`
+          <i style="background: image-set('/SECRET.png' 1x, '/SECRET.png' 2x)"></i>
+          <i style='background: image-set(/* ; */ "/SECRET.png" 1x, "data:image/gif;base64,AA==" 2x, "/SECRET.png" 3x)'></i>`
         const json = await recordPage(`<img src="https://e.com/shown.jpg"><div contenteditable>${media}</div>`, {
           maskAllText,
           change: () => find('div').insertAdjacentHTML('beforeend', media),
@@ -907,6 +919,42 @@ describe('createRedactor', () => {
         })
 
         expect(cssOf(json)).toEqual(['.a { color: red; }'])
+      })
+
+      it.each<[string, (root: ShadowRoot) => void]>([
+        [
+          'another list',
+          root => {
+            root.adoptedStyleSheets = [root.adoptedStyleSheets[0]]
+          },
+        ],
+        ['splice()', root => root.adoptedStyleSheets.splice(1)],
+      ])('once those that are recorded have dropped it with %s', async (_name, drop) => {
+        document.body.innerHTML = '<x-frame><x-card></x-card></x-frame><x-card id="shown"></x-card>'
+        render(find('x-frame'), '<div data-pug-no-capture><slot></slot></div>')
+        const inside = render(find('x-card'), '<b>a</b>')
+        const outside = render(find('#shown'), '<b>a</b>')
+        const sheet = sheetOf('.a { color: red }')
+        inside.adoptedStyleSheets = [sheet]
+        outside.adoptedStyleSheets = [sheetOf('.own { color: red }'), sheet]
+        const json = await recordPage(null, {
+          change: () => {
+            sheet.insertRule('.b { color: red }')
+            drop(outside)
+            sheet.insertRule('.c::before { content: "SECRET-inserted" }')
+            sheet.replaceSync('.d { color: red }')
+            outside.adoptedStyleSheets = [sheet]
+            sheet.insertRule('.e { color: red }')
+          },
+        })
+
+        expect(cssOf(json)).toEqual([
+          '.own { color: red; }',
+          '.a { color: red; }',
+          '.b { color: red }',
+          '.d { color: red; }',
+          '.e { color: red }',
+        ])
       })
 
       it('only once all that have it are marked', async () => {

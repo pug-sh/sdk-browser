@@ -5,20 +5,41 @@
 const CSS_URL =
   /\\[^]|\/\*[^]*?\*\/|(url\(\s*)?("[^"\\\n]*(?:\\[^][^"\\\n]*)*|'[^'\\\n]*(?:\\[^][^'\\\n]*)*)(["']?)|(url\(\s*)([^\\)]*(?:\\[^][^\\)]*)*)/gi
 
-// What comes before a string that is an address. No other string in an image-set() follows a comma.
-const BEFORE_ADDRESS = /(?:@import|image-set\((?:[^{};]*,)?)\s*$/i
+// Where a string is an address, or stops being one.
+const SCOPE = /@import|image-set\(|[(){};]/gi
 
 /** Strings outside a url() too, since @import and image-set() take an address as one. `isAddress` says if it is. */
-export const mapCssUrls = (css: string, map: (url: string, isAddress: () => boolean) => string): string =>
-  css.replace(CSS_URL, (token, open = '', quoted?: string, close = '', bareOpen?: string, bare = '', at = 0) => {
-    // No further back, or the time it takes grows with the square of the style sheet's length.
-    const isAddress = () => open !== '' || BEFORE_ADDRESS.test(css.slice(Math.max(0, at - 999), at))
-    return quoted
-      ? open + quoted[0] + map(quoted.slice(1), isAddress) + close
+export const mapCssUrls = (css: string, map: (url: string, isAddress: () => boolean) => string): string => {
+  const scopes: boolean[] = [] // for each open bracket or @import: is a string directly in it an address?
+  let between = '' // the CSS between the tokens that isInScope has not read yet
+  let end = 0
+  const isInScope = (): boolean => {
+    for (const [mark] of between.matchAll(SCOPE)) {
+      if (mark === ')') {
+        scopes.pop()
+      } else if (mark === '(' || mark.length > 1) {
+        scopes.push(mark !== '(')
+      } else {
+        scopes.length = 0
+      }
+    }
+    between = ''
+    return scopes[scopes.length - 1] === true
+  }
+  return css.replace(CSS_URL, (token, open = '', quoted?: string, close = '', bareOpen?: string, bare = '', at = 0) => {
+    between += css.slice(end, at)
+    end = at + token.length
+    const mapped = quoted
+      ? open + quoted[0] + map(quoted.slice(1), () => open !== '' || isInScope()) + close
       : bareOpen
         ? bareOpen + map(bare, () => true)
         : token
+    if (open || bareOpen) {
+      between += '(' // the token ends ahead of its `)`
+    }
+    return mapped
   })
+}
 
 /**
  * What `url`, as it is written, lacks to be a full address. Put before it, that leaves any escapes in it alone.
