@@ -1,4 +1,7 @@
 import { randomBytes } from 'node:crypto'
+import { stat } from 'node:fs/promises'
+import { setFlagsFromString } from 'node:v8'
+import { runInNewContext } from 'node:vm'
 import { gunzipSync } from 'node:zlib'
 import { fromBinary } from '@bufbuild/protobuf'
 import { timestampMs } from '@bufbuild/protobuf/wkt'
@@ -776,6 +779,27 @@ describe('startRecording', () => {
         .map(({ text }) => text)
         .join(),
     ).not.toContain('SECRET')
+  })
+
+  it('lets go of the style sheets of the page once it has stopped', async () => {
+    setFlagsFromString('--expose-gc')
+    const collectGarbage = runInNewContext('gc') as () => void
+    const adopt = () => {
+      const sheet = new CSSStyleSheet()
+      sheet.replaceSync('.a { color: red }')
+      document.adoptedStyleSheets = [sheet]
+      return new WeakRef(sheet)
+    }
+    const sheet = adopt()
+    start()
+    await advance()
+    expect(chunks()[0].text).toContain('.a { color: red; }')
+    recorder?.stop(false)
+    document.adoptedStyleSheets = []
+    await stat('.') // a WeakRef keeps its target until the running task ends, and the timers are fake
+    collectGarbage()
+
+    expect(sheet.deref()).toBeUndefined()
   })
 
   it('reports the style sheets of a web component again once it was moved, but not those of a new one twice', async () => {

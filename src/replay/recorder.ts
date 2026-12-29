@@ -151,7 +151,9 @@ export const startRecording = (host: ReplayHost): Recorder => {
     if (!discard) {
       leave()
     }
-    record.mirror.reset() // holds every element of the page, which can stay open for days
+    // A stopped recorder is kept, and the page can stay open for days.
+    record.mirror.reset()
+    adopted = []
   }
 
   const giveUp = (reason: unknown, isOrdinary = false): void => {
