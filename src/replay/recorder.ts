@@ -3,7 +3,7 @@ import { uuidv7 } from 'uuidv7'
 import type { RecordingTrigger } from '../gen/common/v1/recording_pb.js'
 import type { log } from '../logger.js'
 import { type ChunkMessage, encodeChunk } from './encode.js'
-import { createRedactor, dropInlineFiles, MARKED, type RedactedJson } from './redact.js'
+import { createRedactor, documentSheets, dropInlineFiles, MARKED, type RedactedJson, shadowRootOf } from './redact.js'
 import { createUploadQueue } from './upload-queue.js'
 import { EventType, gzipSync, IncrementalSource, record, strToU8 } from './vendor.js'
 
@@ -140,11 +140,11 @@ export const startRecording = (host: ReplayHost): Recorder => {
       return
     }
     stopped = true
-    document.removeEventListener('visibilitychange', onVisibilityChange)
-    window.removeEventListener('pagehide', leave)
-    document.removeEventListener('DOMContentLoaded', start)
     try {
       stopRrweb?.()
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+      window.removeEventListener('pagehide', leave)
+      document.removeEventListener('DOMContentLoaded', start)
     } catch (err) {
       host.log.warn('Session replay could not detach from the page:', err)
     }
@@ -272,11 +272,11 @@ export const startRecording = (host: ReplayHost): Recorder => {
     queue.flush()
   }
 
-  const onVisibilityChange = (): void => {
+  const onVisibilityChange = guarded((): void => {
     if (document.visibilityState === 'hidden') {
       leave()
     }
-  }
+  })
 
   // Moves on to the session events now carry. A new one gets its own stream.
   const follow = (): RecordedSession | null => {
@@ -408,7 +408,7 @@ export const startRecording = (host: ReplayHost): Recorder => {
     if (stopped || needsSnapshot) {
       return
     }
-    const sheets = Array.from(document.adoptedStyleSheets ?? [])
+    const sheets = Array.from(documentSheets(document))
     if (sheets.length === adopted.length && sheets.every((sheet, i) => sheet === adopted[i])) {
       return
     }
@@ -437,7 +437,8 @@ export const startRecording = (host: ReplayHost): Recorder => {
       return
     }
     for (const { node } of event.data.adds) {
-      const root = (record.mirror.getNode(node.id) as Element | null)?.shadowRoot
+      const el = 'isShadowHost' in node && record.mirror.getNode(node.id)
+      const root = el && shadowRootOf(el)
       // rrweb has put this property on those it knows, and reports what is assigned to it.
       if (root && Object.prototype.hasOwnProperty.call(root, 'adoptedStyleSheets')) {
         root.adoptedStyleSheets = [...root.adoptedStyleSheets]
@@ -467,8 +468,9 @@ export const startRecording = (host: ReplayHost): Recorder => {
       blockSelector: BLOCKED,
       slimDOMOptions: SLIM_DOM,
       errorHandler: err => {
-        // Not running yet: record() would go on without the observers it had still to install.
-        if (!stopRrweb) {
+        // Not running yet: record() would go on without the observers it had still to install. It leaves behind those
+        // it had, whose errors are not the page's either.
+        if (!stopRrweb && !stopped) {
           return false
         }
         // From the page's own insertRule() or the like, which rrweb wraps: the page's to catch. Told by its tag,

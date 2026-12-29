@@ -77,7 +77,8 @@ const UNREDACTED: ReadonlySet<IncrementalSource> = new Set([
 
 const mask = (text: string): string => text.replace(/\S/g, '*')
 
-// Read off the built-in prototypes: a form's field or a web component's own property can be named like any of these.
+// Read off the built-in prototypes: a form's field, a web component's own property or an element on the page can be named
+// like any of these.
 const read = <T extends Node, K extends keyof T>(prototype: T, key: K, node: Node): T[K] =>
   Reflect.get(prototype, key, node)
 
@@ -91,12 +92,16 @@ const baseOfSheet = (id: number | undefined): string => {
   return file || baseOf(owner)
 }
 
-/** The constructed style sheets of a document, or of a web component. */
+export const shadowRootOf = (el: Node): ShadowRoot | null => read(Element.prototype, 'shadowRoot', el)
+
+export const documentSheets = (doc: Node): readonly CSSStyleSheet[] =>
+  read(Document.prototype, 'adoptedStyleSheets', doc) ?? []
+
+/** The constructed style sheets of a document, or of a web component. None where the page hides them. */
 const sheetsOf = (id: number): readonly CSSStyleSheet[] => {
   const node = record.mirror.getNode(id) as Node
   const isDocument = read(Node.prototype, 'nodeType', node) === 9 /* DOCUMENT_NODE */
-  const root = isDocument ? (node as Document) : read(Element.prototype, 'shadowRoot', node)
-  return root?.adoptedStyleSheets ?? []
+  return isDocument ? documentSheets(node) : (shadowRootOf(node)?.adoptedStyleSheets ?? [])
 }
 
 const ownLevel = (node: Node): number => {
@@ -245,7 +250,7 @@ export const createRedactor = (
     if (tag === 'link') {
       const link = el as HTMLLinkElement
       // Without the title: of style sheets that have one, the player shows only those named like the first.
-      followLink(link, css => onCssLoad(link, css, { title: '' }))
+      followLink(link, css => onCssLoad(link, css, { title: '' }), onCssFail)
     }
   }
 
@@ -382,7 +387,9 @@ export const createRedactor = (
           data.styles ??= []
           data.styles.push({ styleId, rules: rules.map(({ cssText: rule }, index) => ({ rule, index })) })
         }
-        numbers.set(sheets[i], styleId)
+        if (sheets[i]) {
+          numbers.set(sheets[i], styleId)
+        }
         adopters.set(styleId, (adopters.get(styleId) ?? new Set()).add(data.id))
       })
       base = baseOfSheet(data.id)

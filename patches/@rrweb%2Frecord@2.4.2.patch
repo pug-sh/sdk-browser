@@ -1,0 +1,24 @@
+diff --git a/dist/record.js b/dist/record.js
+index 1fd916cfaa410ea1d1f7226c3400148e85156968..735c0fea3a004637a3b210df2fc2c8eefa1769bb 100644
+--- a/dist/record.js
++++ b/dist/record.js
+@@ -1219,8 +1219,9 @@ function on(type, fn, target = document) {
+ 		capture: true,
+ 		passive: true
+ 	};
+-	target.addEventListener(type, fn, options);
+-	return () => target.removeEventListener(type, fn, options);
++	const handler = callbackWrapper(fn);
++	target.addEventListener(type, handler, options);
++	return () => target.removeEventListener(type, handler, options);
+ }
+ var DEPARTED_MIRROR_ACCESS_WARNING = "Please stop import mirror directly. Instead of that,\r\nnow you can use replayer.getMirror() to access the mirror instance of a replayer,\r\nor you can use record.mirror to access the mirror instance during recording.";
+ /** @deprecated */
+@@ -3817,7 +3818,6 @@ function record(options = {}) {
+ 			shadowDomManager.reset();
+ 			canvasManager.reset();
+ 			recording = false;
+-			unregisterErrorHandler();
+ 		};
+ 	} catch (error) {
+ 		console.warn(error);

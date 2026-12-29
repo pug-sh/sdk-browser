@@ -385,6 +385,17 @@ describe('restoreCss', () => {
       expect(fetchFile).toHaveBeenCalledOnce()
     })
 
+    it('tells of what fails once the file is there', async () => {
+      fetchFile.mockResolvedValue(new Response(HERO))
+      const { link, css } = file(HERO)
+      restore(css, link, () => {
+        throw new Error('boom')
+      })
+      await settle()
+
+      expect(onFail).toHaveBeenCalledExactlyOnceWith(new Error('boom'))
+    })
+
     it('restores them in what readLink() reads out too', async () => {
       fetchFile.mockResolvedValue(new Response(HERO))
       const { link } = file(HERO)
@@ -450,7 +461,7 @@ describe('followLink', () => {
   })
 
   it.each([0, 3000, 25_000])('reports another file once, also one that takes %i ms to load', ms => {
-    followLink(link, onChange)
+    followLink(link, onChange, onFail)
     vi.advanceTimersByTime(ms)
     expect(onChange).not.toHaveBeenCalled()
     show(DARK)
@@ -463,7 +474,7 @@ describe('followLink', () => {
   it('waits until the page is done switching', () => {
     for (let i = 0; i < 20; i++) {
       show(`.a${i} { color: blue; }`)
-      followLink(link, onChange)
+      followLink(link, onChange, onFail)
       vi.advanceTimersByTime(60)
     }
     expect(onChange).not.toHaveBeenCalled()
@@ -472,8 +483,21 @@ describe('followLink', () => {
     expect(onChange).toHaveBeenCalledExactlyOnceWith('.a19 { color: blue; }')
   })
 
+  it('tells of a <link> that it cannot read', () => {
+    followLink(link, onChange, onFail)
+    Object.defineProperty(link, 'sheet', {
+      get: () => {
+        throw new Error('boom')
+      },
+    })
+    vi.advanceTimersByTime(100)
+
+    expect(onFail).toHaveBeenCalledExactlyOnceWith(new Error('boom'))
+    expect(onChange).not.toHaveBeenCalled()
+  })
+
   it('leaves out a <link> whose CSS was not recorded, which the player loads by itself', () => {
-    followLink(file(DARK).link, onChange)
+    followLink(file(DARK).link, onChange, onFail)
 
     expect(vi.getTimerCount()).toBe(0)
   })

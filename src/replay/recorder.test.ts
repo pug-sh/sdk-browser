@@ -529,6 +529,22 @@ describe('startRecording', () => {
       expect(CSSStyleSheet.prototype.insertRule).toBe(insertRule)
     })
 
+    it('does so, and says what is left behind, when it cannot remove its own listener', () => {
+      const { insertRule } = CSSStyleSheet.prototype
+      const { removeEventListener } = document
+      vi.spyOn(document, 'removeEventListener').mockImplementation((type, ...rest) => {
+        removeEventListener.call(document, type, ...rest)
+        if (type === 'visibilitychange') {
+          throw new TypeError('an element has that name')
+        }
+      })
+      start()
+      recorder?.stop(true)
+
+      expect(CSSStyleSheet.prototype.insertRule).toBe(insertRule)
+      expect(log.warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('detach'), expect.any(TypeError))
+    })
+
     it('never starts on a page that was still loading', async () => {
       vi.spyOn(document, 'readyState', 'get').mockReturnValue('loading')
       start()
@@ -612,6 +628,17 @@ describe('startRecording', () => {
 
       expect(upload).not.toHaveBeenCalled()
       expect(log.warn).toHaveBeenCalledExactlyOnceWith(expect.any(String), new Error('boom'))
+    })
+
+    it('does so without an error of the page as the visitor leaves', async () => {
+      start()
+      await advance()
+      vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => {
+        throw new Error('boom')
+      })
+      document.dispatchEvent(new Event('visibilitychange'))
+
+      expect(log.warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('stopped'), new Error('boom'))
     })
 
     it('lets go of a page whose first snapshot it cannot redact', () => {
@@ -744,6 +771,74 @@ describe('startRecording', () => {
       expect(snapshots()).toBe(3)
       expect(log.warn).not.toHaveBeenCalled()
     })
+
+    // By the patch in patches/, without which rrweb leaves these two to the page.
+    it('are not followed by an error of rrweb in the listener for a click', async () => {
+      start()
+      await advance()
+      Object.defineProperty(document.querySelector('button'), 'matches', { value: 'a field of that name' })
+      await click()
+
+      expect(log.debug).toHaveBeenLastCalledWith(expect.stringContaining('missed a change'), expect.any(TypeError))
+    })
+
+    it('are not followed by an error of rrweb in what it puts off until after a stop', async () => {
+      start()
+      await advance()
+      const button = document.querySelector('button') as HTMLElement
+      button.dispatchEvent(new Event('scroll', { bubbles: true }))
+      button.dispatchEvent(new Event('scroll', { bubbles: true }))
+      Object.defineProperty(button, 'matches', { value: 'a field of that name' })
+      recorder?.stop(false)
+      await advance(1000)
+
+      expect(log.debug).toHaveBeenLastCalledWith(expect.stringContaining('missed a change'), expect.any(TypeError))
+    })
+  })
+
+  it.each<[string, (sheet: CSSStyleSheet, host: Element, root: ShadowRoot) => void]>([
+    [
+      'hides its shadow roots',
+      (_sheet, _host, root) => {
+        vi.spyOn(Element.prototype, 'shadowRoot', 'get').mockReturnValue(null)
+        root.adoptedStyleSheets = [new CSSStyleSheet()]
+      },
+    ],
+    [
+      'has an element named adoptedStyleSheets',
+      sheet => {
+        Object.defineProperty(document, 'adoptedStyleSheets', { value: document.body, configurable: true })
+        sheet.insertRule('.b { color: red }')
+      },
+    ],
+    [
+      'moves a web component whose shadowRoot fails',
+      (_sheet, host) => {
+        Object.defineProperty(host, 'shadowRoot', {
+          get: () => {
+            throw new Error('of the page')
+          },
+        })
+        document.body.prepend(host)
+      },
+    ],
+  ])('goes on with a page that %s', async (_name, act) => {
+    const host = document.body.appendChild(document.createElement('x-host'))
+    const root = host.attachShadow({ mode: 'open' })
+    const sheet = new CSSStyleSheet()
+    document.adoptedStyleSheets = [sheet]
+    start()
+    await advance()
+    act(sheet, host, root)
+    await advance()
+    await changePage('after')
+    await hidePage()
+    recorder?.stop(true)
+    Reflect.deleteProperty(document, 'adoptedStyleSheets')
+    document.adoptedStyleSheets = []
+
+    expect(log.warn).not.toHaveBeenCalled()
+    expect(chunks().at(-1)?.text).toContain('after')
   })
 
   it('shows a place in full once its marker is taken off, once a minute at most', async () => {

@@ -311,10 +311,15 @@ snapshot, at most once a minute, since a snapshot blocks the page for a moment a
 with every change. When rrweb fails at the first snapshot, it logs that and returns nothing, and the recorder
 gives up, because nothing plays without one.
 
-Some of it cannot be helped from outside rrweb. When its code fails inside a wrapped `insertRule`, the page's
-rule is not applied, and an error of the page's own that is not a `DOMException` is swallowed there. A click on
-a form with a field named `matches` ends in an uncaught error of rrweb's, which does the page no harm but shows
-up in its error tracking.
+rrweb leaves out of this the listeners for clicks, focus and touches. Its first step there is to call `matches()` on
+the element, which is something else on a form with a field of that name or a web component with such a property,
+and each click ended in an uncaught error in the page's error tracking. The patch in `patches/` has every
+listener that rrweb adds go through the wrapper that it has for the others. It also lets that wrapper keep our
+error handler after a stop, because scrolling and mouse moves can still have a delayed call waiting then.
+
+Some of it still cannot be helped from outside rrweb. When its code fails inside a wrapped `insertRule`, the page's
+rule is not applied, and an error of the page's own that is not a `DOMException` is swallowed there. A web component
+whose own `tagName`, `attributes` or `childNodes` is not what every element has ends the recording.
 
 ## Known limits
 

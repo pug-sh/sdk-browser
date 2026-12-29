@@ -207,6 +207,8 @@ and `'granted'` consent.
   of every module. It must import nothing stateful of the SDK's, and gets that through `ReplayHost` instead.
 - rrweb and fflate are `devDependencies`, imported only by `replay/vendor.ts`, which the build bundles in
   place. The build fails if `dist/` imports anything that is not in `dependencies`.
+- rrweb is patched (`patches/`), so that no error of its listeners reaches the page. The patch is tied to the version:
+  after an upgrade, make it again with `bun patch @rrweb/record`. A test in `recorder.test.ts` fails without it.
 - Every recorded event passes `replay/redact.ts`, which goes from each node out through slots, shadow roots and
   frames, and hides a node it cannot place. Two things are left to rrweb: `maskAllInputs` masks what is typed
   into fields, and `BLOCKED` in `recorder.ts` leaves out hidden and file inputs and `<noscript>`.

@@ -235,14 +235,23 @@ const timers = new WeakMap<Node, ReturnType<typeof setTimeout>>()
  * Calls `onChange` with the CSS of a `<link>` once it shows another sheet than was recorded. Looks for about a minute
  * from the last call, because Chrome 131, for one, has no event for the second file that a `<link>` loads.
  */
-export const followLink = (link: HTMLLinkElement, onChange: (css: string) => void, delay = 100): void => {
+export const followLink = (
+  link: HTMLLinkElement,
+  onChange: (css: string) => void,
+  onFail: (err: unknown) => void,
+  delay = 100,
+): void => {
   clearTimeout(timers.get(link))
   if (recorded.has(link) && delay < 30_000) {
     const look = (): void => {
-      followLink(link, onChange, delay * 2)
-      if (link.sheet !== recorded.get(link)) {
-        recorded.set(link, link.sheet)
-        onChange(readLink(link))
+      try {
+        followLink(link, onChange, onFail, delay * 2)
+        if (link.sheet !== recorded.get(link)) {
+          recorded.set(link, link.sheet)
+          onChange(readLink(link))
+        }
+      } catch (err) {
+        onFail(err)
       }
     }
     timers.set(link, setTimeout(look, delay))
@@ -283,12 +292,14 @@ export const restoreCss = (
       restored = readOut(sheet, owner, files).join('')
     }
     if (files.size > 0) {
-      void Promise.all(Array.from(files, file => loadLosses(file, onFail))).then(found => {
-        // Meanwhile, the page can have given a <link> another file.
-        if (found.includes(true) && owner.sheet === sheet) {
-          onLoad(restoreCss(css, owner, onLoad, onFail))
-        }
-      })
+      Promise.all(Array.from(files, file => loadLosses(file, onFail)))
+        .then(found => {
+          // Meanwhile, the page can have given a <link> another file.
+          if (found.includes(true) && owner.sheet === sheet) {
+            onLoad(restoreCss(css, owner, onLoad, onFail))
+          }
+        })
+        .catch(onFail)
     }
     return restored
   } catch (err) {
