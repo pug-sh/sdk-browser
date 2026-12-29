@@ -63,6 +63,20 @@ describe('setupFormTracking', () => {
     expect(action).not.toContain('s3cr3t')
   })
 
+  it('leaves out of the action the name and password that the page was opened with', () => {
+    document.head.innerHTML = '<base href="https://NAME:PASSWORD@a.test/shop/">'
+    const track = vi.fn()
+    cleanup = setupFormTracking(track)
+    const { form } = buildForm()
+    form.setAttribute('action', 'pay')
+    expect(form.action).toContain('NAME:PASSWORD')
+
+    form.dispatchEvent(new Event('submit', { bubbles: true }))
+    document.head.replaceChildren()
+
+    expect(track).toHaveBeenCalledWith('form_submit', expect.objectContaining({ action: 'https://a.test/shop/pay' }))
+  })
+
   it('sends an empty action when a control named "action" shadows the form attribute', () => {
     // In browsers a control named "action" shadows the IDL attribute (HTMLFormElement is
     // [LegacyOverrideBuiltIns]) — the standard WordPress admin-ajax shape — so form.action is the

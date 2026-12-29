@@ -381,6 +381,8 @@ Pass `redactUrlParams` an array to replace the list (matched case-insensitively 
 init('your-project-id', { apiKey: 'your-api-key', redactUrlParams: ['token', 'orderId'] })
 ```
 
+The name and password of a page opened as `https://name:password@app.example.com` are left out in any case.
+
 This is a floor, not a full masking solution: it cannot know that `/orders/8817` is an order ID, and it does not look for the path's own params (`/reset;token=...`) or inside a JSON or base64 value. Use `beforeSend` for those.
 
 #### Element text is the element's own text

@@ -179,7 +179,7 @@ export interface InitOptions {
    * sent. The README has the full list. Pass an array to replace it (matched case-insensitively by
    * exact name), or `false` to disable redaction and capture URLs verbatim. An empty array warns and
    * keeps the default list, because it would otherwise disable redaction exactly like `false`, but
-   * silently.
+   * silently. The name and password of a page opened as `https://name:password@…` are left out in any case.
    *
    * Applied before `beforeSend`, so a hook can still mask more.
    */

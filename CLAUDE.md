@@ -255,7 +255,8 @@ Queue storages share a two-phase lock/commit/rollback protocol. `lock(n)` reserv
 - `identity` is the `EventIdentity` union; "cookieless with ids" is unrepresentable.
 - `beforeSend` is the single privacy hook; it replaced `sanitizeUrl`, which was removed not deprecated.
 - `$url`/`$referrer`, the query `$utm*` is read from (here) and `form.action` (in `form.ts`) pass
-  through `scrubUrl` **before** the hook.
+  through `scrubUrl` **before** the hook. An address read off an element, as `form.action` is, goes through
+  `scrubResolvedUrl`, which also takes out the name and password that the page was opened with.
 - `$pageTitle` is sent on `page_view` only.
 - `sessionId`/`distinctId` are top-level `Event` fields, not properties, and are not exposed to the
   hook.
@@ -273,8 +274,8 @@ and diagnostics (`validateAutoCapture`, called from `setDesired` only) are split
 constraint drives several placement decisions.
 
 `makeStorageKey`, `isCaptureSuppressed`, `isElement`, `getSafeElementText`, `scrubUrl` /
-`configureUrlRedaction`, `encodeStored` / `decodeStored` (the retention envelope + `StoredEnvelope`
-brand), `DEFAULT_MAX_AGE_DAYS`, `SECONDS_PER_DAY`, `safeStringify`, `isStorageAvailable`,
+`scrubResolvedUrl` / `configureUrlRedaction`, `encodeStored` / `decodeStored` (the retention envelope +
+`StoredEnvelope` brand), `DEFAULT_MAX_AGE_DAYS`, `SECONDS_PER_DAY`, `safeStringify`, `isStorageAvailable`,
 `isAutomatedBrowser`.
 
 `isElement` checks `nodeType`, not `instanceof Element`, which rejects an element from another realm,

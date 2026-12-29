@@ -1,5 +1,5 @@
 import type { TrackFn, WellKnownEventName } from '../track.js'
-import { scrubUrl } from '../utils.js'
+import { scrubResolvedUrl } from '../utils.js'
 
 const eventFormStart = 'form_start' satisfies WellKnownEventName
 const eventFormSubmit = 'form_submit' satisfies WellKnownEventName
@@ -43,7 +43,7 @@ export const setupFormTracking = (track: TrackFn) => {
     // '' rather than the shadowing element — serialized, it reads as data.
     const action = form.action
     track(eventFormSubmit, {
-      action: typeof action === 'string' ? scrubUrl(action) : '',
+      action: typeof action === 'string' ? scrubResolvedUrl(action) : '',
       ...formIdentity(form),
     })
   }
