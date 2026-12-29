@@ -126,7 +126,7 @@ A single nullable module-scoped `state` object enforces single initialization.
 - `init()` creates the consent controller **before** `configureProfile`, so the latter's expiry
   refresh can be gated.
 - Consent effects run **before** auto-capture reconciles, matching `init()`'s order.
-- `track()` and `identify()` **must never throw**; see Design Invariants below.
+- No public function **may ever throw**, `init()` included; see Design Invariants below.
 - The public booleans (`reset`, `setTrackingConsent`, `optInTracking`, `optOutTracking`) mean "did it
   fully land", and after `init()` false never means "nothing happened", with one exception, the
   automation bail above, where `init()` returns having deliberately built nothing.
@@ -439,6 +439,12 @@ All three artifacts are drift-guarded by `make check-codegen`, CI, and `well-kno
 
 ## Design Invariants
 
+- **The SDK must never throw into the page**, whatever it is passed and whatever the page looks like: an error of
+  ours would break the host application, or turn up as its own in its error tracking. What the browser or the
+  page calls (listeners, timers, public functions) goes through `safely()` in `src/safely.ts`, which logs the first
+  error, or has a try/catch of its own. The recorder has its own `guarded`. An error that the page's own call
+  causes, such as a `pushState()` that the browser refuses, is passed on. `never-throws.test.ts` calls every
+  export with odd arguments.
 - **`track()` must never throw.** Centralized try/catch, transport errors caught via `.catch()`.
   Trackers call it from monkey-patched `history.pushState`/`replaceState`, so an exception would break
   the host application. Callers may rely on this.

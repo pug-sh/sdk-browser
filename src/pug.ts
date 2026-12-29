@@ -21,6 +21,7 @@ import {
   resolveDistinctId,
 } from './profile.js'
 import { ONE_SHOT_TIMEOUT_MS, unaryCall } from './rpc.js'
+import { safely } from './safely.js'
 import {
   clearSession,
   configureSession,
@@ -321,18 +322,20 @@ const reportInitFailure = (what: string, err: unknown): void => {
   log.warn(`Failed to ${what}:`, err)
 }
 
-export const init = (projectId: string, options: InitOptions) => {
+export const init = safely('init()', (projectId: string, options: InitOptions): void => {
   if (typeof window === 'undefined') {
     log.warn('init() called in a non-browser environment, skipping.')
     return
   }
 
   if (!projectId || typeof projectId !== 'string') {
-    throw new Error('[Pug SDK] projectId is required and must be a non-empty string')
+    log.error('init() requires a non-empty projectId string. Nothing is tracked.')
+    return
   }
 
-  if (!options.apiKey || typeof options.apiKey !== 'string') {
-    throw new Error('[Pug SDK] apiKey is required and must be a non-empty string')
+  if (!options?.apiKey || typeof options.apiKey !== 'string') {
+    log.error('init() requires a non-empty apiKey string. Nothing is tracked.')
+    return
   }
 
   if (state) {
@@ -499,9 +502,9 @@ export const init = (projectId: string, options: InitOptions) => {
   state.autoCapture.setDesired(options.autoCapture)
 
   log.debug('Initialized.')
-}
+})
 
-export const setAutoCapture = (autoCapture: AutoCaptureConfig): void => {
+export const setAutoCapture = safely('setAutoCapture()', (autoCapture: AutoCaptureConfig): void => {
   if (!state) {
     reportNoState('setAutoCapture', 'setAutoCapture() called before init().')
     return
@@ -513,7 +516,7 @@ export const setAutoCapture = (autoCapture: AutoCaptureConfig): void => {
   if (!state.trackingConsent.isTracking()) {
     log.debug('setAutoCapture() stored selection; listeners activate after opt-in.')
   }
-}
+})
 
 /**
  * Drops the queued events off the device. `send: false` on every consent teardown — beaconing after
@@ -721,7 +724,7 @@ export const isConsentPending = (): boolean => {
   return state.trackingConsent.isPending()
 }
 
-export const destroy = () => {
+export const destroy = safely('destroy()', (): void => {
   if (typeof window === 'undefined') {
     return
   }
@@ -757,7 +760,7 @@ export const destroy = () => {
   cookielessIdentifyWarned = false
   setAutomationSuppressed(false)
   state = null
-}
+})
 
 /**
  * Clears the current user's identity for a logout or account switch: a fresh session and device ID,
@@ -936,6 +939,7 @@ export const track: TrackFn = (kind: string, props?: Record<string, unknown>, op
         .catch((err: unknown) => log.error('Session replay failed:', err))
     }
   } catch (err) {
-    log.error(`Unexpected error in track("${kind}"):`, err)
+    // `kind` itself can be what fails to turn into text.
+    log.error(`Unexpected error in track(${safeStringify(kind)}):`, err)
   }
 }

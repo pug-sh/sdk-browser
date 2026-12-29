@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { log } from '../logger.js'
 import { setupFormTracking } from './form.js'
 
 describe('setupFormTracking', () => {
@@ -31,6 +32,18 @@ describe('setupFormTracking', () => {
 
     expect(track).toHaveBeenCalledTimes(1)
     expect(track).toHaveBeenCalledWith('form_start', { formId: 'signup', formName: 'signup-form' })
+  })
+
+  it('takes the text that a web component has for a form for none', () => {
+    const track = vi.fn()
+    const error = vi.spyOn(log, 'error')
+    cleanup = setupFormTracking(track)
+    const field = document.body.appendChild(document.createElement('x-field'))
+    Object.defineProperty(field, 'form', { value: 'signup' })
+    field.dispatchEvent(new Event('input', { bubbles: true }))
+
+    expect(track).not.toHaveBeenCalled()
+    expect(error).not.toHaveBeenCalled()
   })
 
   it('sends an action with nothing to redact unchanged', () => {

@@ -83,11 +83,11 @@ describe('cdn entry', () => {
     expect(pug.isTrackingEnabled()).toBe(false)
   })
 
-  it('isolates a throwing queued init and still replays the rest', async () => {
+  it('reports a queued init without a project id and still replays the rest', async () => {
     const readySpy = vi.fn()
     setPugGlobal({
       _q: [
-        ['init', ['', { apiKey: 'demo-key' }]], // throws: projectId is required
+        ['init', ['', { apiKey: 'demo-key' }]],
         ['ready', [readySpy]],
       ],
       _v: 1,
@@ -95,8 +95,26 @@ describe('cdn entry', () => {
 
     await importEntry()
 
-    expect(logSpies.error).toHaveBeenCalledWith(expect.stringContaining('Queued init() call failed'), expect.any(Error))
+    expect(logSpies.error).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('projectId'))
     expect(readySpy).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not fail in the page when window.pug is a frame of another site', async () => {
+    setPugGlobal(
+      new Proxy(
+        {},
+        {
+          get: () => {
+            throw new DOMException('Blocked a frame from accessing a cross-origin frame.', 'SecurityError')
+          },
+        },
+      ),
+    )
+
+    await importEntry()
+    setPugGlobal(undefined)
+
+    expect(logSpies.error).toHaveBeenCalledExactlyOnceWith('Installing the SDK failed:', expect.any(DOMException))
   })
 
   it('warns once about calls queued before init', async () => {

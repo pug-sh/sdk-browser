@@ -48,7 +48,7 @@ Two guards:
 
 ## `replayQueue` — strict FIFO, no init-hoisting
 
-Per-call try/catch, so a throwing queued `init('')` must not kill the rest.
+Per-call try/catch, because one call that fails must not kill the rest.
 
 **No init-hoisting**: reordering would change consent semantics — autocapture's page view firing before
 a queued `optOutTracking`.

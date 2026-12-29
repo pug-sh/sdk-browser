@@ -614,6 +614,8 @@ Two things worth knowing:
 
 Every line the SDK logs is prefixed with `[Pug SDK]`, so filtering the console on that string isolates its output.
 
+The SDK never throws into your page. A call that cannot be carried out, such as `init()` without an `apiKey`, logs an error and does nothing.
+
 ### Well-known events
 
 The SDK ships a large set of **well-known event names** with typed, autocompleted properties: pass one to `track()` and your editor completes and type-checks the payload. Any other string is accepted as a custom event.

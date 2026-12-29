@@ -1409,6 +1409,21 @@ describe('teardown failures surface in the returned boolean', () => {
   })
 })
 
+describe('init() without what it needs', () => {
+  it.each<[string, unknown[]]>([
+    ['projectId', ['', { apiKey: 'k' }]],
+    ['apiKey', ['proj', {}]],
+    ['apiKey', ['proj']],
+  ])('says that the %s is missing, and tracks nothing', async (what, args) => {
+    const { init, track } = await importPug()
+    ;(init as (...args: unknown[]) => void)(...args)
+    track('x')
+
+    expect(logSpies.error).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(what))
+    expect(createBatchedTransport).not.toHaveBeenCalled()
+  })
+})
+
 // The gated factories throw a TypeError at the head on a non-function gate, deliberately, to
 // fail loud for untyped callers. What makes that loud rather than fatal is init()'s handling, and
 // nothing pinned it: every guard test calls its factory directly, so neither the routing nor the

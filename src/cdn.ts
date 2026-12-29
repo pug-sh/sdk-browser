@@ -21,6 +21,7 @@ import {
   track,
 } from './index.js'
 import { log } from './logger.js'
+import { safely } from './safely.js'
 import { SDK_VERSION } from './version.js'
 
 // `satisfies` pins the api to STUB_METHODS exactly (missing or extra keys fail to compile), so the
@@ -60,8 +61,8 @@ const api = {
   version: SDK_VERSION,
 } satisfies Record<StubMethod, (...args: never[]) => unknown> & { version: string }
 
-if (typeof window !== 'undefined') {
-  const installed = installPug(window as { pug?: PugStub }, api)
+safely('Installing the SDK', () => {
+  const installed = typeof window === 'undefined' ? null : installPug(window as { pug?: PugStub }, api)
   if (installed) {
     const hasQueuedInit = installed.pending.some(call => Array.isArray(call) && call[0] === 'init')
     // Auto-init (one-tag install) runs before replay so queued track/consent calls land after
@@ -69,4 +70,4 @@ if (typeof window !== 'undefined') {
     const autoInited = !hasQueuedInit && autoInitFromScript(readCurrentScript(), init)
     replayQueue(installed.pending, installed.dispatch, autoInited)
   }
-}
+})()

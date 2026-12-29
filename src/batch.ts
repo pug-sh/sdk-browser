@@ -2,6 +2,7 @@ import type { BatchCreateResponse, Event } from './gen/sdk/events/v1/events_pb.j
 import { log } from './logger.js'
 import { createDefaultQueueStorage, createMemoryQueueStorage } from './queue-storage.js'
 import { GrpcCode, RpcError } from './rpc.js'
+import { safely } from './safely.js'
 import { createTransport } from './transport.js'
 import { isStorageAvailable, makeStorageKey, safeStringify } from './utils.js'
 
@@ -388,7 +389,7 @@ export const createBatchedTransport = (
       })
   }
 
-  const beaconFlush = () => {
+  const beaconFlush = safely('Sending the queue on page hide', () => {
     if (state === 'destroyed') {
       return
     }
@@ -441,13 +442,13 @@ export const createBatchedTransport = (
       storage.sync()
       reportBeaconLoss(a.length, b.length, 'on page hide')
     }
-  }
+  })
 
-  const onVisibilityChange = () => {
+  const onVisibilityChange = safely('Following the visibility of the page', () => {
     if (document.visibilityState === 'hidden') {
       beaconFlush()
     }
-  }
+  })
 
   document.addEventListener('visibilitychange', onVisibilityChange)
   window.addEventListener('pagehide', beaconFlush)

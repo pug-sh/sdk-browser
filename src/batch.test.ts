@@ -58,6 +58,29 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
+describe('createBatchedTransport on a page being left', () => {
+  it('keeps what fails there from the page', () => {
+    const onError = vi.fn()
+    window.addEventListener('error', onError)
+    const error = vi.spyOn(log, 'error').mockImplementation(() => {})
+    const fail = () => {
+      throw new Error('boom')
+    }
+    const t = createBatchedTransport(ENDPOINT, KEY, freshProject())
+    void t.send(evt('a'))
+    beacon.mockImplementationOnce(fail)
+    firePagehide()
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockImplementation(fail)
+    document.dispatchEvent(new window.Event('visibilitychange'))
+    window.removeEventListener('error', onError)
+
+    expect(onError).not.toHaveBeenCalled()
+    expect(error).toHaveBeenCalledTimes(2)
+    visibility.mockRestore()
+    error.mockRestore()
+  })
+})
+
 describe('createBatchedTransport flush routing', () => {
   it('drops the whole batch on a permanent RpcError and never resends it', async () => {
     sendBatch.mockRejectedValue(new RpcError('denied', GrpcCode.PermissionDenied)) // code 7

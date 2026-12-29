@@ -1,6 +1,7 @@
 import { uuidv7 } from 'uuidv7'
 import { log } from './logger.js'
 import { type PersistentStore, resolveStore } from './persistence.js'
+import { safely } from './safely.js'
 import type { GrantedGate } from './tracking-consent.js'
 import { isAutomationSuppressed, isStorageAvailable, makeStorageKey } from './utils.js'
 
@@ -153,7 +154,7 @@ const armTabRegistry = ({ detectClosedTabs }: { detectClosedTabs: boolean }): vo
       if (detectClosedTabs && allTabsWereClosed) {
         const existing = read()
         if (existing) {
-          rotate()
+          rotateSession()
         }
       }
 
@@ -295,7 +296,7 @@ const isExpired = (s: StoredState): boolean => {
 }
 
 // Rotates session only — preserves deviceId across sessions
-export const rotate = (): void => {
+const rotateSession = (): void => {
   if (!config.storageKey) {
     // As pug.ts's reportNoState: after a suppressed init() "before init()" is a confident wrong answer.
     if (isAutomationSuppressed()) {
@@ -321,11 +322,13 @@ export const rotate = (): void => {
   }
 }
 
+export const rotate = safely('rotate()', rotateSession)
+
 export const resolveSessionId = (): string => {
   try {
     state = read() ?? state
     if (!state || isExpired(state)) {
-      rotate()
+      rotateSession()
     }
 
     if (!state) {
