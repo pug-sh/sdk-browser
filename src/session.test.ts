@@ -238,6 +238,30 @@ describe('setReplayTrigger', () => {
     expect(currentSession()?.replayTrigger).toBeUndefined()
   })
 
+  it('stays with the session on this page when storage has no room for it, and lets the activity be stored', () => {
+    const now = Date.now()
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
+    const id = resolveSessionId()
+    const room = (mockStorage.getItem(SESSION_KEY) as string).length
+    const { setItem } = mockStorage
+    vi.spyOn(mockStorage, 'setItem').mockImplementation((key, value) => {
+      if (value.length > room) {
+        throw new DOMException('full', 'QuotaExceededError')
+      }
+      setItem(key, value)
+    })
+    setReplayTrigger(3)
+    for (let minutes = 20; minutes <= 60; minutes += 20) {
+      clock.mockReturnValue(now + minutes * 60 * 1000)
+      expect(resolveSessionId()).toBe(id)
+      expect(currentSession()?.replayTrigger).toBe(3)
+    }
+
+    clock.mockReturnValue(now + 91 * 60 * 1000)
+    expect(resolveSessionId()).not.toBe(id)
+    expect(currentSession()?.replayTrigger).toBeUndefined()
+  })
+
   it('does not write over the session another tab has stored meanwhile', () => {
     resolveSessionId()
     const other = (mockStorage.getItem(SESSION_KEY) as string).replace(/"sessionId":"[^"]+"/, '"sessionId":"other"')

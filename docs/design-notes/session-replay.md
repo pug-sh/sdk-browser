@@ -58,11 +58,12 @@ nothing stored.
 A trigger does need storing, and goes on the session record itself (`replayTrigger`). There the session's
 other pages and tabs find it, and every teardown that clears the session clears it. It is written only after
 the settings have arrived, so it leaves alone what another tab has stored meanwhile: later activity, or a
-trigger of its own.
+trigger of its own. Where storage is full, it counts on its own page only. It is not written again, since that would
+fail too and leave the session's activity time as it was.
 
 ## Why the recorder is a second file on the CDN
 
-It is 37 KB gzipped, against 53 KB for the rest of the SDK, and most visitors are never recorded. A classic
+It is 38 KB gzipped, against 54 KB for the rest of the SDK, and most visitors are never recorded. A classic
 script cannot be split with `import()`, so `build-cdn.mjs` swaps `load.ts` for `load-cdn.ts`, which adds a
 `<script>` for the file beside the one it came from. jsDelivr and unpkg also serve `pug.min.js` at the
 package's own address, such as `…/npm/@pug-sh/browser@1`, which has no file beside it, so from there the
@@ -145,7 +146,8 @@ which saves it the work.
   completed with the page's own would repeat them. [`scrubResolvedUrl`](utils.md#scruburl) takes them out.
 - **URL params that `redactUrlParams` covers**, in attributes and CSS. A URL that the page shows as text is recorded
   as text. CSS alone reaches an event six ways (style attributes, sheets, inserted rules, adopted sheets…), so its
-  URLs are looked for in every string of the event.
+  URLs are looked for in every string of the event. They are read without their escapes, as the browser reads them: it
+  takes `/a\3f token=…` for `/a?token=…`.
 - **under "mask all text", text in attributes**: `alt`, `title`, `placeholder`, ARIA labels, and what is there
   for scripts, which is `data-*` and whatever a web component is given. Common states are kept, as in
   `data-state="open"`, because the page's CSS asks for them. They are a list, and not any single word, since a
@@ -168,7 +170,8 @@ A page can also play back wrong because rrweb records too little of it.
 sheet, in an inserted rule or in a style that a script sets. The dashboard then looks for `/a.png` on its own domain.
 `css.ts` puts the base in front, which for a rule in a `<link>`'s sheet is that of its file. Resolving the address
 instead would mean undoing its CSS escapes and putting them back. Page text is left alone, and so are `url(#id)`,
-which points into the page, and strings that are no address, as in `content`.
+which points into the page, and strings that are no address, as in `content`. rrweb itself takes a full address for a
+relative one when it has escapes in it, as `CSS.escape()` puts them, which the patch in `patches/` corrects.
 
 **Values set with a variable.** Of `background: var(--photo); background-size: cover`, `cssText` gives
 `background-image: ;`. The browser does not look into a value with `var()` or `env()` before it is used, so once a
@@ -311,15 +314,22 @@ snapshot, at most once a minute, since a snapshot blocks the page for a moment a
 with every change. When rrweb fails at the first snapshot, it logs that and returns nothing, and the recorder
 gives up, because nothing plays without one.
 
-rrweb leaves out of this the listeners for clicks, focus and touches. Its first step there is to call `matches()` on
-the element, which is something else on a form with a field of that name or a web component with such a property,
-and each click ended in an uncaught error in the page's error tracking. The patch in `patches/` has every
-listener that rrweb adds go through the wrapper that it has for the others. It also lets that wrapper keep our
-error handler after a stop, because scrolling and mouse moves can still have a delayed call waiting then.
+rrweb leaves some of its callbacks out of this. The patch in `patches/` wraps them too:
+
+- the listeners for clicks, focus and touches. Their first step is to call `matches()` on the element, which is
+  something else on a form with a field of that name or a web component with such a property. Each click ended in an
+  uncaught error in the page's error tracking.
+- what reads a frame or a style sheet once it has loaded, and what watches a new shadow root. A new snapshot would have
+  rrweb read these again and fail again, once a minute for as long as the page is open, so none is taken. A frame that
+  cannot be read is left out, and the rest of the page is recorded on.
+
+It also keeps our error handler after a stop, because scrolling and mouse moves can still have a delayed call waiting
+then.
 
 Some of it still cannot be helped from outside rrweb. When its code fails inside a wrapped `insertRule`, the page's
 rule is not applied, and an error of the page's own that is not a `DOMException` is swallowed there. A web component
-whose own `tagName`, `attributes` or `childNodes` is not what every element has ends the recording.
+whose own `tagName`, `attributes` or `childNodes` is not what every element has ends the recording, unless it is in a
+frame.
 
 ## Known limits
 

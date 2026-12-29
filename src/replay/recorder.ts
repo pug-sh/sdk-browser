@@ -467,7 +467,8 @@ export const startRecording = (host: ReplayHost): Recorder => {
       maskAllInputs: true,
       blockSelector: BLOCKED,
       slimDOMOptions: SLIM_DOM,
-      errorHandler: err => {
+      // `willRepeat` comes from our patch of rrweb, for what every new snapshot makes it read again, such as a frame.
+      errorHandler: (err, willRepeat?: boolean) => {
         // Not running yet: record() would go on without the observers it had still to install. It leaves behind those
         // it had, whose errors are not the page's either.
         if (!stopRrweb && !stopped) {
@@ -483,7 +484,9 @@ export const startRecording = (host: ReplayHost): Recorder => {
           return false
         }
         host.log.debug('Session replay missed a change to the page:', err)
-        resync()
+        if (!willRepeat) {
+          resync()
+        }
         return true
       },
     })

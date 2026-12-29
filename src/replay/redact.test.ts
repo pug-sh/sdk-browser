@@ -345,6 +345,38 @@ describe('createRedactor', () => {
     expect(redactAttributes({ style: css }).style).toBe(css.replaceAll('SECRET', 'redacted'))
   })
 
+  it.each([
+    [String.raw`url("https://a.test/p\3f token=SECRET&a=1")`, 'url("https://a.test/p?token=redacted&a=1")'],
+    [String.raw`url('https://a.test/p\00003fa=1&t\6fken\3dSECRET')`, "url('https://a.test/p?a=1&token=redacted')"],
+    [
+      String.raw`url(https\:\/\/a\.test\/a\(1\)\.png\?a\=\'\&token\=SECRET)`,
+      String.raw`url(https://a.test/a\(1\).png?a=\'&token=redacted)`,
+    ],
+    [String.raw`url(https\:\/\/name\:SECRET\@a\.test\/a\.png)`, 'url(https://a.test/a.png)'],
+    [String.raw`url("https://a.test/\1f600.png\23token=SECRET")`, 'url("https://a.test/\u{1f600}.png#token=redacted")'],
+    [String.raw`url("https://a.test/\ffffff?token=SECRET")`, 'url("https://a.test/\u{10ffff}?token=redacted")'],
+    [String.raw`url(https\:\/\/a\.test\/a\.png)`, String.raw`url(https\:\/\/a\.test\/a\.png)`],
+  ])('finds what to take out of an address that is written with escapes, as in %s', (written, recorded) => {
+    expect(redactAttributes({ style: `background: ${written}` }).style).toBe(`background: ${recorded}`)
+  })
+
+  // By the patch in patches/, without which rrweb takes these for addresses relative to the page.
+  it('tells which address is a full one when it is written with escapes', async () => {
+    const written = (url: string) => url.replace(/\W/g, '\\$&')
+    const json = await recordPage(
+      `<i style="background: url(${written('https://name:SECRET@b.test/a.png')}), url(${written('/b.png?token=SECRET')})"></i>`,
+    )
+
+    expect(json).not.toContain('SECRET')
+    expect(json).toContain('url(https://b.test/a.png), url(http://localhost:3000/b.png?token=redacted)')
+  })
+
+  it('knows a drawing whose address is written with escapes', () => {
+    const style = 'background: url("\\64 a\\\nta:image/svg+xml,\\3csvg>SECRET\\3c/svg>")'
+
+    expect(redactAttributes({ style }, { maskAllText: true }).style).toMatch(/^background: url\("data:image\/gif;/)
+  })
+
   describe('an address relative to the page', () => {
     // Long enough that rrweb reports only the difference.
     const long = `font-family: ${'a'.repeat(200)}`

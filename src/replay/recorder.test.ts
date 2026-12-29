@@ -86,6 +86,16 @@ const addStyle = (css = ''): CSSStyleSheet => {
   return style.sheet as CSSStyleSheet
 }
 
+/** Makes a property fail as only that of a page's own web component can. */
+const spoil = (target: object, name: string): void => {
+  Object.defineProperty(target, name, {
+    configurable: true,
+    get: () => {
+      throw new TypeError('of the page')
+    },
+  })
+}
+
 /** rrweb asks a marked element for its size, and gets the field of that name. */
 const breakSnapshots = (): void => {
   const form = document.body.appendChild(document.createElement('form'))
@@ -772,7 +782,7 @@ describe('startRecording', () => {
       expect(log.warn).not.toHaveBeenCalled()
     })
 
-    // By the patch in patches/, without which rrweb leaves these two to the page.
+    // By the patch in patches/, without which rrweb leaves these to the page.
     it('are not followed by an error of rrweb in the listener for a click', async () => {
       start()
       await advance()
@@ -794,6 +804,56 @@ describe('startRecording', () => {
 
       expect(log.debug).toHaveBeenLastCalledWith(expect.stringContaining('missed a change'), expect.any(TypeError))
     })
+
+    it.each<[string, (el: Element, root: ShadowRoot, frame: Document) => void, (el: Element) => void]>([
+      ['a frame that has loaded', (_el, _root, frame) => spoil(frame.body, 'attributes'), () => {}],
+      [
+        'a style sheet that has loaded',
+        () => {
+          document.head.innerHTML = '<link rel="stylesheet" href="/a.css">'
+        },
+        () => {
+          const link = document.querySelector('link') as Element
+          spoil(link, 'attributes')
+          link.dispatchEvent(new Event('load'))
+        },
+      ],
+      ['the style sheets of a web component', (_el, root) => spoil(root, 'adoptedStyleSheets'), () => {}],
+      [
+        'a new shadow root',
+        () => {},
+        () => {
+          vi.spyOn(EventTarget.prototype, 'addEventListener').mockImplementationOnce(() => {
+            throw new TypeError('of the page')
+          })
+          const root = document.body.appendChild(document.createElement('x-new')).attachShadow({ mode: 'open' })
+          expect(root.mode).toBe('open')
+        },
+      ],
+    ])(
+      'do not see an error of rrweb from reading %s, for which it takes no new snapshot',
+      async (_what, before, after) => {
+        const el = document.body.appendChild(document.createElement('x-host'))
+        const root = el.attachShadow({ mode: 'open' })
+        const frame = document.body.appendChild(document.createElement('iframe'))
+        before(el, root, frame.contentDocument as Document)
+        start()
+        await advance()
+        after(el)
+        await advance(150_000)
+        recorder?.onTrack('page_view')
+        await changePage('after')
+        await hidePage()
+
+        expect(log.debug).toHaveBeenCalledWith(
+          expect.stringContaining('missed a change'),
+          expect.objectContaining({ message: 'of the page' }),
+        )
+        expect(log.warn).not.toHaveBeenCalled()
+        expect(chunks().filter(({ events }) => isSnapshot(events))).toHaveLength(1)
+        expect(chunks().at(-1)?.text).toContain('after')
+      },
+    )
   })
 
   it.each<[string, (sheet: CSSStyleSheet, host: Element, root: ShadowRoot) => void]>([

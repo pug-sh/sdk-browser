@@ -8,8 +8,19 @@ const CSS_URL =
 // Where a string is an address, or stops being one.
 const SCOPE = /@import|image-set\(|[(){};]/gi
 
-/** Strings outside a url() too, since @import and image-set() take an address as one. `isAddress` says if it is. */
-export const mapCssUrls = (css: string, map: (url: string, isAddress: () => boolean) => string): string => {
+// One in hex takes a space after it along.
+const ESCAPE = /\\(?:([\da-f]{1,6})\s?|\n|([^]))/gi
+
+const withoutEscapes = (written: string): string =>
+  written.replace(ESCAPE, (_, hex?: string, char = '') =>
+    hex ? String.fromCodePoint(Math.min(Number.parseInt(hex, 16), 0x10ffff)) : char,
+  )
+
+/**
+ * Strings outside a url() too, since @import and image-set() take an address as one. `isAddress` says if it is.
+ * `map` gets each as the browser reads it and as it is written, and returns what to write.
+ */
+const mapCssUrls = (css: string, map: (url: string, written: string, isAddress: () => boolean) => string): string => {
   const scopes: boolean[] = [] // for each open bracket or @import: is a string directly in it an address?
   let between = '' // the CSS between the tokens that isInScope has not read yet
   let end = 0
@@ -26,13 +37,14 @@ export const mapCssUrls = (css: string, map: (url: string, isAddress: () => bool
     between = ''
     return scopes[scopes.length - 1] === true
   }
+  const mapWritten = (written: string, isAddress: () => boolean) => map(withoutEscapes(written), written, isAddress)
   return css.replace(CSS_URL, (token, open = '', quoted?: string, close = '', bareOpen?: string, bare = '', at = 0) => {
     between += css.slice(end, at)
     end = at + token.length
     const mapped = quoted
-      ? open + quoted[0] + map(quoted.slice(1), () => open !== '' || isInScope()) + close
+      ? open + quoted[0] + mapWritten(quoted.slice(1), () => open !== '' || isInScope()) + close
       : bareOpen
-        ? bareOpen + map(bare, () => true)
+        ? bareOpen + mapWritten(bare, () => true)
         : token
     if (open || bareOpen) {
       between += '(' // the token ends ahead of its `)`
@@ -41,28 +53,31 @@ export const mapCssUrls = (css: string, map: (url: string, isAddress: () => bool
   })
 }
 
-/**
- * What `url`, as it is written, lacks to be a full address. Put before it, that leaves any escapes in it alone.
- * One like #id lacks nothing, because it points into the page.
- */
+/** Puts escapes only into what had some, because page text with a url() or quotes in it comes through here too. */
+export const cleanCssUrls = (css: string, clean: (url: string, isAddress: () => boolean) => string): string =>
+  mapCssUrls(css, (url, written, isAddress) => {
+    const cleaned = clean(url, isAddress)
+    return cleaned === url ? written : url === written ? cleaned : cleaned.replace(/[\s\\"'()]/g, '\\$&')
+  })
+
+/** What `url` lacks to be a full address. One like #id lacks nothing, because it points into the page. */
 export const missingBase = (url: string, base: string): string => {
-  if (/^(?:$|#|[a-z][\w+.-]*\\?:)/i.test(url)) {
+  if (/^(?:$|#|[a-z][\w+.-]*:)/i.test(url)) {
     return ''
   }
   try {
-    const start = /^\\?([/?])/.exec(url)?.[1]
+    const start = /^[/?]/.exec(url)?.[0]
     const { protocol, href } = new URL(start ?? '.', base)
-    return /^(?:\\?\/){2}/.test(url) ? protocol : start ? href.slice(0, -1) : href
+    return url.startsWith('//') ? protocol : start ? href.slice(0, -1) : href
   } catch {
     return '' // the base is one like about:blank
   }
 }
 
 export const absoluteCssUrls = (css: string, base: string): string =>
-  mapCssUrls(css, (url, isAddress) => {
-    const address = isAddress() ? url.trimStart() : ''
-    return address ? missingBase(address, base).replace(/['()]/g, '\\$&') + address : url
-  })
+  mapCssUrls(css, (url, written, isAddress) =>
+    isAddress() ? missingBase(url.trimStart(), base).replace(/['()]/g, '\\$&') + written.trimStart() : written,
+  )
 
 // Not a custom property's, which can be empty.
 const LOST_VALUE = /[{;]\s*(?!--)[\w-]+:\s+(?:!important)?;/

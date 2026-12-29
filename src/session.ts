@@ -326,6 +326,7 @@ export const rotate = safely('rotate()', rotateSession)
 
 export const resolveSessionId = (): string => {
   try {
+    const before = state
     state = read() ?? state
     if (!state || isExpired(state)) {
       rotateSession()
@@ -343,6 +344,10 @@ export const resolveSessionId = (): string => {
     // was already persisted by rotate() above, so new session ids are never delayed.
     if (!store?.crossSubdomain || next.lastActivityTime - lastPersistMs >= ACTIVITY_PERSIST_THROTTLE_MS) {
       write(next)
+    }
+    // A trigger that storage had no room for. Not written again, or the activity would not be stored either.
+    if (before?.replayTrigger && before.sessionId === next.sessionId) {
+      state = { replayTrigger: before.replayTrigger, ...next }
     }
     return next.sessionId
   } catch (err) {

@@ -530,7 +530,7 @@ Images, videos and fonts load from their own URLs when you play a recording, so 
 
 #### What it costs the page
 
-The recorder, built on [rrweb](https://github.com/rrweb-io/rrweb), is a separate download of about 37 KB gzipped, made only for a session that is recorded. The npm package loads it with a dynamic `import()`, which Vite, webpack, Rollup and Next.js put into a file of its own. A bundler that does not split code, such as esbuild without its `splitting` option, puts it into your main file instead, where every visitor downloads it. The CDN build fetches `pug-replay.min.js` from beside `pug.min.js`, so allow both files in your Content Security Policy. If you host the SDK yourself, serve both, unchanged and from the same release. A page that loads `pug.min.js` with a `nonce` gets the recorder with that nonce. If it loads `pug.min.js` with an `integrity` hash or from a relative URL, the recorder is held to its own hash.
+The recorder, built on [rrweb](https://github.com/rrweb-io/rrweb), is a separate download of about 38 KB gzipped, made only for a session that is recorded. The npm package loads it with a dynamic `import()`, which Vite, webpack, Rollup and Next.js put into a file of its own. A bundler that does not split code, such as esbuild without its `splitting` option, puts it into your main file instead, where every visitor downloads it. The CDN build fetches `pug-replay.min.js` from beside `pug.min.js`, so allow both files in your Content Security Policy. If you host the SDK yourself, serve both, unchanged and from the same release. A page that loads `pug.min.js` with a `nonce` gets the recorder with that nonce. If it loads `pug.min.js` with an `integrity` hash or from a relative URL, the recorder is held to its own hash.
 
 A recording begins with a snapshot of the whole page, which blocks it for a moment: on a desktop computer, about 30 ms for a page of 1,000 elements and half a second for one of 40,000. Phones take longer. After five minutes without input from the visitor the recording pauses, and it goes on when they are back. Browsers do not give back every CSS value that is set with a variable, so the recorder may request a style sheet of yours a second time, normally from the browser's cache. If your Content Security Policy limits `connect-src`, allow your style sheets there too. Otherwise the browser logs an error and reports a violation, and recordings lack such values.
 
@@ -614,7 +614,7 @@ Two things worth knowing:
 
 Every line the SDK logs is prefixed with `[Pug SDK]`, so filtering the console on that string isolates its output.
 
-The SDK never throws into your page. A call that cannot be carried out, such as `init()` without an `apiKey`, logs an error and does nothing.
+The SDK never throws into your page: it logs what went wrong instead. After an `init()` without an `apiKey`, for example, nothing is tracked.
 
 ### Well-known events
 

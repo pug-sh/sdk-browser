@@ -1,8 +1,8 @@
 import type { eventWithTime, serializedNodeWithId } from '@rrweb/types'
 import {
   absoluteCssUrls,
+  cleanCssUrls,
   followLink,
-  mapCssUrls,
   missingBase,
   readLink,
   readStyle,
@@ -191,7 +191,7 @@ export const createRedactor = (
 
     // By the rules for a URL in an attribute of its own. One like url(#a) is no picture but a part of this page.
     const cleanStyle = (css: string): string | undefined => {
-      const style = mapCssUrls(absoluteCssUrls(css, baseOf(el)), (url, isAddress) =>
+      const style = cleanCssUrls(absoluteCssUrls(css, baseOf(el)), (url, isAddress) =>
         holdsText(url) || (place === ENTERED && isAddress() && !url.startsWith('#')) ? BLANK_IMAGE : url,
       )
       // A drawing with the wrong quotes in it goes on after what CSS takes for its end.
@@ -400,7 +400,7 @@ export const createRedactor = (
     // string.
     return JSON.stringify(event, (_, value) =>
       typeof value === 'string'
-        ? mapCssUrls(base === undefined ? value : absoluteCssUrls(value, base), scrubUrl)
+        ? cleanCssUrls(base === undefined ? value : absoluteCssUrls(value, base), scrubUrl)
         : value,
     ) as RedactedJson
   }
