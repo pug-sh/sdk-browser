@@ -47,7 +47,7 @@ all tests, because the guarded branch only runs for a returning visitor who prev
 `identify()`.
 
 `GrantedGate` / `TrackingGate` are `(() => boolean) & { readonly __gate: K }`. The phantom member is
-**required**, and all three `isGranted` parameters are positionally required too.
+**required**, and all four `isGranted` parameters are positionally required too.
 
 It was optional "so tests and non-`init()` callers could pass a bare `() => boolean`" — but
 `src/*.test.ts` is excluded from `tsconfig.typecheck` and vitest transpiles without checking, so
@@ -69,7 +69,7 @@ Each gated factory throws a `TypeError` at the head on a non-function gate. At t
   thrown first, `resolveSessionId()` returned `''` and every event carried an empty `sessionId`,
   which fails the proto's `string.uuid` rule, so the server drops every event.
 
-`init()` catches all three and routes them through `reportInitFailure`, which reports a `TypeError`
+`init()` catches all four and routes them through `reportInitFailure`, which reports a `TypeError`
 at `log.error` naming it a **wiring error** rather than at `log.warn` alongside genuine environment
 failures — otherwise the guards whose whole purpose is to fail loud arrived as a warn that reads like
 a blocked cookie store while the SDK ran on with no session or profile persistence.

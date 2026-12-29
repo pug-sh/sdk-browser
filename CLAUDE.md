@@ -25,7 +25,7 @@ codec/reflection) and `uuidv7` remain as runtime deps.
 
 ```bash
 bun install            # Install dependencies
-bun run build          # Stamp src/version.ts, compile to dist/ with tsc, bundle the CDN IIFE
+bun run build          # Stamp src/version.ts, compile to dist/ with tsc, bundle rrweb and the CDN IIFEs
 bun run watch          # Watch-mode TypeScript compilation
 bun run dev            # Watch TypeScript + serve on port 3000
 bun run serve          # Serve static files on port 3000
@@ -41,12 +41,12 @@ bun run test:watch     # Run tests in watch mode
 
 **Dead-code gate:** `bun run knip` runs in CI and is expected to stay at zero findings. Biome's
 linter is disabled, so knip is the only thing catching an export nothing imports or a file nothing
-reaches. Its config (`knip.jsonc`) carries the entry points tooling cannot infer (`src/cdn.ts` and the
-two Makefile-run `scripts/*.mjs`) and an `ignoreDependencies` entry for `@biomejs/biome`, which is
-real but invisible to it (knip does not resolve binaries invoked through `bun`). The
-scripts are listed one by one on purpose: a glob would mark the library modules under `scripts/`
-as entries and exempt their exports. `--treat-config-hints-as-errors` fails CI on a stale ignore.
-Prefer deleting dead code over widening the ignores.
+reaches. Its config (`knip.jsonc`) carries the entry points tooling cannot infer (`src/cdn.ts`,
+`src/replay/load-cdn.ts` and the two Makefile-run `scripts/*.mjs`) and an `ignoreDependencies` entry
+for `@biomejs/biome`, which is real but invisible to it (knip does not resolve binaries invoked
+through `bun`). The scripts are listed one by one on purpose: a glob would mark the library modules
+under `scripts/` as entries and exempt their exports. `--treat-config-hints-as-errors` fails CI on a
+stale ignore. Prefer deleting dead code over widening the ignores.
 
 **Releasing:** pushing a tag `vX.Y.Z` runs `.github/workflows/release.yml`, which uploads the CDN
 bundle to R2 and publishes to npm through trusted publishing. Steps and one-time setup are in
@@ -91,8 +91,9 @@ in the right direction: if the expected error stops happening, tsc reports the u
 | `event-identity.test-d.ts` | `EventIdentity`'s `?: never` members: four spellings of "cookieless event carrying identity" |
 | `before-send-types.test-d.ts` | `BeforeSendFn`/`BeforeSendEvent`: README idioms compile, bag reassignment doesn't, return stays `\| void` |
 | `init-options.test-d.ts` | the `\| undefined` spelling of every optional `InitOptions` member |
-| `consent-gate.test-d.ts` | the `ConsentGate` brands and the arity of all three gated factories |
+| `consent-gate.test-d.ts` | the `ConsentGate` brands and the arity of all four gated factories |
 | `cross-subdomain-types.test-d.ts` | `CrossSubdomainConfig`'s required `domain` and `maxAgeDays?: never` |
+| `replay/redact.test-d.ts` | that somebody has looked at every kind of change rrweb records, also after an upgrade |
 
 See the design notes for why each exists; every one closes a silent-revert.
 
@@ -125,7 +126,7 @@ A single nullable module-scoped `state` object enforces single initialization.
 - `init()` creates the consent controller **before** `configureProfile`, so the latter's expiry
   refresh can be gated.
 - Consent effects run **before** auto-capture reconciles, matching `init()`'s order.
-- `track()` and `identify()` **must never throw**; see Design Invariants below.
+- No public function **may ever throw**, `init()` included; see Design Invariants below.
 - The public booleans (`reset`, `setTrackingConsent`, `optInTracking`, `optOutTracking`) mean "did it
   fully land", and after `init()` false never means "nothing happened", with one exception, the
   automation bail above, where `init()` returns having deliberately built nothing.
@@ -140,7 +141,7 @@ the device until the user has answered.
 
 - Two gates, deliberately different: `isGranted()` (identity writes) and `isTracking()` (listener
   attachment). Conflating them is the bug the split prevents.
-- Both are **nominally branded** and all three `isGranted` parameters are positionally required. Each
+- Both are **nominally branded** and all four `isGranted` parameters are positionally required. Each
   gated factory throws a `TypeError` at its head on a non-function gate.
 - Unrecognized config keys and out-of-domain values **fail closed to `'denied'`** and log `log.error`.
 - `isPending()` (has the user answered?) is not `isAuthoritative()` (may we destroy identity?).
@@ -194,6 +195,34 @@ re-reading storage.
 The tab registry stays on raw `localStorage` and is skipped in cross-subdomain mode and while consent
 is not granted.
 
+### `src/session-replay.ts` + `src/replay/`: session replay ([design note](docs/design-notes/session-replay.md))
+
+`createSessionReplay(endpoint, apiKey, isGranted)` decides which sessions are recorded; `replay/recorder.ts`
+records them with rrweb. **Off by default**: it needs a literal `sessionReplay: true`, the project's settings
+and `'granted'` consent.
+
+**Invariants:**
+
+- The recorder is loaded only for a session to record, and on the CDN it is a second file with its own copy
+  of every module. It must import nothing stateful of the SDK's, and gets that through `ReplayHost` instead.
+- rrweb and fflate are `devDependencies`, imported only by `replay/vendor.ts`, which the build bundles in
+  place. The build fails if `dist/` imports anything that is not in `dependencies`.
+- rrweb is patched (`patches/`), so that no error of its listeners and timers reaches the page, and for escapes in CSS.
+  The patch is tied to the version: after an upgrade, make it again with `bun patch @rrweb/record`. Tests in
+  `recorder.test.ts` and `redact.test.ts` fail without it.
+- Every recorded event passes `replay/redact.ts`, which goes from each node out through slots, shadow roots and
+  frames, and hides a node it cannot place. Two things are left to rrweb: `maskAllInputs` masks what is typed
+  into fields, and `BLOCKED` in `recorder.ts` leaves out hidden and file inputs and `<noscript>`.
+- `replay/css.ts` repairs the CSS that is recorded of a page: it puts the base in front of relative addresses, takes
+  from the source the values that the browser leaves out when a script reads a rule, keeps the conditions of an
+  `@import`, and reads out a `<link>` again that has come to show another file. All of it passes the redactor, so the
+  URLs in it are scrubbed like any other.
+- Leaving `'granted'` discards what is not uploaded yet, uploads under way and recorders stopped before
+  included, also when this `init()` has replay off (`discardStoppedRecordings`).
+- An event can start or count towards the recording of its own session only, and no session is recorded until
+  an event has carried it. The settings, `maskAllText` among them, are read for each session.
+- `currentSession()` never starts or extends a session.
+
 ### `src/profile.ts`: identity ([design note](docs/design-notes/profile.md))
 
 `configureProfile`, `getAnonymousId` (`"anon-<uuidv7>"`), `resolveDistinctId`, `isIdentified` /
@@ -233,7 +262,8 @@ Queue storages share a two-phase lock/commit/rollback protocol. `lock(n)` reserv
 - `identity` is the `EventIdentity` union; "cookieless with ids" is unrepresentable.
 - `beforeSend` is the single privacy hook; it replaced `sanitizeUrl`, which was removed not deprecated.
 - `$url`/`$referrer`, the query `$utm*` is read from (here) and `form.action` (in `form.ts`) pass
-  through `scrubUrl` **before** the hook.
+  through `scrubUrl` **before** the hook. An address read off an element, as `form.action` is, goes through
+  `scrubResolvedUrl`, which also takes out the name and password that the page was opened with.
 - `$pageTitle` is sent on `page_view` only.
 - `sessionId`/`distinctId` are top-level `Event` fields, not properties, and are not exposed to the
   hook.
@@ -251,8 +281,8 @@ and diagnostics (`validateAutoCapture`, called from `setDesired` only) are split
 constraint drives several placement decisions.
 
 `makeStorageKey`, `isCaptureSuppressed`, `isElement`, `getSafeElementText`, `scrubUrl` /
-`configureUrlRedaction`, `encodeStored` / `decodeStored` (the retention envelope + `StoredEnvelope`
-brand), `DEFAULT_MAX_AGE_DAYS`, `SECONDS_PER_DAY`, `safeStringify`, `isStorageAvailable`,
+`scrubResolvedUrl` / `configureUrlRedaction`, `encodeStored` / `decodeStored` (the retention envelope +
+`StoredEnvelope` brand), `DEFAULT_MAX_AGE_DAYS`, `SECONDS_PER_DAY`, `safeStringify`, `isStorageAvailable`,
 `isAutomatedBrowser`.
 
 `isElement` checks `nodeType`, not `instanceof Element`, which rejects an element from another realm,
@@ -293,10 +323,10 @@ response; the click tracker keeps both.
 ### `src/rpc.ts` / `src/transport.ts`
 
 `unaryCall(endpoint, apiKey, method, message, timeoutMs?)` is a hand-rolled Connect-protocol (binary)
-unary client on `fetch`, replacing `@connectrpc/connect-web` to shrink the bundle. POSTs
-`toBinary(method.input, message)` to `{endpoint}/{service.typeName}/{method.name}` with
-`content-type: application/proto`, `connect-protocol-version: 1`, `x-api-key`. 5s default timeout via
-`AbortController`.
+unary client on `fetch`, replacing `@connectrpc/connect-web` to shrink the bundle. It is built on
+`connectFetch`, which session replay also uses. POSTs `toBinary(method.input, message)` to
+`{endpoint}/{service.typeName}/{method.name}` with `content-type: application/proto`,
+`connect-protocol-version: 1`, `x-api-key`. 5s default timeout via `AbortController`.
 
 `RpcError` (exported) carries a **numeric** gRPC status code: rejections use the Connect JSON error
 body; drops and timeouts surface as `unavailable` / `deadline_exceeded` so the batch layer retries.
@@ -343,9 +373,10 @@ Every write goes through `safeConsole`, which swallows a throwing/absent console
 
 ### `src/cdn.ts` / `src/cdn-install.ts` ([design note](docs/design-notes/cdn.md))
 
-The self-contained IIFE for script-tag installs. Deliberately absent from `index.ts` and the exports
-map: they exist only inside the CDN bundle. The canonical loader snippet lives in `README.md` and is
-fixture-tested against `examples/cdn/index.html`.
+The self-contained IIFE for script-tag installs, plus `pug-replay.min.js`, the session replay recorder
+it loads on demand. Deliberately absent from `index.ts` and the exports map: they exist only inside the
+CDN bundle. The canonical loader snippet lives in `README.md` and is fixture-tested against
+`examples/cdn/index.html`.
 
 `currentScript` is read from `document`'s prototype, never as `document.currentScript`: `Document` is
 `[LegacyOverrideBuiltIns]`, so an injected `<img name="currentScript">` would supply the whole config,
@@ -409,6 +440,12 @@ All three artifacts are drift-guarded by `make check-codegen`, CI, and `well-kno
 
 ## Design Invariants
 
+- **The SDK must never throw into the page**, whatever it is passed and whatever the page looks like: an error of
+  ours would break the host application, or turn up as its own in its error tracking. What the browser or the
+  page calls (listeners, timers, public functions) goes through `safely()` in `src/safely.ts`, which logs the first
+  error, or has a try/catch of its own. The recorder has its own `guarded`. An error that the page's own call
+  causes, such as a `pushState()` that the browser refuses, is passed on. `never-throws.test.ts` calls every
+  export with odd arguments.
 - **`track()` must never throw.** Centralized try/catch, transport errors caught via `.catch()`.
   Trackers call it from monkey-patched `history.pushState`/`replaceState`, so an exception would break
   the host application. Callers may rely on this.

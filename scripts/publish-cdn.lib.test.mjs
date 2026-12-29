@@ -211,9 +211,15 @@ describe('signRequest', () => {
 })
 
 describe('artifact manifest', () => {
-  it('lists exactly the three files build-cdn.mjs emits, pug.min.js first as JavaScript', () => {
-    expect(CDN_ARTIFACTS.map(a => a.name)).toEqual(['pug.min.js', 'pug.min.js.map', 'pug.min.js.LEGAL.txt'])
-    expect(CDN_ARTIFACTS[0].contentType).toBe('text/javascript')
+  it('lists exactly the files build-cdn.mjs emits, pug.min.js last', () => {
+    expect(CDN_ARTIFACTS.map(a => [a.name, a.contentType])).toEqual([
+      ['pug-replay.min.js', 'text/javascript'],
+      ['pug-replay.min.js.map', 'application/json'],
+      ['pug-replay.min.js.LEGAL.txt', 'text/plain; charset=utf-8'],
+      ['pug.min.js', 'text/javascript'],
+      ['pug.min.js.map', 'application/json'],
+      ['pug.min.js.LEGAL.txt', 'text/plain; charset=utf-8'],
+    ])
   })
 
   it('caches immutably for a year', () => {

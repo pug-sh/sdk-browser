@@ -143,6 +143,14 @@ To the last raw `=` for a raw param, and to the last `=` of any kind for an enco
 one for both would find a name with an `=` in a nested URL too, but it reads the whole nested query again for
 each of its params: a link of 64,000 characters took 1.4 s instead of 16 ms.
 
+### `scrubResolvedUrl` takes out a login too
+
+On a page opened as `https://name:password@…`, every address that the browser completes with the page's own starts with
+that name and password, and `form.action` sent them. `location.href` leaves them out, in Chromium, Firefox and WebKit.
+So an address read off an element goes through `scrubResolvedUrl` instead: `form.action`, and all those in a
+[recording](session-replay.md#what-rrweb-leaves-in). `redactUrlParams: false` does not change that. It asks for URLs as
+they are, and `$url` has no login either.
+
 ### What it does not see
 
 The path's own params (`/reset;token=...`), and anything inside a JSON or base64 value.

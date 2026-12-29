@@ -136,9 +136,9 @@ dropping every event**.
 
 ### Scrubbing runs first
 
-`$url` / `$referrer` (here) and `form.action` (in `form.ts`) pass through `scrubUrl` before the hook, so
-it receives values with known-sensitive query/fragment params already redacted. Structural masking
-(IDs in paths, whole URLs) remains its job — the migration cost of dropping `sanitizeUrl`.
+`$url` / `$referrer` (here) and `form.action` (in `form.ts`, by way of [`scrubResolvedUrl`](utils.md#scruburl))
+pass through `scrubUrl` before the hook, so it receives values with known-sensitive query/fragment params already
+redacted. Structural masking (IDs in paths, whole URLs) remains its job — the migration cost of dropping `sanitizeUrl`.
 
 The `$utm*` properties are read from the scrubbed query as well. A mailer that appends its param to a link
 with UTMs makes `?utm_campaign=spring?token=T`, where the token is part of the campaign, so scrubbing `$url`

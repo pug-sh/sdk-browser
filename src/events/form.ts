@@ -1,5 +1,6 @@
+import { safely } from '../safely.js'
 import type { TrackFn, WellKnownEventName } from '../track.js'
-import { scrubUrl } from '../utils.js'
+import { isElement, scrubResolvedUrl } from '../utils.js'
 
 const eventFormStart = 'form_start' satisfies WellKnownEventName
 const eventFormSubmit = 'form_submit' satisfies WellKnownEventName
@@ -23,19 +24,20 @@ export const setupFormTracking = (track: TrackFn) => {
   }
 
   // form_start fires on first input, not focus — avoids false positives from tab navigation
-  const onInput = (event: Event) => {
+  const onInput = safely('Tracking the start of a form', (event: Event) => {
     if (!event.target) {
       return
     }
     const form = (event.target as HTMLInputElement).form
 
-    if (form && !formsSeen.has(form)) {
+    // A web component's `form` can be the text of its attribute, which a WeakSet refuses with an error.
+    if (isElement(form) && !formsSeen.has(form)) {
       formsSeen.add(form)
       track(eventFormStart, formIdentity(form))
     }
-  }
+  })
 
-  const onSubmit = (event: Event) => {
+  const onSubmit = safely('Tracking a submitted form', (event: Event) => {
     if (!event.target) {
       return
     }
@@ -43,10 +45,10 @@ export const setupFormTracking = (track: TrackFn) => {
     // '' rather than the shadowing element — serialized, it reads as data.
     const action = form.action
     track(eventFormSubmit, {
-      action: typeof action === 'string' ? scrubUrl(action) : '',
+      action: typeof action === 'string' ? scrubResolvedUrl(action) : '',
       ...formIdentity(form),
     })
-  }
+  })
 
   window.addEventListener('input', onInput, true)
   window.addEventListener('submit', onSubmit, true)

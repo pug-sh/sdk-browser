@@ -1,0 +1,102 @@
+diff --git a/dist/record.js b/dist/record.js
+index 1fd916cfaa410ea1d1f7226c3400148e85156968..ded6a479c93ccf3443321ff74dc2aedfbda3d0c8 100644
+--- a/dist/record.js
++++ b/dist/record.js
+@@ -467,7 +467,7 @@ function extractOrigin(url) {
+ 	return origin;
+ }
+ var URL_IN_CSS_REF = /url\([ \t\n\r\f]*(?:(')([^']*)'|(")(.*?)"|((?:\\.|[^\\()"'\t\n\r\f ])+))[ \t\n\r\f]*\)/g;
+-var URL_PROTOCOL_MATCH = /^(?:[a-z+]+:)?\/\//i;
++var URL_PROTOCOL_MATCH = /^(?:[a-z+]+\\?:)?(?:\\?\/){2}/i;
+ var URL_WWW_MATCH = /^www\..*/i;
+ var DATA_URI = /^(data:)([^,]*),(.*)/i;
+ var BLOB_URI = /^blob:/i;
+@@ -479,7 +479,7 @@ function absolutifyURLs(cssText, href) {
+ 		if (URL_PROTOCOL_MATCH.test(filePath) || URL_WWW_MATCH.test(filePath)) return `url(${maybeQuote}${filePath}${maybeQuote})`;
+ 		if (DATA_URI.test(filePath) || BLOB_URI.test(filePath)) return `url(${maybeQuote}${filePath}${maybeQuote})`;
+ 		if (filePath[0] === "#") return `url(${maybeQuote}${filePath}${maybeQuote})`;
+-		if (filePath[0] === "/") return `url(${maybeQuote}${extractOrigin(href) + filePath}${maybeQuote})`;
++		if (/^\\?\//.test(filePath)) return `url(${maybeQuote}${extractOrigin(href) + filePath}${maybeQuote})`;
+ 		const filePathNoHash = filePath.split("#")[0];
+ 		const maybeHash = filePath.substring(filePathNoHash.length);
+ 		const stack = href.split("#")[0].split("/");
+@@ -716,6 +716,7 @@ function needMaskingText(node, maskTextClass, maskTextSelector, checkAncestors)
+ 	return false;
+ }
+ function onceIframeLoaded(iframeEl, listener, iframeLoadTimeout) {
++	listener = listenerWrapper(listener, true);
+ 	const win = iframeEl.contentWindow;
+ 	if (!win) return;
+ 	let fired = false;
+@@ -747,6 +748,7 @@ function onceIframeLoaded(iframeEl, listener, iframeLoadTimeout) {
+ 	iframeEl.addEventListener("load", listener);
+ }
+ function onceStylesheetLoaded(link, listener, styleSheetLoadTimeout) {
++	listener = listenerWrapper(listener, true);
+ 	let fired = false;
+ 	let styleSheetLoaded;
+ 	try {
+@@ -1219,8 +1221,9 @@ function on(type, fn, target = document) {
+ 		capture: true,
+ 		passive: true
+ 	};
+-	target.addEventListener(type, fn, options);
+-	return () => target.removeEventListener(type, fn, options);
++	const handler = listenerWrapper(fn);
++	target.addEventListener(type, handler, options);
++	return () => target.removeEventListener(type, handler, options);
+ }
+ var DEPARTED_MIRROR_ACCESS_WARNING = "Please stop import mirror directly. Instead of that,\r\nnow you can use replayer.getMirror() to access the mirror instance of a replayer,\r\nor you can use record.mirror to access the mirror instance during recording.";
+ /** @deprecated */
+@@ -1880,6 +1883,13 @@ var callbackWrapper = (cb) => {
+ 	});
+ 	return rrwebWrapped;
+ };
++var listenerWrapper = (cb, willRepeat) => (...args) => {
++	try {
++		return cb(...args);
++	} catch (error) {
++		errorHandler?.(error, willRepeat);
++	}
++};
+ // ../rrweb/src/record/observer.ts
+ var mutationBuffers = /* @__PURE__ */ new Set();
+ function getEventTarget(event) {
+@@ -2868,14 +2878,14 @@ var ShadowDomManager = class {
+ 			doc: shadowRoot,
+ 			mirror: this.mirror
+ 		}));
+-		setTimeout(() => {
++		setTimeout(listenerWrapper(() => {
+ 			if (this.shadowDoms.get(shadowRoot) !== handlers) return;
+ 			if (shadowRoot.adoptedStyleSheets && shadowRoot.adoptedStyleSheets.length > 0) this.bypassOptions.stylesheetManager.adoptStyleSheets(shadowRoot.adoptedStyleSheets, this.mirror.getId(src_default.host(shadowRoot)));
+ 			handlers.push(initAdoptedStyleSheetObserver({
+ 				mirror: this.mirror,
+ 				stylesheetManager: this.bypassOptions.stylesheetManager
+ 			}, shadowRoot));
+-		}, 0);
++		}, true), 0);
+ 	}
+ 	removeShadowRootsIn(n) {
+ 		if (this.shadowDoms.size === 0) return;
+@@ -2906,8 +2916,10 @@ var ShadowDomManager = class {
+ 		this.restoreHandlers.push(patch(element.prototype, "attachShadow", function(original) {
+ 			return function(option) {
+ 				const sRoot = original.call(this, option);
+-				const shadowRootEl = src_default.shadowRoot(this);
+-				if (shadowRootEl && inDom(this)) manager.addShadowRoot(shadowRootEl, doc);
++				listenerWrapper(() => {
++					const shadowRootEl = src_default.shadowRoot(this);
++					if (shadowRootEl && inDom(this)) manager.addShadowRoot(shadowRootEl, doc);
++				}, true)();
+ 				return sRoot;
+ 			};
+ 		}));
+@@ -3817,7 +3829,6 @@ function record(options = {}) {
+ 			shadowDomManager.reset();
+ 			canvasManager.reset();
+ 			recording = false;
+-			unregisterErrorHandler();
+ 		};
+ 	} catch (error) {
+ 		console.warn(error);

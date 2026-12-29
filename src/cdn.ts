@@ -4,6 +4,7 @@
 // package surface (unreachable via the exports map): importing the SDK stays side-effect free —
 // only executing this file as a script installs the global.
 import { autoInitFromScript, installPug, type PugStub, replayQueue, type StubMethod } from './cdn-install.js'
+import { readCurrentScript } from './current-script.js'
 import {
   destroy,
   getTrackingConsent,
@@ -20,6 +21,7 @@ import {
   track,
 } from './index.js'
 import { log } from './logger.js'
+import { safely } from './safely.js'
 import { SDK_VERSION } from './version.js'
 
 // `satisfies` pins the api to STUB_METHODS exactly (missing or extra keys fail to compile), so the
@@ -59,19 +61,8 @@ const api = {
   version: SDK_VERSION,
 } satisfies Record<StubMethod, (...args: never[]) => unknown> & { version: string }
 
-// Not document.currentScript: Document is [LegacyOverrideBuiltIns], so <img name="currentScript">
-// shadows it. A lookup that starts at the prototype skips those named properties.
-const readCurrentScript = (): Element | null => {
-  try {
-    return Reflect.get(Object.getPrototypeOf(document), 'currentScript', document)
-  } catch {
-    // A micro-frontend sandbox's Proxy document fails the getter's brand check.
-    return null
-  }
-}
-
-if (typeof window !== 'undefined') {
-  const installed = installPug(window as { pug?: PugStub }, api)
+safely('Installing the SDK', () => {
+  const installed = typeof window === 'undefined' ? null : installPug(window as { pug?: PugStub }, api)
   if (installed) {
     const hasQueuedInit = installed.pending.some(call => Array.isArray(call) && call[0] === 'init')
     // Auto-init (one-tag install) runs before replay so queued track/consent calls land after
@@ -79,4 +70,4 @@ if (typeof window !== 'undefined') {
     const autoInited = !hasQueuedInit && autoInitFromScript(readCurrentScript(), init)
     replayQueue(installed.pending, installed.dispatch, autoInited)
   }
-}
+})()

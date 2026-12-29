@@ -1,6 +1,7 @@
 import { uuidv7 } from 'uuidv7'
 import { log } from './logger.js'
 import { type PersistentStore, resolveStore } from './persistence.js'
+import { safely } from './safely.js'
 import type { GrantedGate } from './tracking-consent.js'
 import { isAutomationSuppressed, isStorageAvailable, makeStorageKey } from './utils.js'
 
@@ -9,6 +10,8 @@ interface StoredState {
   readonly startTime: number
   readonly lastActivityTime: number
   readonly deviceId: string
+  /** The `RecordingTrigger` that started recording this session, when the project's share did not pick it. */
+  readonly replayTrigger?: number
 }
 
 export interface SessionConfig {
@@ -151,7 +154,7 @@ const armTabRegistry = ({ detectClosedTabs }: { detectClosedTabs: boolean }): vo
       if (detectClosedTabs && allTabsWereClosed) {
         const existing = read()
         if (existing) {
-          rotate()
+          rotateSession()
         }
       }
 
@@ -293,7 +296,7 @@ const isExpired = (s: StoredState): boolean => {
 }
 
 // Rotates session only — preserves deviceId across sessions
-export const rotate = (): void => {
+const rotateSession = (): void => {
   if (!config.storageKey) {
     // As pug.ts's reportNoState: after a suppressed init() "before init()" is a confident wrong answer.
     if (isAutomationSuppressed()) {
@@ -319,11 +322,14 @@ export const rotate = (): void => {
   }
 }
 
+export const rotate = safely('rotate()', rotateSession)
+
 export const resolveSessionId = (): string => {
   try {
+    const before = state
     state = read() ?? state
     if (!state || isExpired(state)) {
-      rotate()
+      rotateSession()
     }
 
     if (!state) {
@@ -339,11 +345,42 @@ export const resolveSessionId = (): string => {
     if (!store?.crossSubdomain || next.lastActivityTime - lastPersistMs >= ACTIVITY_PERSIST_THROTTLE_MS) {
       write(next)
     }
+    // A trigger that storage had no room for. Not written again, or the activity would not be stored either.
+    if (before?.replayTrigger && before.sessionId === next.sessionId) {
+      state = { replayTrigger: before.replayTrigger, ...next }
+    }
     return next.sessionId
   } catch (err) {
     log.warn('Failed to resolve session ID:', err)
     return state?.sessionId ?? fallbackSessionId
   }
+}
+
+/**
+ * This tab's session, or null before the first event and once it has expired. After a rotate() or
+ * resetIdentity(), no event has carried it yet. Never starts, extends or re-reads one, so recording a
+ * session cannot keep it alive.
+ */
+export const currentSession = (): StoredState | null => (state && !isExpired(state) ? state : null)
+
+/** Kept in the session itself, so its other pages and tabs record too and every teardown clears it. */
+export const setReplayTrigger = (replayTrigger: number): void => {
+  if (!state) {
+    return
+  }
+  const stored = mayWriteToDevice() ? read() : null
+  // Another tab can have stored a new session meanwhile, whose ids a reset() put there.
+  if (stored?.sessionId !== state.sessionId) {
+    state = { ...state, replayTrigger }
+    return
+  }
+  // Or, for the same one, a later event and a trigger of its own.
+  state = {
+    ...state,
+    lastActivityTime: Math.max(state.lastActivityTime, stored.lastActivityTime),
+    replayTrigger: stored.replayTrigger ?? replayTrigger,
+  }
+  write(state)
 }
 
 /**

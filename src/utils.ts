@@ -197,6 +197,14 @@ export const scrubUrl = (raw: string): string =>
   // Not always a string: a form control named "action" shadows `form.action` with the element itself.
   typeof raw !== 'string' || redactedParams === false ? raw : raw.replace(QUERY_OR_FRAGMENT, redactParams)
 
+const LOGIN = /^(\s*[a-z][\w+.-]*:\/\/)[^/?#]*@/i
+
+/**
+ * `scrubUrl` for an address that the browser has made a full one. On a page opened as `https://name:password@…`
+ * those start with that name and password, which `location.href` leaves out. Never sent, whatever `redactUrlParams` is.
+ */
+export const scrubResolvedUrl = (url: string): string => scrubUrl(url.replace(LOGIN, '$1'))
+
 /**
  * `el`'s own `key`. A form's fields replace its properties and methods of the same name, so that
  * `form.id` is its `<input name="id">`, and any element a click goes through can be a form.

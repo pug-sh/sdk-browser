@@ -94,7 +94,7 @@ const codeFromHttpStatus = (status: number): GrpcCode => {
   return status >= 400 && status < 500 ? GrpcCode.InvalidArgument : GrpcCode.Unavailable
 }
 
-const errorFromResponse = async (res: Response, methodName: string): Promise<RpcError> => {
+const errorFromResponse = async (res: Response, path: string): Promise<RpcError> => {
   try {
     // Connect unary errors are JSON: { code: "<string>", message: "<text>" }. A non-Connect JSON
     // body (proxy/CDN) has no known string code and falls back to the HTTP status.
@@ -107,12 +107,12 @@ const errorFromResponse = async (res: Response, methodName: string): Promise<Rpc
     return new RpcError(message, code)
   } catch (err) {
     // Logged at debug so a truncated real Connect error stays distinguishable from a proxy page.
-    log.debug(`RPC ${methodName}: error body was not Connect JSON:`, err)
+    log.debug(`RPC ${path}: error body was not Connect JSON:`, err)
     return new RpcError(`HTTP ${res.status}`, codeFromHttpStatus(res.status))
   }
 }
 
-/** Headers for a Connect binary-codec request, shared by `unaryCall` and `transport.beacon`. */
+/** Headers for a Connect binary-codec request, shared by `connectFetch` and `transport.beacon`. */
 export const connectHeaders = (apiKey: string): Record<string, string> => ({
   'content-type': 'application/proto',
   'connect-protocol-version': '1',
@@ -120,42 +120,38 @@ export const connectHeaders = (apiKey: string): Record<string, string> => ({
 })
 
 /**
- * A unary RPC over the Connect protocol with the binary codec — hand-rolled `fetch` replacing
- * `@connectrpc/connect-web` to shrink the bundle, on the same wire format `transport.beacon` uses.
+ * One HTTP exchange with a Connect endpoint: `path` is `<service>/<method>`, plus the query of a GET.
+ * `read` turns the 2xx response into the result, inside the same timeout.
  *
  * Throws an {@link RpcError} for server rejections, network drops and timeouts, or the raw error for
- * a permanent local failure the batch layer must not retry.
+ * a permanent local failure the batch layer must not retry, such as an abort by `init.signal`.
  */
-export const unaryCall = async <I extends DescMessage, O extends DescMessage>(
+export const connectFetch = async <T>(
   endpoint: string,
   apiKey: string,
-  method: DescMethodUnary<I, O>,
-  message: MessageShape<I>,
+  path: string,
+  init: Omit<RequestInit, 'headers'>,
+  read: (res: Response) => Promise<T>,
   timeoutMs: number = DEFAULT_TIMEOUT_MS,
-): Promise<MessageShape<O>> => {
-  const url = `${endpoint.replace(/\/+$/, '')}/${method.parent.typeName}/${method.name}`
-  // Serialized outside the try: a toBinary failure is permanent, and catching it below would
-  // mislabel it a network drop.
-  const body = toBinary(method.input, message)
+): Promise<T> => {
   const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  const abort = () => controller.abort()
+  const timer = setTimeout(abort, timeoutMs)
+  // Joined by hand: AbortSignal.any() needs Safari 17.4.
+  init.signal?.addEventListener('abort', abort)
+  if (init.signal?.aborted) {
+    abort()
+  }
   try {
-    const res = await fetch(url, {
-      method: 'POST',
+    const res = await fetch(`${endpoint.replace(/\/+$/, '')}/${path}`, {
+      ...init,
       headers: connectHeaders(apiKey),
-      body,
       signal: controller.signal,
     })
     if (!res.ok) {
-      throw await errorFromResponse(res, method.name)
+      throw await errorFromResponse(res, path)
     }
-    // A 2xx whose body isn't protobuf (a captive portal, a CDN health page) makes fromBinary throw a
-    // cryptic wire-format error; check the content-type first so the message names the real cause.
-    const contentType = res.headers.get('content-type') ?? ''
-    if (contentType && !contentType.includes('proto')) {
-      throw new Error(`RPC ${method.name}: expected a protobuf response but got content-type "${contentType}"`)
-    }
-    return fromBinary(method.output, new Uint8Array(await res.arrayBuffer()))
+    return await read(res)
   } catch (err) {
     if (err instanceof RpcError) {
       throw err
@@ -163,7 +159,7 @@ export const unaryCall = async <I extends DescMessage, O extends DescMessage>(
     // A timeout aborts the controller; a network-level rejection throws TypeError. Both are
     // transient, so the batch layer keeps the events queued. The original rides as `cause` so
     // CORS/DNS/mixed-content drops are not all logged alike.
-    if (controller.signal.aborted) {
+    if (controller.signal.aborted && !init.signal?.aborted) {
       throw new RpcError('RPC timed out', GrpcCode.DeadlineExceeded, err)
     }
     if (err instanceof TypeError) {
@@ -174,5 +170,45 @@ export const unaryCall = async <I extends DescMessage, O extends DescMessage>(
     throw err
   } finally {
     clearTimeout(timer)
+    init.signal?.removeEventListener('abort', abort)
   }
+}
+
+/**
+ * Throws on a 2xx that isn't protobuf (a captive portal, a CDN health page): fromBinary would fail on it with a
+ * cryptic wire-format error, and an upload, which reads no body, would take it for success.
+ */
+export const requireProtobuf = (res: Response, method: string): void => {
+  const contentType = res.headers.get('content-type') ?? ''
+  if (contentType && !contentType.includes('proto')) {
+    throw new Error(`RPC ${method}: expected a protobuf response but got content-type "${contentType}"`)
+  }
+}
+
+/**
+ * A unary RPC over the Connect protocol with the binary codec — hand-rolled `fetch` replacing
+ * `@connectrpc/connect-web` to shrink the bundle, on the same wire format `transport.beacon` uses.
+ * Throws as {@link connectFetch} does.
+ */
+export const unaryCall = async <I extends DescMessage, O extends DescMessage>(
+  endpoint: string,
+  apiKey: string,
+  method: DescMethodUnary<I, O>,
+  message: MessageShape<I>,
+  timeoutMs?: number,
+): Promise<MessageShape<O>> => {
+  // Serialized outside connectFetch: a toBinary failure is permanent, and its catch would mislabel
+  // it a network drop.
+  const body = toBinary(method.input, message)
+  return connectFetch(
+    endpoint,
+    apiKey,
+    `${method.parent.typeName}/${method.name}`,
+    { method: 'POST', body },
+    async res => {
+      requireProtobuf(res, method.name)
+      return fromBinary(method.output, new Uint8Array(await res.arrayBuffer()))
+    },
+    timeoutMs,
+  )
 }

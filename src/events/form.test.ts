@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { log } from '../logger.js'
 import { setupFormTracking } from './form.js'
 
 describe('setupFormTracking', () => {
@@ -33,6 +34,18 @@ describe('setupFormTracking', () => {
     expect(track).toHaveBeenCalledWith('form_start', { formId: 'signup', formName: 'signup-form' })
   })
 
+  it('takes the text that a web component has for a form for none', () => {
+    const track = vi.fn()
+    const error = vi.spyOn(log, 'error')
+    cleanup = setupFormTracking(track)
+    const field = document.body.appendChild(document.createElement('x-field'))
+    Object.defineProperty(field, 'form', { value: 'signup' })
+    field.dispatchEvent(new Event('input', { bubbles: true }))
+
+    expect(track).not.toHaveBeenCalled()
+    expect(error).not.toHaveBeenCalled()
+  })
+
   it('sends an action with nothing to redact unchanged', () => {
     const track = vi.fn()
     cleanup = setupFormTracking(track)
@@ -61,6 +74,20 @@ describe('setupFormTracking', () => {
     expect(action).toContain('token=redacted')
     expect(action).toContain('plan=pro')
     expect(action).not.toContain('s3cr3t')
+  })
+
+  it('leaves out of the action the name and password that the page was opened with', () => {
+    document.head.innerHTML = '<base href="https://NAME:PASSWORD@a.test/shop/">'
+    const track = vi.fn()
+    cleanup = setupFormTracking(track)
+    const { form } = buildForm()
+    form.setAttribute('action', 'pay')
+    expect(form.action).toContain('NAME:PASSWORD')
+
+    form.dispatchEvent(new Event('submit', { bubbles: true }))
+    document.head.replaceChildren()
+
+    expect(track).toHaveBeenCalledWith('form_submit', expect.objectContaining({ action: 'https://a.test/shop/pay' }))
   })
 
   it('sends an empty action when a control named "action" shadows the form attribute', () => {

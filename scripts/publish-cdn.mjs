@@ -1,5 +1,6 @@
-// Publishes the built CDN bundle to Cloudflare R2 (served at https://cdn.pugs.dev): uploads
-// dist/cdn/pug.min.js{,.map,.LEGAL.txt} to <bucket>/vX.Y.Z/ with an immutable one-year cache header.
+// Publishes the built CDN bundles to Cloudflare R2 (served at https://cdn.pugs.dev): uploads
+// dist/cdn/{pug,pug-replay}.min.js{,.map,.LEGAL.txt} to <bucket>/vX.Y.Z/ with an immutable one-year
+// cache header.
 // The release workflow runs it on a version tag; by hand it is `bun run scripts/publish-cdn.mjs` after
 // `bun run build` (see RELEASING.md).
 //
@@ -8,7 +9,7 @@
 // missing files), different → abort before uploading anything (bump the version rather than
 // overwrite). The plan-everything-then-upload split lives in planAll (publish-cdn.lib.mjs) so a
 // mismatch on any artifact aborts before a single upload; its test pins that ordering guarantee. It
-// reprints the SRI, now guaranteed to match the live pug.min.js.
+// reprints the SRI, now guaranteed to match the live pug.min.js, which carries the recorder's.
 //
 // Talks to R2's S3 API as R2_ACCESS_KEY_ID / R2_SECRET_ACCESS_KEY, an R2 token with Object Read &
 // Write on the bucket only. PUG_CDN_BUCKET and CLOUDFLARE_ACCOUNT_ID override the bucket and account.

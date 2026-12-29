@@ -1,3 +1,4 @@
+import { safely } from '../safely.js'
 import type { TrackFn, WellKnownEventName } from '../track.js'
 import { getSafeElementText, isClickSuppressed, isElement, native } from '../utils.js'
 import { createForwardedClickDetector } from './forwarded-click.js'
@@ -20,7 +21,7 @@ export const setupRageClickTracking = (track: TrackFn) => {
   let clickCount = 0
   let reported = false
 
-  const onClick = (event: MouseEvent) => {
+  const onClick = safely('Tracking rage clicks', (event: MouseEvent) => {
     if (forwardedTo(event)) {
       return
     }
@@ -50,7 +51,7 @@ export const setupRageClickTracking = (track: TrackFn) => {
         y: origin.y,
       })
     }
-  }
+  })
 
   window.addEventListener('click', onClick, true)
 
@@ -88,17 +89,17 @@ export const setupDeadClickTracking = (track: TrackFn) => {
     return selection?.isCollapsed === false && (contains(selection.anchorNode) || contains(selection.focusNode))
   }
   let hadSelection = hasSelection()
-  const onSelectionChange = () => {
+  const onSelectionChange = safely('Following the selection', () => {
     const selected = hasSelection()
     if (selected || hadSelection) {
       selectionCount += 1
     }
     hadSelection = selected
-  }
+  })
 
   const forwardedTo = createForwardedClickDetector()
 
-  const settle = (current: Gesture) => {
+  const settle = safely('Tracking a dead click', (current: Gesture) => {
     if (current.settled) {
       return
     }
@@ -121,9 +122,9 @@ export const setupDeadClickTracking = (track: TrackFn) => {
       x: current.x,
       y: current.y,
     })
-  }
+  })
 
-  const onClick = (event: MouseEvent) => {
+  const onClick = safely('Looking for dead clicks', (event: MouseEvent) => {
     const control = forwardedTo(event)
     if (control) {
       // A field answers its label click by toggling or taking focus; a <button> only by what it does.
@@ -163,7 +164,7 @@ export const setupDeadClickTracking = (track: TrackFn) => {
       }
     }, 500)
     pendingTimers.add(timer)
-  }
+  })
 
   window.addEventListener('click', onClick, true)
   document.addEventListener('selectionchange', onSelectionChange)

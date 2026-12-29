@@ -9,6 +9,7 @@ import {
   isElement,
   isStorageAvailable,
   makeStorageKey,
+  scrubResolvedUrl,
   scrubUrl,
 } from './utils.js'
 
@@ -523,6 +524,32 @@ describe('scrubUrl', () => {
     // truthy and matches nothing — disabling redaction exactly like `false`, but silently.
     configureUrlRedaction([])
     expect(scrubUrl('https://x.com/reset?token=abc123')).toBe('https://x.com/reset?token=redacted')
+  })
+})
+
+describe('scrubResolvedUrl', () => {
+  afterEach(() => {
+    configureUrlRedaction(undefined)
+  })
+
+  it.each(['https://name:password@x.com/a', 'https://name@x.com/a', 'https://name:p@ssw@rd@x.com/a'])(
+    'takes the login out of %s, also with redaction disabled',
+    url => {
+      expect(scrubResolvedUrl(url)).toBe('https://x.com/a')
+      configureUrlRedaction(false)
+      expect(scrubResolvedUrl(url)).toBe('https://x.com/a')
+    },
+  )
+
+  it.each(['https://x.com/npm/a@1.2/b', 'https://x.com?to=a@b.co', 'https://x.com#a@b', 'mailto:a@b.co', '/a@b', ''])(
+    'does not take an @ further on for the end of one: %s',
+    url => {
+      expect(scrubResolvedUrl(url)).toBe(url)
+    },
+  )
+
+  it('redacts params as scrubUrl does', () => {
+    expect(scrubResolvedUrl('https://name:password@x.com/a?token=abc')).toBe('https://x.com/a?token=redacted')
   })
 })
 

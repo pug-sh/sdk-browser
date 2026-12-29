@@ -21,6 +21,7 @@ import {
   resolveDistinctId,
 } from './profile.js'
 import { ONE_SHOT_TIMEOUT_MS, unaryCall } from './rpc.js'
+import { safely } from './safely.js'
 import {
   clearSession,
   configureSession,
@@ -30,6 +31,7 @@ import {
   resolveSessionId,
   type SessionConfig,
 } from './session.js'
+import { createSessionReplay, discardStoppedRecordings, type SessionReplay } from './session-replay.js'
 import {
   type BeforeSendFn,
   configureBeforeSend,
@@ -99,6 +101,19 @@ export interface InitOptions {
   readonly session?: SessionConfig | undefined
   readonly autoCapture?: AutoCaptureConfig | undefined
   /**
+   * Records sessions for replay in the dashboard. **Off by default**, and `true` alone records nothing:
+   * replay must also be on in the project's settings, which choose the share of sessions to record and
+   * what else triggers a recording. Only sessions with `'granted'` consent are recorded.
+   *
+   * What visitors enter in form fields is masked, and everything inside `[data-pug-no-capture]` is left
+   * out. The rest of the page is recorded as it looks, so mark what must not be. `beforeSend` does not
+   * see recordings; `redactUrlParams` applies to the URLs in them.
+   *
+   * The recorder is a separate download, about 37 KB gzipped, made only for a session that is recorded, unless
+   * your bundler does not split code.
+   */
+  readonly sessionReplay?: boolean | undefined
+  /**
    * The consent state to start from, or a `TrackingConsentConfig` (`initial`, `onReject`,
    * `persist`, `respectGpc`). **Defaults to `'cookieless'`**: events flow, but no identifier is
    * written to the device until the user actually answers — pass `'granted'` to opt into full
@@ -165,7 +180,7 @@ export interface InitOptions {
    * sent. The README has the full list. Pass an array to replace it (matched case-insensitively by
    * exact name), or `false` to disable redaction and capture URLs verbatim. An empty array warns and
    * keeps the default list, because it would otherwise disable redaction exactly like `false`, but
-   * silently.
+   * silently. The name and password of a page opened as `https://name:password@…` are left out in any case.
    *
    * Applied before `beforeSend`, so a hook can still mask more.
    */
@@ -201,6 +216,7 @@ interface PugState {
   readonly dryRun: boolean
   readonly autoCapture: AutoCaptureController
   readonly trackingConsent: TrackingConsentController
+  readonly sessionReplay: SessionReplay | null
 }
 
 let state: PugState | null = null
@@ -252,7 +268,10 @@ const resolveRedactUrlParams = (params: unknown): readonly string[] | false | un
 
 // Untrusted: one-tag installs feed these from JSON, where `"dryRun": "false"` is truthy and so
 // silently enables what it names. Warn rather than coerce — coercing would move existing behavior.
-const warnOnNonBoolean = (options: InitOptions, key: 'debug' | 'dryRun' | 'excludeAutomatedBrowsers'): void => {
+const warnOnNonBoolean = (
+  options: InitOptions,
+  key: 'debug' | 'dryRun' | 'excludeAutomatedBrowsers' | 'sessionReplay',
+): void => {
   const value = options[key]
   if (value !== undefined && typeof value !== 'boolean') {
     log.warn(`${key} must be a boolean; received ${typeof value}. See the README options table.`)
@@ -291,7 +310,7 @@ const warnOnInsecureEndpoint = (endpoint: string): void => {
  * Reports a failed `init()` phase without letting it escape — `init()` must not throw into a host
  * application, and the SDK still runs (degraded) with the phase skipped.
  *
- * A `TypeError` here is one of the three consent-gate head guards firing: an SDK wiring fault, not a
+ * A `TypeError` here is one of the four consent-gate head guards firing: an SDK wiring fault, not a
  * hostile browser, so it is reported at error and named as such rather than as a warn that reads
  * like a blocked cookie store. @see docs/design-notes/tracking-consent.md#the-head-guards
  */
@@ -303,18 +322,20 @@ const reportInitFailure = (what: string, err: unknown): void => {
   log.warn(`Failed to ${what}:`, err)
 }
 
-export const init = (projectId: string, options: InitOptions) => {
+export const init = safely('init()', (projectId: string, options: InitOptions): void => {
   if (typeof window === 'undefined') {
     log.warn('init() called in a non-browser environment, skipping.')
     return
   }
 
   if (!projectId || typeof projectId !== 'string') {
-    throw new Error('[Pug SDK] projectId is required and must be a non-empty string')
+    log.error('init() requires a non-empty projectId string. Nothing is tracked.')
+    return
   }
 
-  if (!options.apiKey || typeof options.apiKey !== 'string') {
-    throw new Error('[Pug SDK] apiKey is required and must be a non-empty string')
+  if (!options?.apiKey || typeof options.apiKey !== 'string') {
+    log.error('init() requires a non-empty apiKey string. Nothing is tracked.')
+    return
   }
 
   if (state) {
@@ -334,6 +355,7 @@ export const init = (projectId: string, options: InitOptions) => {
   warnOnNonBoolean(options, 'debug')
   warnOnNonBoolean(options, 'dryRun')
   warnOnNonBoolean(options, 'excludeAutomatedBrowsers')
+  warnOnNonBoolean(options, 'sessionReplay')
   // No compiler protects a JS or one-tag install, so a silently ignored sanitizer means URLs the
   // integrator believes are masked lose that masking.
   if ('sanitizeUrl' in options) {
@@ -399,6 +421,16 @@ export const init = (projectId: string, options: InitOptions) => {
   const transport = createBatchedTransport(config.endpoint, options.apiKey, projectId, options.batch)
   const autoCapture = createAutoCaptureController(track, trackingConsent.isTracking)
 
+  let sessionReplay: SessionReplay | null = null
+  // Only a literal true: recording is the one thing here an integrator must have asked for.
+  if (options.sessionReplay === true && !options.dryRun) {
+    try {
+      sessionReplay = createSessionReplay(config.endpoint, options.apiKey, trackingConsent.isGranted)
+    } catch (err) {
+      reportInitFailure('set up session replay', err)
+    }
+  }
+
   state = {
     config,
     transport,
@@ -406,6 +438,7 @@ export const init = (projectId: string, options: InitOptions) => {
     dryRun: options.dryRun ?? false,
     autoCapture,
     trackingConsent,
+    sessionReplay,
   }
 
   if (state.dryRun) {
@@ -425,6 +458,11 @@ export const init = (projectId: string, options: InitOptions) => {
   // persistence the value is a per-load placeholder, and purging on that mints a new identity every
   // load. @see docs/design-notes/pug.md#non-granted-init
   if (!state.trackingConsent.isGranted()) {
+    try {
+      discardStoppedRecordings()
+    } catch (err) {
+      log.error('Failed to discard session recordings:', err)
+    }
     if (state.trackingConsent.isAuthoritative()) {
       // purgePersistedIdentity() drops the queue first, so it is not purged separately here.
       // init() returns void, so this outcome must not be left to be inferred from per-key errors: a
@@ -464,9 +502,9 @@ export const init = (projectId: string, options: InitOptions) => {
   state.autoCapture.setDesired(options.autoCapture)
 
   log.debug('Initialized.')
-}
+})
 
-export const setAutoCapture = (autoCapture: AutoCaptureConfig): void => {
+export const setAutoCapture = safely('setAutoCapture()', (autoCapture: AutoCaptureConfig): void => {
   if (!state) {
     reportNoState('setAutoCapture', 'setAutoCapture() called before init().')
     return
@@ -478,7 +516,7 @@ export const setAutoCapture = (autoCapture: AutoCaptureConfig): void => {
   if (!state.trackingConsent.isTracking()) {
     log.debug('setAutoCapture() stored selection; listeners activate after opt-in.')
   }
-}
+})
 
 /**
  * Drops the queued events off the device. `send: false` on every consent teardown — beaconing after
@@ -586,6 +624,14 @@ export const setTrackingConsent = (consent: TrackingConsent): boolean => {
       log.warn('Failed to re-arm tab tracking after consent was granted:', err)
     }
   } else {
+    let discarded = true
+    try {
+      state.sessionReplay?.stop(true)
+      discardStoppedRecordings()
+    } catch (err) {
+      discarded = false
+      log.error('Failed to discard session recordings:', err)
+    }
     // Identity removals run on every non-granted resolve — required when leaving 'granted', and
     // from another non-granted state a no-op in end state, though not free: they still issue
     // removals and may log on an unconfirmed one. The queue drop is scoped tighter, to transitions
@@ -597,7 +643,7 @@ export const setTrackingConsent = (consent: TrackingConsent): boolean => {
     // them destroyed the pre-banner page_view of every mid-page cookieless session for no
     // privacy gain, while a granted→granted re-assert kept its queue untouched.
     const dropQueue = resolved === 'denied' || wasGranted
-    ok = purgePersistedIdentity({ dropQueue }) && ok
+    ok = purgePersistedIdentity({ dropQueue }) && discarded && ok
   }
   state.autoCapture.apply()
   // Only on the transition *into* tracking: initUserAgentData() clears the hint cache synchronously
@@ -678,7 +724,7 @@ export const isConsentPending = (): boolean => {
   return state.trackingConsent.isPending()
 }
 
-export const destroy = () => {
+export const destroy = safely('destroy()', (): void => {
   if (typeof window === 'undefined') {
     return
   }
@@ -698,6 +744,12 @@ export const destroy = () => {
   } catch (err) {
     log.error('Error during transport destroy:', err)
   }
+  // After the events: a browser takes 64 KiB of keepalive requests at a time, and a recording can be sent again.
+  try {
+    state.sessionReplay?.destroy()
+  } catch (err) {
+    log.error('Error during session replay destroy:', err)
+  }
 
   destroySession()
   destroyProfile()
@@ -708,7 +760,7 @@ export const destroy = () => {
   cookielessIdentifyWarned = false
   setAutomationSuppressed(false)
   state = null
-}
+})
 
 /**
  * Clears the current user's identity for a logout or account switch: a fresh session and device ID,
@@ -881,7 +933,13 @@ export const track: TrackFn = (kind: string, props?: Record<string, unknown>, op
       return
     }
     state.transport.send(event, { immediate }).catch((err: Error) => log.error(`Failed to send event "${kind}":`, err))
+    if (consent === 'granted') {
+      state.sessionReplay
+        ?.onTrack(kind, event.sessionId)
+        .catch((err: unknown) => log.error('Session replay failed:', err))
+    }
   } catch (err) {
-    log.error(`Unexpected error in track("${kind}"):`, err)
+    // `kind` itself can be what fails to turn into text.
+    log.error(`Unexpected error in track(${safeStringify(kind)}):`, err)
   }
 }

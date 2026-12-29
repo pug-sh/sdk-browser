@@ -1,3 +1,4 @@
+import { safely } from '../safely.js'
 import type { TrackFn, WellKnownEventName } from '../track.js'
 
 const eventScroll = 'scroll' satisfies WellKnownEventName
@@ -7,19 +8,17 @@ export const setupScrollTracking = (track: TrackFn) => {
   // Throttle: captures scroll position at the end of the window, not at the trigger point
   const THROTTLE_MS = 2000
 
-  const onScroll = () => {
-    if (timer) {
-      return
-    }
+  const report = safely('Tracking a scroll', () => {
+    timer = null
+    const scrollable = document.body.scrollHeight - window.innerHeight
+    track(eventScroll, {
+      percent: scrollable > 0 ? Math.min(100, Math.max(0, Math.round((window.scrollY / scrollable) * 100))) : 0,
+      scrollY: Math.max(0, Math.round(window.scrollY)),
+    })
+  })
 
-    timer = setTimeout(() => {
-      const scrollable = document.body.scrollHeight - window.innerHeight
-      track(eventScroll, {
-        percent: scrollable > 0 ? Math.min(100, Math.max(0, Math.round((window.scrollY / scrollable) * 100))) : 0,
-        scrollY: Math.max(0, Math.round(window.scrollY)),
-      })
-      timer = null
-    }, THROTTLE_MS)
+  const onScroll = () => {
+    timer ??= setTimeout(report, THROTTLE_MS)
   }
 
   window.addEventListener(eventScroll, onScroll)

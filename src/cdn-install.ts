@@ -109,7 +109,7 @@ export const installPug = (w: { pug?: PugStub }, api: CdnApi): InstallResult | n
         })
       }
     } catch (err) {
-      // A queued init('') throws by design; one bad call must not kill the rest of the replay.
+      // One bad call must not kill the rest of the replay.
       log.error(`Queued ${method}() call failed:`, err)
     }
   }
