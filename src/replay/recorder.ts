@@ -89,6 +89,8 @@ export interface ReplayHost {
   /** The size of all keepalive requests under way. A recorder stopped just before shares the browser's limit. */
   readonly leaving: { bytes: number }
   readonly scrubUrl: (url: string) => string
+  /** For the addresses of pages. Throws when the integrator's function for them fails, which ends the recording. */
+  readonly maskPageUrl: (url: string) => string
   readonly getSafeLinkTarget: (el: Element) => string | undefined
   readonly log: typeof log
 }
@@ -180,6 +182,7 @@ export const startRecording = (host: ReplayHost): Recorder => {
 
   const redact = createRedactor(
     host.scrubUrl,
+    host.maskPageUrl,
     host.getSafeLinkTarget,
     guarded((el: HTMLStyleElement | HTMLLinkElement, css: string, more?: { title: string }): void => {
       const { mirror } = record
@@ -240,7 +243,7 @@ export const startRecording = (host: ReplayHost): Recorder => {
       sessionStartTime: owner.startTime,
       firstEventTime,
       lastEventTime,
-      pageUrl: isFirst ? host.scrubUrl(location.href).slice(0, MAX_PAGE_URL_LENGTH) : '',
+      pageUrl: isFirst ? host.maskPageUrl(location.href).slice(0, MAX_PAGE_URL_LENGTH) : '',
       trigger: owner.trigger,
       rageClickCount: isOptional ? 0 : rageClickCount,
       deadClickCount: isOptional ? 0 : deadClickCount,
@@ -331,7 +334,7 @@ export const startRecording = (host: ReplayHost): Recorder => {
   }
 
   // What changed in a place while it was marked is missing, and so is all of it if it was marked from the start. Asked
-  // of a redacted event, which has a change to the marker only if it was taken off.
+  // of a redacted event, which has a change to the marker only if the place is recorded now, masked or in full.
   const isUnmarking = (event: eventWithTime): boolean =>
     event.type === EventType.IncrementalSnapshot &&
     event.data.source === IncrementalSource.Mutation &&

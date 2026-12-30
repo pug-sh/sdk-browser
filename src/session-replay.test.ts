@@ -309,6 +309,44 @@ describe('createSessionReplay', () => {
     expect(host()).toMatchObject({ scrubUrl: scrubResolvedUrl, getSafeLinkTarget, log })
   })
 
+  describe('the address of a page', () => {
+    const PAGE = 'https://a.test/people/jane?token=abc'
+    const withMask = async (maskUrl: unknown) => {
+      replay = createSessionReplay('https://e', 'key', GRANTED, maskUrl as (url: string) => string)
+      await track()
+      return host().maskPageUrl
+    }
+
+    it('has its sensitive params redacted', async () => {
+      expect((await withMask(undefined))(PAGE)).toBe('https://a.test/people/jane?token=redacted')
+    })
+
+    it('goes through maskUrl after that', async () => {
+      const maskUrl = vi.fn((url: string) => url.replace('jane', ':id'))
+
+      expect((await withMask(maskUrl))(PAGE)).toBe('https://a.test/people/:id?token=redacted')
+      expect(maskUrl).toHaveBeenCalledExactlyOnceWith('https://a.test/people/jane?token=redacted')
+    })
+
+    it('can be left out', async () => {
+      expect((await withMask(() => ''))(PAGE)).toBe('')
+    })
+
+    it('ends the recording when maskUrl fails, without repeating it', async () => {
+      const maskPageUrl = await withMask((url: string) => {
+        throw new RangeError(`cannot mask ${url}`)
+      })
+
+      expect(() => maskPageUrl(PAGE)).toThrow(new Error('sessionReplay.maskUrl threw a RangeError'))
+    })
+
+    it.each([undefined, null, 7, Promise.resolve('a')])('ends it when maskUrl returns %s', async value => {
+      const maskPageUrl = await withMask(() => value)
+
+      expect(() => maskPageUrl(PAGE)).toThrow(new Error('sessionReplay.maskUrl did not return a string'))
+    })
+  })
+
   it('does not start when consent went away while the recorder was loading', async () => {
     let granted = true
     replay = createSessionReplay('https://e', 'key', (() => granted) as typeof GRANTED)

@@ -19,9 +19,13 @@ once there is a session to record.
 
 ## What it takes to be recorded
 
-Three separate yeses: `sessionReplay: true` from the integrator, the project's settings, and the visitor's
-`'granted'` consent. The option takes only a literal `true`, because a one-tag install supplies untyped
-JSON, where `"false"` is truthy, and recording must never be on by accident.
+Three separate yeses: `sessionReplay` from the integrator, the project's settings, and the visitor's
+`'granted'` consent. The option takes only a literal `true` or an object with a `maskUrl` function, because a
+one-tag install supplies untyped JSON, where `"false"` is truthy, and recording must never be on by accident.
+
+`maskUrl` is no option of its own, because then a version without it would ignore it and record the addresses that it
+was to mask. An object is no `true` to such a version, so it records nothing. Nor does this one without the function,
+as in `{}` or in JSON, where `"maskUrl"` can only be a string.
 
 The gate is `isGranted()`, not `isTracking()`: a recording is filed under a session and a distinct id, and a
 cookieless visitor has neither. Withdrawing consent discards what is not uploaded yet, as it does the event
@@ -114,6 +118,8 @@ element is added but not when it changes, so a marker set later did not count.
 
 So `redact.ts` decides by itself. A node is shown, masked or hidden, whichever is strictest for itself and for
 what it is shown in, and that leads out through slots, shadow roots and same-origin frames up to the document.
+`data-pug-no-capture="mask"` masks, and with any other value the marker hides, so that a typo shows nothing. An SDK
+from before the value was read hides the place too.
 Built-in properties are read off their prototypes, and nothing is remembered from one event to the next. A
 node that is not on the page counts as hidden, because nothing says that it may be recorded.
 
@@ -142,6 +148,10 @@ which saves it the work.
   `srcdoc`, and a JSON object or list in an attribute. Astro, Inertia and Livewire keep a page's state in one, such as
   `data-page='{"user":…}'`.
 - **a link's address**, down to what the click tracker would send, using its own rule.
+- **the addresses of pages**, by the integrator's `maskUrl`: the page's own, and those that links, forms, embedded pages
+  and a `<link>` such as `rel="canonical"` lead to. They are resolved first, since `maskUrl` is promised a full one, and
+  in a masked place they are left out. Not those of files, which would not load. When `maskUrl` fails, the recorder gives
+  up, like `beforeSend`, which drops the event: whatever else it did would record an address that should be masked.
 - **the name and password that a page was opened with**, as in `https://name:password@…`. Every address that is
   completed with the page's own would repeat them. [`scrubResolvedUrl`](utils.md#scruburl) takes them out.
 - **URL params that `redactUrlParams` covers**, in attributes and CSS. A URL that the page shows as text is recorded
@@ -369,4 +379,5 @@ frame.
 - Images, videos and fonts load from their own URLs at playback, so one that needs a login or has expired
   does not show.
 - `beforeSend` does not see recordings: its contract is one event with named properties, and a recording has
-  none. A path that it masks in `$url` is therefore still in the recording.
+  none. A path that it masks in `$url` is therefore still in the recording, unless `maskUrl` masks it too.
+- The address of a file that is relative to the page's path is completed with that path, which `maskUrl` does not see.

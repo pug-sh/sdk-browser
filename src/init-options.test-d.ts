@@ -17,6 +17,8 @@ declare const days: number | undefined
 declare const list: readonly string[] | false | undefined
 declare const state: 'granted' | 'denied' | 'cookieless' | undefined
 declare const reject: 'denied' | 'cookieless' | undefined
+declare const mask: (url: string) => string
+declare const maybeMask: typeof mask | undefined
 declare const minutes: number | undefined
 declare const count: number | undefined
 
@@ -44,6 +46,17 @@ const noBatch: InitOptions = { apiKey: 'k', batch: undefined }
 const sessionOnly: SessionConfig = { idleTimeoutMinutes: minutes }
 const consentOnly: TrackingConsentConfig = { initial: state }
 
+// Recording has to be asked for, so an object that says nothing must not turn it on, and one whose function is missing
+// would record the addresses it was to mask. `pug.test.ts` covers the runtime half, for JSON that no compiler sees.
+const masked: InitOptions = { apiKey: 'k', sessionReplay: { maskUrl: mask } }
+// @ts-expect-error an empty object must not turn recording on
+const inferred: InitOptions = { apiKey: 'k', sessionReplay: {} }
+// @ts-expect-error nor must one that can lack the function
+const unmasked: InitOptions = { apiKey: 'k', sessionReplay: { maskUrl: maybeMask } }
+
+void masked
+void inferred
+void unmasked
 void options
 void batchOnly
 void noBatch

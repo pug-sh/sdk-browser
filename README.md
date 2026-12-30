@@ -49,7 +49,7 @@ Always call `pug.init()` first in the snippet; the SDK drops calls made before i
 ></script>
 ```
 
-`data-options` is JSON, so it carries any init option that is JSON-expressible, including the privacy ones: `trackingConsent`, `maxAgeDays`, `redactUrlParams`, `autoCapture`, `sessionReplay`, `session`, `batch`, `debug`. That matters here more than elsewhere, because `beforeSend` is a function and therefore **not** available on this install: [`redactUrlParams`](#sensitive-url-params-are-redacted) is the only URL masking a one-tag page gets, and it is on by default. If you need to mask paths or whole URLs, use the [loader snippet](#script-tag-cdn) with a queued `init` call, or the npm package.
+`data-options` is JSON, so it carries any init option that is JSON-expressible, including the privacy ones: `trackingConsent`, `maxAgeDays`, `redactUrlParams`, `autoCapture`, `sessionReplay`, `session`, `batch`, `debug`. That matters here more than elsewhere, because `beforeSend` and session replay's `maskUrl` are functions and therefore **not** available on this install: [`redactUrlParams`](#sensitive-url-params-are-redacted) is the only URL masking a one-tag page gets, and it is on by default. If you need to mask paths or whole URLs, use the [loader snippet](#script-tag-cdn) with a queued `init` call, or the npm package.
 
 The whole object is untrusted input that no compiler ever checks, so every field is validated at runtime and **fails closed**: an unknown `trackingConsent` key, an unparseable `data-options`, or a missing `data-project-id`/`data-api-key` aborts the auto-init or falls back to the most restrictive setting rather than the most permissive one.
 
@@ -158,7 +158,7 @@ optOutTracking()
 | `dryRun` | `boolean` | `false` | Builds events as normal but never sends them, and records no sessions. Does not change consent, or what `isTrackingEnabled()` reports. |
 | `excludeAutomatedBrowsers` | `boolean` | `false` | Send nothing from browsers driven by automation (Playwright, Puppeteer, Selenium, headless Chrome). See [Automated browsers](#automated-browsers). |
 | `autoCapture` | `boolean \| AutoCaptureSelection` | `true` | Controls SDK-owned automatic listeners. `false` disables all automatic capture; an object is an **allowlist** enabling only the keys set to `true`, with every omitted key off. |
-| `sessionReplay` | `boolean` | `false` | Records sessions, so you can play them back in the dashboard. Also needs session replay to be on in the project's settings, and the visitor's `'granted'` consent. See [Session replay](#session-replay). |
+| `sessionReplay` | `boolean \| { maskUrl: (url: string) => string }` | `false` | Records sessions, so you can play them back in the dashboard. The object form also masks the page addresses in them. Also needs session replay to be on in the project's settings, and the visitor's `'granted'` consent. See [Session replay](#session-replay). |
 | `trackingConsent` | `'granted' \| 'cookieless' \| 'denied' \| TrackingConsentConfig` | `'cookieless'` | Initial consent. **Defaults to `'cookieless'`** (events flow, no identifier is written to the device), so the out-of-the-box install stores nothing before the user answers. While denied, automatic listeners stay off and `track()` / `identify()` are ignored; `'cookieless'` keeps events flowing without identity. Object form: `initial` seeds the state used until the user answers, `onReject` sets what `optOutTracking()` applies (`'denied'` by default, or `'cookieless'`), `persist: true` remembers the choice across reloads, `respectGpc: true` honors the browser's [Global Privacy Control](#global-privacy-control) signal. |
 | `crossSubdomainTracking` | `boolean \| { domain: string }` | `false` | **Off by default**: sharing identity across subdomains weakens browser isolation from same-origin to same-site, so it is an explicit opt-in. `false` keeps persistence origin-scoped in `localStorage`; `true` shares identity (anonymous ID, external ID, session, consent) across subdomains via a first-party cookie on the auto-discovered registrable domain, and `{ domain }` pins that cookie domain explicitly. See [Cross-subdomain tracking](#cross-subdomain-tracking) for fallback behavior and the multi-tenant caveat. |
 | `maxAgeDays` | `number` | `365` | How long the SDK's stored identifiers are kept. The deadline is **absolute**: stamped at first write, never extended by later visits. See [Retention](#retention). |
@@ -433,7 +433,7 @@ Add the `data-pug-no-capture` attribute to any element whose text should not be 
 
 Only the text and a link's `href` are left out; `id` and `class` are still sent, so keep PII out of those as well.
 
-In a [session recording](#session-replay) the element is left out altogether, and an empty box of its size and `class` stands in for it.
+In a [session recording](#session-replay) the element is left out altogether, and an empty box of its size and `class` stands in for it. Write `data-pug-no-capture="mask"` to have it recorded with its text masked instead. For clicks the two are the same.
 
 #### `beforeSend`: redact, rewrite or drop any event
 
@@ -517,16 +517,34 @@ A recording shows the page as the visitor saw it, with any names, emails or amou
 | Form fields and `contenteditable` regions | Masked: `*` for each character. Pictures and other media in an editor are left out. Which checkboxes and radio buttons are ticked does show. |
 | Hidden inputs and file inputs | Left out. |
 | [`data-pug-no-capture`](#data-pug-no-capture-dont-capture-element-text) elements | Left out, with everything inside them and where on them the visitor points or clicks. Their size and `class` stay. Once you take the attribute off, what is inside is recorded, so clear anything sensitive first. |
+| `data-pug-no-capture="mask"` elements | Recorded with all text masked, and without the addresses of links, forms and embedded pages. Pictures, the shapes of a chart, and where the visitor points or clicks do show. To leave one of those out, such as somebody's photo or a PIN pad, put a plain `data-pug-no-capture` on it, which works in here too. Any other value, a typo included, leaves the element out. |
 | JSON objects and lists in attributes, where frameworks keep a page's state | Left out. |
 | Any other text, including URLs shown as text, and attributes such as `alt`, `title` or `data-*` | Recorded, unless the project's settings mask all text. Even then, these stay: common states such as `data-state="open"`, because the page's styles depend on them; attributes of your own with no hyphen in their name, such as `<div user="Jane">`; and text in your CSS, in `content` or an inline SVG. |
-| Links | Their address is [cut short](#a-clicked-links-address-is-cut-short), as it is for a click. |
+| Links | Their address is [cut short](#a-clicked-links-address-is-cut-short), as it is for a click, and then goes through [`maskUrl`](#maskurl-mask-the-addresses-in-a-recording). |
 | Other URLs, in attributes and CSS | [Sensitive params](#sensitive-url-params-are-redacted) are redacted. |
 
-If your page repeats what a visitor types, as a live preview does, the repetition counts as the page's own text, so mark it with `data-pug-no-capture`.
+If your page repeats what a visitor types, as a live preview does, the repetition counts as the page's own text, so mark it with `data-pug-no-capture`. The page's `<title>` is text as well, and can be marked too.
 
-`beforeSend` does not see recordings, so whatever you remove there has to be hidden in one of these ways too. The path of the page's URL cannot be: it is always recorded.
+`beforeSend` does not see recordings, so whatever you remove there has to be hidden in one of these ways too, and what it masks in URLs with `maskUrl`.
 
 Images, videos and fonts load from their own URLs when you play a recording, so one does not show if it needs a login, has been removed since, or has a redacted param in its URL, as signed URLs often do. An image embedded in the page as a `data:` URL shows if it is no larger than 24 KB. What is inside a `<canvas>` or an iframe from another site is not recorded.
+
+#### `maskUrl`: mask the addresses in a recording
+
+A recording says which page it is of, and where the links on it lead. If those addresses hold IDs or names, pass a function that masks them. It can be the one that your [`beforeSend`](#beforesend-redact-rewrite-or-drop-any-event) uses:
+
+```ts
+init('your-project-id', {
+  apiKey: 'your-api-key',
+  sessionReplay: { maskUrl },
+})
+```
+
+It is called for every address of a page: the page's own, and those that links, forms, embedded pages and tags such as `<link rel="canonical">` lead to. It gets a full URL, in which [sensitive params](#sensitive-url-params-are-redacted) are already redacted, and what it returns is recorded. A page can hold thousands of links, so keep it cheap.
+
+- The URLs of images, styles and fonts do not go through it, because these could not be shown without, and neither does a URL that the page shows as text. An image whose URL is relative to the page's is recorded with its full one, so `photo.png` on `/people/jane/` still tells that path.
+- **Fails closed:** if it throws or returns anything but a string, recording stops until the next page load, and nothing more of the page is sent. As with `beforeSend`, only the error's type is logged. If `maskUrl` is not a function, nothing is recorded at all.
+- Not available on the one-tag install, whose `data-options` is JSON.
 
 #### What it costs the page
 

@@ -90,7 +90,7 @@ in the right direction: if the expected error stops happening, tsc reports the u
 | `track-types.test-d.ts` | `TrackFn` as one generic signature, not overloads |
 | `event-identity.test-d.ts` | `EventIdentity`'s `?: never` members: four spellings of "cookieless event carrying identity" |
 | `before-send-types.test-d.ts` | `BeforeSendFn`/`BeforeSendEvent`: README idioms compile, bag reassignment doesn't, return stays `\| void` |
-| `init-options.test-d.ts` | the `\| undefined` spelling of every optional `InitOptions` member |
+| `init-options.test-d.ts` | the `\| undefined` spelling of every optional `InitOptions` member, and `sessionReplay`'s required `maskUrl` |
 | `consent-gate.test-d.ts` | the `ConsentGate` brands and the arity of all four gated factories |
 | `cross-subdomain-types.test-d.ts` | `CrossSubdomainConfig`'s required `domain` and `maxAgeDays?: never` |
 | `replay/redact.test-d.ts` | that somebody has looked at every kind of change rrweb records, also after an upgrade |
@@ -197,9 +197,9 @@ is not granted.
 
 ### `src/session-replay.ts` + `src/replay/`: session replay ([design note](docs/design-notes/session-replay.md))
 
-`createSessionReplay(endpoint, apiKey, isGranted)` decides which sessions are recorded; `replay/recorder.ts`
-records them with rrweb. **Off by default**: it needs a literal `sessionReplay: true`, the project's settings
-and `'granted'` consent.
+`createSessionReplay(endpoint, apiKey, isGranted, maskUrl?)` decides which sessions are recorded; `replay/recorder.ts`
+records them with rrweb. **Off by default**: it needs a literal `sessionReplay: true` or `{ maskUrl }` with a function,
+the project's settings and `'granted'` consent.
 
 **Invariants:**
 
@@ -213,6 +213,10 @@ and `'granted'` consent.
 - Every recorded event passes `replay/redact.ts`, which goes from each node out through slots, shadow roots and
   frames, and hides a node it cannot place. Two things are left to rrweb: `maskAllInputs` masks what is typed
   into fields, and `BLOCKED` in `recorder.ts` leaves out hidden and file inputs and `<noscript>`.
+- `data-pug-no-capture="mask"` records a place with its text masked. Any other value of the marker leaves the place out,
+  and to the click trackers all values are the same.
+- The address of a page, unlike a file's, goes through `maskPageUrl`, and so through the integrator's `maskUrl`. When that
+  fails, it throws on purpose: the recorder then gives up, and no address is recorded unmasked.
 - `replay/css.ts` repairs the CSS that is recorded of a page: it puts the base in front of relative addresses, takes
   from the source the values that the browser leaves out when a script reads a rule, keeps the conditions of an
   `@import`, and reads out a `<link>` again that has come to show another file. All of it passes the redactor, so the
@@ -459,7 +463,7 @@ All three artifacts are drift-guarded by `make check-codegen`, CI, and `well-kno
 - **Barrel** (`src/index.ts`) re-exports `init`, `destroy`, `track`, `reset`, `identify`,
   `setAutoCapture`, `setTrackingConsent`, `optInTracking`, `optOutTracking`, `isTrackingEnabled`,
   `getTrackingConsent`, `isConsentPending`, `rotate`, and types `PugConfig`, `InitOptions`,
-  `AutoCaptureSelection`, `AutoCaptureConfig`, `CrossSubdomainConfig`, `TrackingConsent`,
+  `AutoCaptureSelection`, `AutoCaptureConfig`, `CrossSubdomainConfig`, `SessionReplayConfig`, `TrackingConsent`,
   `TrackingConsentConfig`, `RejectConsent`, `BatchConfig`, `BatchOptions`, `TrackOptions`,
   `SessionConfig`, `JsonValue`, `JsonObject`, `PropValue`, `TrackFn`, `TrackEventProps`,
   `BeforeSendEvent`, `BeforeSendFn`, `WellKnownEventName`, `WellKnownEventPropsMap`. Deprecated alias

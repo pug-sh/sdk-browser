@@ -16,9 +16,10 @@ const find = <E extends Element = HTMLElement>(selector: string, root: ParentNod
 const setText = (el: Element, text: string) => {
   ;(el.firstChild as Text).data = text
 }
-const createTestRedactor = () =>
+const createTestRedactor = (maskPageUrl = scrubUrl) =>
   createRedactor(
     scrubUrl,
+    maskPageUrl,
     getSafeLinkTarget,
     () => {},
     () => {},
@@ -37,7 +38,11 @@ const render = (host: Element, html: string): ShadowRoot => {
 // Through the recorder and rrweb, so that these pin what is uploaded, whichever part an upgrade moves.
 const recordPage = async (
   html: string | null,
-  options: { change?: () => void | Promise<void>; maskAllText?: boolean } = {},
+  options: {
+    change?: () => void | Promise<void>
+    maskAllText?: boolean
+    maskPageUrl?: (url: string) => string
+  } = {},
 ) => {
   if (html !== null) {
     document.body.innerHTML = html
@@ -55,6 +60,7 @@ const recordPage = async (
       uploaded.push(gunzipSync(fromBinary(UploadRecordingChunkRequestSchema, body).data).toString())
     },
     scrubUrl,
+    maskPageUrl: options.maskPageUrl ?? scrubUrl,
     getSafeLinkTarget,
     log,
     leaving: { bytes: 0 },
@@ -69,9 +75,11 @@ const recordPage = async (
 
 const redactAttributes = (
   attributes: Record<string, unknown>,
-  { maskAllText = false, el = document.createElement('div') as Element } = {},
+  { maskAllText = false, el = document.createElement('div') as Element, maskPageUrl = scrubUrl } = {},
 ): Record<string, unknown> => {
-  document.body.append(el)
+  if (!el.isConnected) {
+    document.body.append(el)
+  }
   record.mirror.add(el, { id: 1 } as serializedNodeWithId)
   const event = {
     type: EventType.IncrementalSnapshot,
@@ -84,7 +92,7 @@ const redactAttributes = (
     },
     timestamp: 0,
   } as unknown as eventWithTime
-  const json = createTestRedactor()(event, maskAllText) as string
+  const json = createTestRedactor(maskPageUrl)(event, maskAllText) as string
   return JSON.parse(json).data.attributes[0].attributes
 }
 
@@ -311,6 +319,83 @@ describe('createRedactor', () => {
       '"href":"#"',
       '"href":"mailto:redacted"',
     ])
+  })
+
+  it('masks the addresses of pages, and leaves those of files as they are', async () => {
+    history.replaceState(null, '', '/people/SECRET-page')
+    document.head.innerHTML = `<link rel="canonical" href="/people/SECRET-canonical"><link rel="icon" href="/people/icon.png">
+      <link rel="preload stylesheet" href="/people/a.css">`
+    const json = await recordPage(
+      `<a href="/people/SECRET-link">a</a><map><area href="/people/SECRET-area"></map><a href="#here">b</a>
+       <form action="/people/SECRET-action"><button formaction="/people/SECRET-button"></button></form>
+       <q cite="/people/SECRET-source">c</q><img src="/people/photo.png"><x-save action="save"></x-save>`,
+      {
+        maskPageUrl: url => url.replace(/people\/.*/, 'people/:id'),
+        change: () => {
+          find('a').setAttribute('href', '/people/SECRET-link-later')
+          find('form').setAttribute('action', 'people/SECRET-action-later')
+          find('link').setAttribute('href', '/people/SECRET-canonical-later')
+        },
+      },
+    )
+    history.replaceState(null, '', '/')
+
+    expect(json).not.toContain('SECRET')
+    expect(json.match(/"http:\/\/localhost:3000\/people\/:id"/g)).toHaveLength(10)
+    for (const kept of ['/people/icon.png"', '/people/a.css"', '/people/photo.png"', '"action":"save"', '"href":"#"']) {
+      expect(json).toContain(kept)
+    }
+  })
+
+  it.each(['', '#', '#top', '?page=2', 'people/jane', '//b.test/jane', 'javascript:void(0)', 'https://'])(
+    'only ever has full addresses masked, also of a form with action="%s"',
+    async action => {
+      const seen: string[] = []
+      const json = await recordPage(`<p>shown</p><form action="${action}"></form>`, {
+        maskPageUrl: url => {
+          seen.push(new URL(url).href)
+          return 'masked'
+        },
+      })
+
+      expect(json).toContain('shown')
+      expect(seen).toHaveLength(action === 'https://' ? 2 : 3) // the page's own twice, and none for what is no address
+      expect(json).toContain(action === 'https://' ? '"attributes":{}' : '"action":"masked"')
+    },
+  )
+
+  it('asks no web component of the page for what only a <link> has', async () => {
+    customElements.define(
+      'x-link',
+      class extends HTMLElement {
+        get rel(): string {
+          throw new TypeError('of the page')
+        }
+      },
+    )
+
+    expect(await recordPage('<x-link href="/a">shown</x-link>')).toContain('shown')
+  })
+
+  it('masks what a <link> preloads unless the page is shown with it', async () => {
+    const addresses = (attributes: Record<string, string>) => {
+      const el = Object.assign(document.createElement('link'), attributes)
+      return redactAttributes({ href: 'https://a.test/jane' }, { el, maskPageUrl: () => 'masked' }).href
+    }
+
+    expect(addresses({ rel: 'preload', as: 'fetch' })).toBe('masked')
+    expect(addresses({ rel: 'alternate' })).toBe('masked')
+    expect(addresses({})).toBe('masked')
+    expect(addresses({ rel: 'preload', as: 'style' })).toBe('https://a.test/jane')
+    expect(addresses({ rel: 'alternate stylesheet' })).toBe('https://a.test/jane')
+    expect(addresses({ rel: 'apple-touch-icon' })).toBe('https://a.test/jane')
+  })
+
+  it('masks the address of an embedded page, which nobody needs to play a recording', () => {
+    const el = document.createElement('iframe')
+    const maskPageUrl = () => 'masked'
+
+    expect(redactAttributes({ rr_src: 'https://pay.test/session/1' }, { el, maskPageUrl }).rr_src).toBe('masked')
   })
 
   it('scrubs the addresses in style sheets and style attributes', async () => {
@@ -1142,6 +1227,141 @@ describe('createRedactor', () => {
       expect(json).toContain('shown')
       expect(json).not.toContain('SECRET')
       expect(json).not.toContain('isChecked')
+    })
+  })
+
+  describe('data-pug-no-capture="mask"', () => {
+    it('masks the text of a place, and records the rest of it', async () => {
+      document.head.innerHTML = '<title data-pug-no-capture="mask">SECRET-tab</title>'
+      const json = await recordPage(
+        `<p title="shown tip">shown</p>
+         <section data-pug-no-capture="mask">
+           <h1 class="big" title="SECRET-tip" data-customer="SECRET jane@example.com">SECRET-text</h1>
+           <img src="/photo.png" alt="SECRET-alt"><a href="/people/SECRET-link">SECRET-name</a>
+           <input placeholder="SECRET-hint"><input type="submit" value="SECRET-button">
+           <select><option label="SECRET-option">SECRET-choice</option></select>
+           <input type="checkbox" value="SECRET-box"><input type="radio" value="SECRET-radio">
+           <i style="background: url('data:image/svg+xml,%3Csvg%3E%3Ctext%3ESECRET')"></i>
+           <style>.in-there { color: red }</style><svg><path d="M0 0h9"></path><text>SECRET-svg</text></svg>
+         </section>`,
+        {
+          change: () => {
+            find('p').textContent = 'shown later'
+            find('h1').textContent = 'SECRET-text-later'
+            find('h1').title = 'SECRET-tip-later'
+            find('section').insertAdjacentHTML('beforeend', '<b title="SECRET-added">SECRET-added</b>')
+            for (const box of document.querySelectorAll<HTMLInputElement>('[type=checkbox],[type=radio]')) {
+              box.click()
+            }
+          },
+        },
+      )
+
+      expect(json).not.toContain('SECRET')
+      expect(json.match(/"isChecked":true/g)).toHaveLength(2)
+      for (const kept of [
+        'shown tip',
+        'shown later',
+        '"big"',
+        '/photo.png',
+        '.in-there {',
+        'M0 0h9',
+        '"***********"',
+      ]) {
+        expect(json).toContain(kept)
+      }
+    })
+
+    it.each([
+      ['button', '<button data-pug-no-capture="mask" class="big" title="SECRET" aria-label="SECRET">SECRET</button>'],
+      ['editor', '<div data-pug-no-capture="mask" class="big" contenteditable data-placeholder="SECRET">SECRET</div>'],
+    ])('covers the marked %s itself', async (_name, html) => {
+      const json = await recordPage(html, {
+        change: () => find('.big').setAttribute('aria-description', 'SECRET-later'),
+      })
+
+      expect(json).toContain('"class":"big"')
+      expect(json).toContain('"aria-description":"************"')
+      expect(json).not.toContain('SECRET')
+    })
+
+    it('says of no form or embedded page in it where it leads', async () => {
+      const addresses = (html: string, name: string) => {
+        document.body.innerHTML = `<div data-pug-no-capture="mask">${html}</div>`
+        const el = find('div').firstElementChild as Element
+        return redactAttributes({ [name]: 'https://a.test/jane', class: 'kept' }, { el })
+      }
+
+      expect(addresses('<form></form>', 'action')).toEqual({ class: 'kept' })
+      expect(addresses('<button></button>', 'formaction')).toEqual({ class: 'kept' })
+      expect(addresses('<iframe></iframe>', 'rr_src')).toEqual({ class: 'kept' })
+    })
+
+    it('leaves the pictures out of an editor, as without it', async () => {
+      const picture = (name: string) => `<img src="/${name}.png">`
+      const json = await recordPage(
+        `<div data-pug-no-capture="mask">${picture('shown')}<p contenteditable>${picture('SECRET-in')}</p></div>
+         <div data-pug-no-capture="mask" contenteditable>${picture('SECRET-pasted')}</div>`,
+      )
+
+      expect(json).toContain('/shown.png')
+      expect(json).not.toContain('SECRET')
+    })
+
+    it('covers what a web component shows, and where the links in it lead', async () => {
+      document.body.innerHTML = `<user-card data-pug-no-capture="mask"></user-card>
+        <x-frame>SECRET-slotted<a href="/people/SECRET-slotted">SECRET</a></x-frame>`
+      const link = '<a href="/people/SECRET-link">SECRET-name</a>'
+      const root = render(find('user-card'), link)
+      render(find('x-frame'), '<div data-pug-no-capture="mask"><slot></slot></div>')
+      const json = await recordPage(null, {
+        change: () => {
+          root.append('SECRET-added')
+          find('a', root).setAttribute('href', '/people/SECRET-later')
+          find('x-frame').insertAdjacentHTML('beforeend', link)
+        },
+      })
+
+      expect(json.match(/"href":"[^"]*"/g)?.slice(1)).toEqual(Array(4).fill('"href":"#"'))
+      expect(json).not.toContain('SECRET')
+    })
+
+    it('gives way to the plain marker, inside it and around it', async () => {
+      const json = await recordPage(
+        `<section data-pug-no-capture="mask"><b data-pug-no-capture class="in">SECRET</b></section>
+         <section data-pug-no-capture class="out"><b data-pug-no-capture="mask">SECRET</b></section>`,
+        {
+          change: () => {
+            for (const b of document.querySelectorAll('b')) {
+              b.append('SECRET')
+            }
+          },
+        },
+      )
+
+      for (const name of ['in', 'out']) {
+        expect(json).toContain(`{"class":"${name}","rr_width":"0px","rr_height":"0px"},"childNodes":[]`)
+      }
+      expect(json).not.toContain('"******"')
+    })
+
+    it.each(['', 'true', 'masked', 'MASK', 'mask '])('is not what the value "%s" says', async value => {
+      const json = await recordPage(`<p>shown</p><b data-pug-no-capture="${value}">SECRET</b>`)
+
+      expect(json).toContain('shown')
+      expect(json).toContain('"rr_width":"0px"')
+      expect(json).not.toContain('"******"')
+    })
+
+    it('still shows where the visitor points and clicks', () => {
+      document.body.innerHTML = '<div data-pug-no-capture="mask"></div>'
+      record.mirror.add(find('div'), { id: 1 } as serializedNodeWithId)
+      const redact = createTestRedactor()
+      const event = (data: object) =>
+        redact({ type: EventType.IncrementalSnapshot, data, timestamp: 0 } as unknown as eventWithTime, false)
+
+      expect(event({ source: IncrementalSource.MouseInteraction, type: 2, id: 1, x: 5, y: 5 })).toBeDefined()
+      expect(event({ source: IncrementalSource.MouseMove, positions: [{ id: 1, x: 5, y: 5 }] })).toBeDefined()
     })
   })
 

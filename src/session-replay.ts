@@ -33,6 +33,12 @@ export const discardStoppedRecordings = (): void => {
   uploads = undefined
 }
 
+/**
+ * What `init({ sessionReplay })` takes. `maskUrl` is required in the object, so that `{}` cannot turn recording on, and
+ * a missing function cannot let addresses through that it was to mask.
+ */
+export type SessionReplayConfig = boolean | { readonly maskUrl: (url: string) => string }
+
 type Settings = Partial<Omit<GetRecordingSettingsResponse, '$typeName' | '$unknown'>>
 
 // Worked out from the id rather than drawn, so that all of a session's pages and tabs agree with nothing
@@ -45,7 +51,12 @@ const isInShare = (sessionId: string, share: number): boolean =>
  * download, made only once there is a session to record.
  * @see docs/design-notes/session-replay.md
  */
-export const createSessionReplay = (endpoint: string, apiKey: string, isGranted: GrantedGate) => {
+export const createSessionReplay = (
+  endpoint: string,
+  apiKey: string,
+  isGranted: GrantedGate,
+  maskUrl?: ((url: string) => string) | undefined,
+) => {
   if (typeof isGranted !== 'function') {
     throw new TypeError('createSessionReplay requires the isGranted consent gate')
   }
@@ -91,6 +102,22 @@ export const createSessionReplay = (endpoint: string, apiKey: string, isGranted:
       }
       return {}
     }
+  }
+
+  // Fails closed, as `beforeSend` does: the recorder gives up on a throw, and the reason leaves out what maskUrl was
+  // given, which its own error can repeat.
+  const maskPageUrl = (url: string): string => {
+    const scrubbed = scrubResolvedUrl(url)
+    let masked: unknown
+    try {
+      masked = maskUrl ? maskUrl(scrubbed) : scrubbed
+    } catch (err) {
+      throw new Error(`sessionReplay.maskUrl threw a ${err instanceof Error ? err.name : typeof err}`)
+    }
+    if (typeof masked !== 'string') {
+      throw new Error('sessionReplay.maskUrl did not return a string')
+    }
+    return masked
   }
 
   const stop = (discard: boolean): void => {
@@ -176,6 +203,7 @@ export const createSessionReplay = (endpoint: string, apiKey: string, isGranted:
           },
           leaving,
           scrubUrl: scrubResolvedUrl,
+          maskPageUrl,
           getSafeLinkTarget,
           log,
         })
