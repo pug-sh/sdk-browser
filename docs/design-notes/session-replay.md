@@ -302,6 +302,7 @@ A chunk stays queued until it is acknowledged; the server overwrites a repeat, s
 
 After giving up, a recorder does nothing more. A new one starts with the next page load, once consent was withdrawn
 and given again, or after a session that is not recorded. After a failure of `maskUrl`, only the first of these counts.
+What an earlier session has recorded on the page is still uploaded then, since `maskUrl` worked for it.
 
 ## Pausing
 

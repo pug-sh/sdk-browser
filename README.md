@@ -543,7 +543,7 @@ init('your-project-id', {
 It is called for every address of a page: the page's own, and those that links, forms, embedded pages and tags such as `<link rel="canonical">` lead to. It gets a full URL, in which [sensitive params](#sensitive-url-params-are-redacted) are already redacted, and what it returns is recorded. An `<object>` or `<embed>` counts as an embedded page, unless its `type` says that it is an image, audio or video. A page can hold thousands of links, so keep it cheap.
 
 - The URLs of images, styles and fonts do not go through it, because these could not be shown without, and neither does a URL that the page shows as text. An image whose URL is relative to the page's is recorded with its full one, so `photo.png` on `/people/jane/` still tells that path.
-- **Fails closed:** if it throws or returns anything but a string, recording stops until the next page load or `init()`, and nothing more of the page is sent. As with `beforeSend`, only the error's type is logged. If `maskUrl` is not a function, nothing is recorded at all.
+- **Fails closed:** if it throws or returns anything but a string, recording stops until the next page load or `init()`, and nothing more of that recording is sent. As with `beforeSend`, only the error's type is logged. If `maskUrl` is not a function, nothing is recorded at all.
 - Not available on the one-tag install, whose `data-options` is JSON.
 
 #### What it costs the page

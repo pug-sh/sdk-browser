@@ -410,9 +410,13 @@ describe('createRedactor', () => {
     ['math', 'href'],
     ['x-button', 'href'],
     ['div', 'itemid'],
+    ['svg', 'itemid'],
+    ['object', 'itemid', 'image/svg+xml'],
+    ['embed', 'itemid', 'video/mp4'],
+    ['link', 'itemid', 'image/png'],
     ['input', 'formaction', 'image'],
   ])('masks where <%s %s> leads, with the type %s', (tag, name, type = '') => {
-    const el = document.createElement(tag)
+    const el = tag === 'svg' ? document.createElementNS('http://www.w3.org/2000/svg', tag) : document.createElement(tag)
     el.setAttribute('type', type)
 
     expect(redactAttributes({ [name]: 'https://a.test/jane' }, { el, maskPageUrl: () => 'masked' })).toEqual({
@@ -1356,6 +1360,7 @@ describe('createRedactor', () => {
       expect(addresses('<object></object>', 'data')).toEqual({ class: 'kept' })
       expect(addresses('<embed>', 'src')).toEqual({ class: 'kept' })
       expect(addresses(picture, 'data')).toEqual({ data: 'https://a.test/jane', class: 'kept' })
+      expect(addresses(picture, 'itemid')).toEqual({ class: 'kept' })
     })
 
     it('leaves the pictures out of an editor, as without it', async () => {

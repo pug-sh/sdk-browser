@@ -187,6 +187,31 @@ describe('session replay, from init() to the network', () => {
     expect(uploads).toEqual([])
   })
 
+  it('still uploads what an earlier session recorded while maskUrl worked', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    settings = { enabled: true, share: 0, triggers: { eventNames: ['checkout'] }, maskAllText: false }
+    let isBroken = false
+    start({ sessionReplay: { maskUrl: () => (isBroken ? (undefined as never) : 'masked') } })
+    const sessions = []
+    isDown = true
+    for (const isLast of [false, true]) {
+      isBroken = isLast
+      track('checkout')
+      await settle()
+      sessions.push(currentSession()?.sessionId)
+      rotate()
+      track('page_view') // of a session that is not recorded
+      await settle()
+    }
+    isDown = false
+    uploads.length = 0
+    await advance(60_000)
+
+    expect(warn).toHaveBeenCalledOnce()
+    warn.mockRestore()
+    expect(uploads).toEqual([expect.objectContaining({ sessionId: sessions[0], pageUrl: 'masked' })])
+  })
+
   it.each(['denied', 'cookieless'] as const)('sends nothing of any session once consent is %s', async consent => {
     settings = { enabled: true, share: 0.5, maskAllText: false }
     start()

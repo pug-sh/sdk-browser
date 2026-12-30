@@ -48,8 +48,9 @@ const MEDIA = /^(?:background|cite|data|poster|rr_src|src|srcset)$/
 const PAGE_ADDRESS =
   /^(?:form action|(?:button|input) formaction|(?:embed|\S*frame) (?:rr_)?src|object data|\S+ (?:cite|href|itemid))$/
 
-// Says of an <embed>, <link> or <object> that the page is shown with its file. Any other leads to a page, and a <link>
-// often to this one, as a canonical address does.
+// These can name a file as well. SHOWN_WITH tells one that the page is shown with: any other leads to a page, and that
+// of a <link> often to this one, as a canonical address does.
+const FILE_ADDRESS = /^(?:embed src|link href|object data)$/
 const SHOWN_WITH = /\b(?:audio|font|image|video|icon|style)/i
 
 // A whole document in an attribute, like srcdoc.
@@ -267,11 +268,11 @@ export const createRedactor = (
       }
       // In a drawing, an href names a file or another part of it. An <object> without an address shows nothing, and with
       // the page's own the player would load that.
-      if (
-        !isDrawing &&
-        PAGE_ADDRESS.test(`${tag} ${name}`) &&
-        !(/^(?:embed|link|object)$/.test(tag) && (!value || isShownWith(el as HTMLLinkElement)))
-      ) {
+      const attribute = `${tag} ${name}`
+      const isFile = isDrawing
+        ? name === 'href'
+        : FILE_ADDRESS.test(attribute) && (!value || isShownWith(el as HTMLLinkElement))
+      if (PAGE_ADDRESS.test(attribute) && !isFile) {
         return cleanPageUrl(resolve(value, baseOf(el)))
       }
       return isSrcset ? value.replace(/\S+/g, scrubUrl) : scrubUrl(value)
