@@ -16,6 +16,7 @@ export {
   type PugConfig,
   type RejectConsent,
   reset,
+  type SessionReplayConfig,
   setAutoCapture,
   setTrackingConsent,
   type TrackingConsent,

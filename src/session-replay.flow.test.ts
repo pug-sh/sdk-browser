@@ -13,7 +13,14 @@ vi.hoisted(() => vi.useFakeTimers())
 let settings: object
 let isDown: boolean
 let isSlow: boolean
-const uploads: { sessionId: string; distinctId: string; trigger: number; keepalive: boolean; text: string }[] = []
+const uploads: {
+  sessionId: string
+  distinctId: string
+  trigger: number
+  pageUrl: string
+  keepalive: boolean
+  text: string
+}[] = []
 const events: { sessionId: string; distinctId: string }[] = []
 
 const fetchMock = vi.fn(async (input: string | Request, { body, keepalive = false }: RequestInit = {}) => {
@@ -22,8 +29,9 @@ const fetchMock = vi.fn(async (input: string | Request, { body, keepalive = fals
     return new Response(JSON.stringify(settings))
   }
   if (url.includes('UploadRecordingChunk')) {
-    const { sessionId, distinctId, trigger, data } = fromBinary(UploadRecordingChunkRequestSchema, body as Uint8Array)
-    uploads.push({ sessionId, distinctId, trigger, keepalive, text: gunzipSync(data).toString() })
+    const chunk = fromBinary(UploadRecordingChunkRequestSchema, body as Uint8Array)
+    const { sessionId, distinctId, trigger, pageUrl } = chunk
+    uploads.push({ sessionId, distinctId, trigger, pageUrl, keepalive, text: gunzipSync(chunk.data).toString() })
     if (isSlow) {
       return new Promise<Response>(() => {})
     }
@@ -110,6 +118,98 @@ describe('session replay, from init() to the network', () => {
 
     expect(uploads[0].text).toContain('?ref=redacted')
     expect(uploads[0].text).not.toContain('SECRET')
+  })
+
+  it('masks the address of the page, and of the links on it, with maskUrl', async () => {
+    history.replaceState(null, '', '/people/SECRET-page?ref=SECRET-ref')
+    document.body.innerHTML = '<p>first</p><a href="/people/SECRET-link">next</a>'
+    start({
+      redactUrlParams: ['ref'],
+      sessionReplay: { maskUrl: url => url.replace(/people\/[^?]+/, 'people/:id') },
+    })
+    track('page_view')
+    await settle()
+    history.replaceState(null, '', '/')
+
+    expect(uploads[0].pageUrl).toBe('http://localhost:3000/people/:id?ref=redacted')
+    expect(uploads[0].text).toContain('"href":"http://localhost:3000/people/:id"')
+    expect(uploads[0].text).not.toContain('SECRET')
+  })
+
+  it('records nothing when maskUrl throws, and goes on tracking', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    start({
+      sessionReplay: {
+        maskUrl: url => {
+          throw new TypeError(`SECRET ${url}`)
+        },
+      },
+    })
+    track('page_view')
+    await settle()
+    await changePage('later')
+    track('click')
+    await advance(10_000)
+    const warnings = warn.mock.calls.map(args => args.map(String).join(' '))
+    warn.mockRestore()
+
+    expect(uploads).toEqual([])
+    expect(events).toHaveLength(2)
+    expect(warnings).toEqual([expect.stringContaining('sessionReplay.maskUrl threw a TypeError')])
+    expect(warnings[0]).not.toContain('SECRET')
+  })
+
+  it('records nothing more of the page once maskUrl has failed, even if it would work again', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    settings = { enabled: true, share: 0, triggers: { eventNames: ['checkout'] }, maskAllText: false }
+    let isBroken = true
+    start({
+      sessionReplay: {
+        maskUrl: url => {
+          if (isBroken) {
+            throw new TypeError('not yet')
+          }
+          return url
+        },
+      },
+    })
+    track('checkout')
+    await settle()
+    isBroken = false
+    rotate()
+    track('page_view') // of a session that is not recorded
+    await settle()
+    track('checkout')
+    await settle()
+
+    expect(warn).toHaveBeenCalledOnce()
+    warn.mockRestore()
+    expect(uploads).toEqual([])
+  })
+
+  it('still uploads what an earlier session recorded while maskUrl worked', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    settings = { enabled: true, share: 0, triggers: { eventNames: ['checkout'] }, maskAllText: false }
+    let isBroken = false
+    start({ sessionReplay: { maskUrl: () => (isBroken ? (undefined as never) : 'masked') } })
+    const sessions = []
+    isDown = true
+    for (const isLast of [false, true]) {
+      isBroken = isLast
+      track('checkout')
+      await settle()
+      sessions.push(currentSession()?.sessionId)
+      rotate()
+      track('page_view') // of a session that is not recorded
+      await settle()
+    }
+    isDown = false
+    uploads.length = 0
+    await advance(60_000)
+
+    expect(warn).toHaveBeenCalledOnce()
+    warn.mockRestore()
+    expect(uploads).toEqual([expect.objectContaining({ sessionId: sessions[0], pageUrl: 'masked' })])
   })
 
   it.each(['denied', 'cookieless'] as const)('sends nothing of any session once consent is %s', async consent => {

@@ -44,6 +44,7 @@ const start = (host: Partial<ReplayHost> = {}): void => {
     session: () => session,
     upload,
     scrubUrl,
+    maskPageUrl: scrubUrl,
     getSafeLinkTarget,
     log,
     leaving: { bytes: 0 },
@@ -152,6 +153,16 @@ describe('startRecording', () => {
     document.dispatchEvent(new Event('DOMContentLoaded'))
     await advance()
     expect(chunks()[0].events.map(({ type }) => type)).toEqual([EventType.Meta, EventType.FullSnapshot])
+  })
+
+  it('gives the page address as the integrator masks it', async () => {
+    history.replaceState(null, '', '/people/jane')
+    start({ maskPageUrl: url => url.replace('jane', ':id') })
+    await advance()
+
+    const [{ message, text }] = chunks()
+    expect(message.pageUrl).toBe('http://localhost:3000/people/:id')
+    expect(text).not.toContain('jane')
   })
 
   it('cuts the page address to what the server takes', async () => {
@@ -613,7 +624,7 @@ describe('startRecording', () => {
     it('does not claim to record the next session once it has given up on this one', async () => {
       let isBroken = false
       start({
-        scrubUrl: url => {
+        maskPageUrl: url => {
           if (isBroken) {
             throw new Error('boom')
           }
@@ -630,7 +641,7 @@ describe('startRecording', () => {
 
     it('does not let its own failure reach the page', async () => {
       start({
-        scrubUrl: () => {
+        maskPageUrl: () => {
           throw new Error('boom')
         },
       })
@@ -654,7 +665,7 @@ describe('startRecording', () => {
     it('lets go of a page whose first snapshot it cannot redact', () => {
       const { insertRule } = CSSStyleSheet.prototype
       start({
-        scrubUrl: () => {
+        maskPageUrl: () => {
           throw new Error('boom')
         },
       })
@@ -934,6 +945,28 @@ describe('startRecording', () => {
         .map(({ text }) => text)
         .join(),
     ).not.toContain('SECRET')
+  })
+
+  it('takes a new snapshot of a place whose marker comes to mask it only, or is taken off after that', async () => {
+    document.body.innerHTML = '<section data-pug-no-capture><b>name</b></section>'
+    const section = document.querySelector('section') as HTMLElement
+    start()
+    await advance()
+    const last = () =>
+      JSON.stringify(
+        chunks()
+          .at(-1)
+          ?.events.find(({ type }) => type === EventType.FullSnapshot),
+      )
+    expect(last()).not.toContain('****')
+
+    section.setAttribute('data-pug-no-capture', 'mask')
+    await advance()
+    expect(last()).toContain('"****"')
+
+    section.removeAttribute('data-pug-no-capture')
+    await advance(61_000)
+    expect(last()).toContain('"name"')
   })
 
   it('lets go of the style sheets of the page once it has stopped', async () => {
@@ -1615,6 +1648,7 @@ describe('the recorder as the second file it is on the CDN', () => {
       session: () => session,
       upload,
       scrubUrl,
+      maskPageUrl: scrubUrl,
       getSafeLinkTarget,
       log,
       leaving: { bytes: 0 },

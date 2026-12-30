@@ -33,6 +33,12 @@ export const discardStoppedRecordings = (): void => {
   uploads = undefined
 }
 
+/**
+ * What `init({ sessionReplay })` takes. `maskUrl` is required in the object, so that `{}` cannot turn recording on, and
+ * a missing function cannot let addresses through that it was to mask.
+ */
+export type SessionReplayConfig = boolean | { readonly maskUrl: (url: string) => string }
+
 type Settings = Partial<Omit<GetRecordingSettingsResponse, '$typeName' | '$unknown'>>
 
 // Worked out from the id rather than drawn, so that all of a session's pages and tabs agree with nothing
@@ -45,7 +51,12 @@ const isInShare = (sessionId: string, share: number): boolean =>
  * download, made only once there is a session to record.
  * @see docs/design-notes/session-replay.md
  */
-export const createSessionReplay = (endpoint: string, apiKey: string, isGranted: GrantedGate) => {
+export const createSessionReplay = (
+  endpoint: string,
+  apiKey: string,
+  isGranted: GrantedGate,
+  maskUrl?: ((url: string) => string) | undefined,
+) => {
   if (typeof isGranted !== 'function') {
     throw new TypeError('createSessionReplay requires the isGranted consent gate')
   }
@@ -59,6 +70,7 @@ export const createSessionReplay = (endpoint: string, apiKey: string, isGranted:
   let destroyed = false
   // The last session reported as left out, so that it is reported once and not at every event.
   let leftOut: string | undefined
+  let hasMaskFailed = false
 
   if (!isGranted()) {
     log.debug("Session replay is waiting for 'granted' consent.")
@@ -91,6 +103,24 @@ export const createSessionReplay = (endpoint: string, apiKey: string, isGranted:
       }
       return {}
     }
+  }
+
+  // Fails closed, as `beforeSend` does: the recorder gives up on a throw, and no other is started. The reason leaves out
+  // what maskUrl was given, which its own error can repeat.
+  const maskPageUrl = (url: string): string => {
+    const scrubbed = scrubResolvedUrl(url)
+    let failure = 'did not return a string'
+    try {
+      const masked: unknown = maskUrl ? maskUrl(scrubbed) : scrubbed
+      if (typeof masked === 'string') {
+        return masked
+      }
+      Promise.resolve(masked).catch(() => {}) // an async function's own error, which would turn up as the page's
+    } catch (err) {
+      failure = `threw a ${err instanceof Error ? err.name : typeof err}`
+    }
+    hasMaskFailed = true
+    throw new Error(`sessionReplay.maskUrl ${failure}`)
   }
 
   const stop = (discard: boolean): void => {
@@ -152,7 +182,7 @@ export const createSessionReplay = (endpoint: string, apiKey: string, isGranted:
       })
       const loaded = await recorderModule
       // Asked again: the session or the consent may have ended meanwhile.
-      if (loaded && isCurrent()) {
+      if (loaded && isCurrent() && !hasMaskFailed) {
         picked = {
           sessionId,
           trigger: currentSession()?.replayTrigger ?? RecordingTrigger.SHARE,
@@ -176,6 +206,7 @@ export const createSessionReplay = (endpoint: string, apiKey: string, isGranted:
           },
           leaving,
           scrubUrl: scrubResolvedUrl,
+          maskPageUrl,
           getSafeLinkTarget,
           log,
         })

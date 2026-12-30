@@ -1,5 +1,5 @@
 diff --git a/dist/record.js b/dist/record.js
-index 1fd916cfaa410ea1d1f7226c3400148e85156968..ded6a479c93ccf3443321ff74dc2aedfbda3d0c8 100644
+index 1fd916cfaa410ea1d1f7226c3400148e85156968..afe6cbb386f77cc10e94b96876a64a808d233de8 100644
 --- a/dist/record.js
 +++ b/dist/record.js
 @@ -467,7 +467,7 @@ function extractOrigin(url) {
@@ -20,6 +20,15 @@ index 1fd916cfaa410ea1d1f7226c3400148e85156968..ded6a479c93ccf3443321ff74dc2aedf
  		const filePathNoHash = filePath.split("#")[0];
  		const maybeHash = filePath.substring(filePathNoHash.length);
  		const stack = href.split("#")[0].split("/");
+@@ -654,7 +654,7 @@ function getHref(doc, customHref) {
+ }
+ function transformAttribute(doc, tagName, name, value) {
+ 	if (!value) return value;
+-	if (name === "src" || name === "href" && !(tagName === "use" && value[0] === "#")) return absoluteToDoc(doc, value);
++	if (name === "src" || name === "href" && value[0] !== "#") return absoluteToDoc(doc, value);
+ 	else if (name === "xlink:href" && value[0] !== "#") return absoluteToDoc(doc, value);
+ 	else if (name === "background" && [
+ 		"table",
 @@ -716,6 +716,7 @@ function needMaskingText(node, maskTextClass, maskTextSelector, checkAncestors)
  	return false;
  }

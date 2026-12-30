@@ -23,6 +23,10 @@ const json = (body: unknown, status = 200) => new Response(JSON.stringify(body),
 const fetchMock = vi.fn((..._args: Parameters<typeof fetch>) => Promise.resolve(json(ON)))
 const answer = (settings: object) => fetchMock.mockImplementation(async () => json(settings))
 
+const fail = () => {
+  throw new Error('of the page')
+}
+
 let replay: SessionReplay
 
 /** What `track()` does for an event with full consent. */
@@ -307,6 +311,84 @@ describe('createSessionReplay', () => {
     await track()
 
     expect(host()).toMatchObject({ scrubUrl: scrubResolvedUrl, getSafeLinkTarget, log })
+  })
+
+  describe('the address of a page', () => {
+    const PAGE = 'https://a.test/people/jane?token=abc'
+    const withMask = async (maskUrl: unknown) => {
+      replay = createSessionReplay('https://e', 'key', GRANTED, maskUrl as (url: string) => string)
+      await track()
+      return host().maskPageUrl
+    }
+
+    it('has its sensitive params redacted', async () => {
+      expect((await withMask(undefined))(PAGE)).toBe('https://a.test/people/jane?token=redacted')
+    })
+
+    it('goes through maskUrl after that', async () => {
+      const maskUrl = vi.fn((url: string) => url.replace('jane', ':id'))
+
+      expect((await withMask(maskUrl))(PAGE)).toBe('https://a.test/people/:id?token=redacted')
+      expect(maskUrl).toHaveBeenCalledExactlyOnceWith('https://a.test/people/jane?token=redacted')
+    })
+
+    it('can be left out', async () => {
+      expect((await withMask(() => ''))(PAGE)).toBe('')
+    })
+
+    it('ends the recording when maskUrl fails, without repeating it', async () => {
+      const maskPageUrl = await withMask((url: string) => {
+        throw new RangeError(`cannot mask ${url}`)
+      })
+
+      expect(() => maskPageUrl(PAGE)).toThrow(new Error('sessionReplay.maskUrl threw a RangeError'))
+    })
+
+    it.each([undefined, null, 7, Promise.resolve('a')])('ends it when maskUrl returns %s', async value => {
+      const maskPageUrl = await withMask(() => value)
+
+      expect(() => maskPageUrl(PAGE)).toThrow(new Error('sessionReplay.maskUrl did not return a string'))
+    })
+
+    it('ends it when maskUrl is async, and keeps its error from the page', async () => {
+      const onUnhandled = vi.fn()
+      process.on('unhandledRejection', onUnhandled)
+      const maskPageUrl = await withMask(async (url: string) => {
+        throw new RangeError(`cannot mask ${url}`)
+      })
+
+      expect(() => maskPageUrl(PAGE)).toThrow(new Error('sessionReplay.maskUrl did not return a string'))
+      await vi.advanceTimersByTimeAsync(0)
+      process.off('unhandledRejection', onUnhandled)
+      expect(onUnhandled).not.toHaveBeenCalled()
+    })
+
+    it.each<[string, () => void]>([
+      ['throws', fail],
+      ['returns nothing', () => {}],
+    ])('has nothing recorded any more once maskUrl %s, until the next init()', async (_name, maskUrl) => {
+      answer({ ...ON, share: 0, triggers: { eventNames: ['checkout'] } })
+      const recordAgain = async () => {
+        startRecording.mockClear()
+        rotate()
+        await track() // of a session that is not recorded, which lets go of the recorder
+        await track('checkout')
+        replay.stop(true) // as when consent is withdrawn
+        await track('checkout')
+        return startRecording.mock.calls.length
+      }
+      replay = createSessionReplay('https://e', 'key', GRANTED, maskUrl as (url: string) => string)
+      await track('checkout')
+      const { maskPageUrl } = host()
+      expect(await recordAgain()).toBe(2)
+
+      expect(() => maskPageUrl(PAGE)).toThrow()
+      expect(await recordAgain()).toBe(0)
+      expect(currentSession()?.replayTrigger).toBe(RecordingTrigger.EVENT) // for the session's next page
+
+      replay = createSessionReplay('https://e', 'key', GRANTED, maskUrl as (url: string) => string)
+      expect(await recordAgain()).toBe(2)
+    })
   })
 
   it('does not start when consent went away while the recorder was loading', async () => {

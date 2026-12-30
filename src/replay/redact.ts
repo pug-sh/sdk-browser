@@ -14,18 +14,21 @@ import { EventType, IncrementalSource, NodeType, record } from './vendor.js'
 /** A recorded event as JSON, redacted. Only this module makes one, so nothing else can be uploaded. */
 export type RedactedJson = string & { readonly __redacted: true }
 
-export const MARKED = '[data-pug-no-capture]'
+// Marked, but recorded with its text masked. With any other value a place is left out, so that a typo shows nothing.
+const MARKED_TO_MASK = '[data-pug-no-capture="mask"]'
+export const MARKED = `[data-pug-no-capture]:not(${MARKED_TO_MASK})`
 const TYPED = 'textarea,[contenteditable]:not([contenteditable="false" i])'
 
 // The browser fills <selectedcontent> with a copy of the chosen option, which carries no mark of the original's.
 const LEFT_OUT = `${MARKED},selectedcontent`
 
-// How much of a place is recorded: all of it, no text, no text or media, or nothing. What is inside it is never
-// recorded more.
+// How much of a place is recorded: all of it, no text, no text or addresses of pages, none of those or media, or
+// nothing. What is inside it is never recorded more.
 const SHOWN = 0
 const MASKED = 1
-const ENTERED = 2
-const HIDDEN = 3
+const PRIVATE = 2
+const ENTERED = 3
+const HIDDEN = 4
 
 const FIELD_TAGS = new Set(['input', 'select', 'textarea'])
 
@@ -41,11 +44,20 @@ const VALUE_TAGS = /^(?:button|data|input|li|meter|option|param|progress)$/
 
 const MEDIA = /^(?:background|cite|data|poster|rr_src|src|srcset)$/
 
+// The address of a page, as a link's is. That of an embedded one is not needed to play the recording.
+const PAGE_ADDRESS =
+  /^(?:form action|(?:button|input) formaction|(?:embed|\S*frame) (?:rr_)?src|object data|\S+ (?:cite|href|itemid))$/
+
+// These can name a file as well. SHOWN_WITH tells one that the page is shown with: any other leads to a page, and that
+// of a <link> often to this one, as a canonical address does.
+const FILE_ADDRESS = /^(?:embed src|link href|object data)$/
+const SHOWN_WITH = /\b(?:audio|font|image|video|icon|style)/i
+
 // A whole document in an attribute, like srcdoc.
 const INLINE_DOCUMENT = /^\s*data:(?!(?:audio|font|image|video)\/|text\/css|application\/[\w.-]*font)[^,\s]*,/i
 const INLINE_DRAWING = /^\s*data:image\/svg/i
 
-const UNSEEN = /^(?:on|content$|srcdoc$)/
+const UNSEEN = /^(?:on|content$|ping$|srcdoc$)/
 
 // Frameworks park a page's whole state in attributes such as data-page='{"user":…}'. A Tailwind class can start
 // with a [ too.
@@ -84,6 +96,17 @@ const read = <T extends Node, K extends keyof T>(prototype: T, key: K, node: Nod
 
 const baseOf = (node: Node | null | undefined): string => read(Node.prototype, 'baseURI', node ?? document)
 
+const isShownWith = ({ as, rel, type }: HTMLLinkElement): boolean => SHOWN_WITH.test(`${as} ${rel} ${type}`)
+
+/** `url` as a full address, or undefined when it is none. */
+const resolve = (url: string, base: string): string | undefined => {
+  try {
+    return new URL(url, base).href
+  } catch {
+    return undefined
+  }
+}
+
 /** What the addresses in a changed style sheet are relative to: for a <link>, the file it loads. */
 const baseOfSheet = (id: number | undefined): string => {
   const owner = record.mirror.getNode(id ?? -1)
@@ -104,14 +127,18 @@ const sheetsOf = (id: number): readonly CSSStyleSheet[] => {
   return isDocument ? documentSheets(node) : (shadowRootOf(node)?.adoptedStyleSheets ?? [])
 }
 
+const matches = (node: Node, selector: string): boolean =>
+  read(Node.prototype, 'nodeType', node) === 1 /* ELEMENT_NODE */ &&
+  Element.prototype.matches.call(node as Element, selector)
+
 const ownLevel = (node: Node): number => {
-  const type = read(Node.prototype, 'nodeType', node)
-  if (type === 9 /* DOCUMENT_NODE */) {
+  if (read(Node.prototype, 'nodeType', node) === 9 /* DOCUMENT_NODE */) {
     return read(Document.prototype, 'designMode', node) === 'on' ? ENTERED : SHOWN
   }
-  const matches = (selector: string) =>
-    type === 1 /* ELEMENT_NODE */ && Element.prototype.matches.call(node as Element, selector)
-  return matches(LEFT_OUT) ? HIDDEN : matches(TYPED) ? ENTERED : SHOWN
+  if (matches(node, LEFT_OUT)) {
+    return HIDDEN
+  }
+  return matches(node, TYPED) ? ENTERED : matches(node, MARKED_TO_MASK) ? PRIVATE : SHOWN
 }
 
 /** What `node` is shown in. Leads out through slots, shadow roots and frames, where `closest()` stops. */
@@ -136,6 +163,7 @@ const shownIn = (node: Node): Node | null | undefined => {
  */
 export const createRedactor = (
   scrubUrl: (url: string) => string,
+  maskPageUrl: (url: string) => string,
   getSafeLinkTarget: (el: Element) => string | undefined,
   onCssLoad: (owner: HTMLStyleElement | HTMLLinkElement, css: string, more?: { title: string }) => void,
   onCssFail: (err: unknown) => void,
@@ -179,8 +207,8 @@ export const createRedactor = (
     const tag = `${el?.nodeName}`.toLowerCase()
     const isWebComponent = tag.includes('-')
     const isDrawing = !!el && 'ownerSVGElement' in el
-    // Of the place it is in: an editor's own attributes are the page's, not the visitor's.
-    const place = levelOf(el && shownIn(el))
+    // Of the place it is in: an editor's own attributes are the page's, not the visitor's. A marker covers its element.
+    const place = Math.max(levelOf(el && shownIn(el)), el && matches(el, MARKED_TO_MASK) ? PRIVATE : SHOWN)
     const isMasked = place !== SHOWN
 
     // Read by scripts rather than shown or used by CSS. In a drawing a name such as stroke-width is neither.
@@ -198,10 +226,14 @@ export const createRedactor = (
       return isMasked && /<|%3c/i.test(style) ? undefined : style
     }
 
+    // Not left to getSafeLinkTarget(), which finds no marker outside the web component that a link is in.
+    const cleanPageUrl = (url: string | undefined): string | undefined =>
+      url && place < PRIVATE ? maskPageUrl(url) : undefined
+
     // Undefined drops the attribute.
     const clean = (name: string, value: string): string | undefined => {
       if ((tag === 'a' || tag === 'area') && /^(?:xlink:)?href$/.test(name)) {
-        return getSafeLinkTarget(el as Element) ?? '#' // still a link, to the page's CSS
+        return cleanPageUrl(getSafeLinkTarget(el as Element)) ?? '#' // still a link, to the page's CSS
       }
       if (UNSEEN.test(name) || JSON_VALUE.test(value) || (tag === 'option' && name === 'selected')) {
         return undefined
@@ -233,6 +265,15 @@ export const createRedactor = (
       if (name === 'poster') {
         const url = value.trim()
         return scrubUrl(missingBase(url, baseOf(el)) + url)
+      }
+      // In a drawing, an href names a file or another part of it. An <object> without an address shows nothing, and with
+      // the page's own the player would load that.
+      const attribute = `${tag} ${name}`
+      const isFile = isDrawing
+        ? name === 'href'
+        : FILE_ADDRESS.test(attribute) && (!value || isShownWith(el as HTMLLinkElement))
+      if (PAGE_ADDRESS.test(attribute) && !isFile) {
+        return cleanPageUrl(resolve(value, baseOf(el)))
       }
       return isSrcset ? value.replace(/\S+/g, scrubUrl) : scrubUrl(value)
     }
@@ -312,7 +353,7 @@ export const createRedactor = (
     around = maskAllText ? MASKED : SHOWN
     let base: string | undefined
     if (event.type === EventType.Meta) {
-      event.data.href = scrubUrl(event.data.href)
+      event.data.href = maskPageUrl(event.data.href)
     } else if (event.type === EventType.FullSnapshot) {
       adopters.clear()
       numbers = new WeakMap()
@@ -337,10 +378,11 @@ export const createRedactor = (
         text.value = cleanText(text.id, text.value ?? '')
       }
     } else if (event.data.source === IncrementalSource.Input) {
-      if (!isShown(event.data.id)) {
+      const level = levelOf(record.mirror.getNode(event.data.id))
+      if (level === HIDDEN) {
         return undefined
       }
-      if (maskAllText) {
+      if (level !== SHOWN) {
         event.data.text = mask(event.data.text) // rrweb leaves in what a checkbox or radio button stands for
       }
     } else if (event.data.source === IncrementalSource.MouseInteraction) {

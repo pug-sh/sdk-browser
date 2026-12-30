@@ -17,6 +17,7 @@ it('keeps the errors of rrweb from the page when it fails halfway, and leaves th
     }),
     upload: () => Promise.resolve(),
     scrubUrl: url => url,
+    maskPageUrl: url => url,
     getSafeLinkTarget: () => '',
     log,
     leaving: { bytes: 0 },

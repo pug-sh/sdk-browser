@@ -24,6 +24,7 @@ it('stops when rrweb fails while it installs its observers', async () => {
     }),
     upload,
     scrubUrl: url => url,
+    maskPageUrl: url => url,
     getSafeLinkTarget: () => undefined,
     log,
   })

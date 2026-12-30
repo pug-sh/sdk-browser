@@ -1514,13 +1514,16 @@ describe('session replay', () => {
   const options = { apiKey: 'api-key', autoCapture: false, trackingConsent: 'granted', sessionReplay: true } as const
   const sessionId = '01234567-0123-7123-8123-012345678901' // from the mocked resolveSessionId()
 
-  it.each([undefined, false, 'true', 1, {}])('is off for %j', async sessionReplay => {
-    const { init, track } = await importPug()
-    init('project-id', { ...options, sessionReplay: sessionReplay as boolean })
-    track('x')
+  it.each([undefined, false, 'true', 1, null, {}, { maskUrl: undefined }, { maskUrl: 'mask' }])(
+    'is off for %j',
+    async sessionReplay => {
+      const { init, track } = await importPug()
+      init('project-id', { ...options, sessionReplay: sessionReplay as boolean })
+      track('x')
 
-    expect(createSessionReplay).not.toHaveBeenCalled()
-  })
+      expect(createSessionReplay).not.toHaveBeenCalled()
+    },
+  )
 
   it('is off in a dry run', async () => {
     const { init } = await importPug()
@@ -1537,11 +1540,35 @@ describe('session replay', () => {
       'https://pug.example.com',
       'api-key',
       expect.any(Function),
+      undefined,
     )
     const isGranted = vi.mocked(createSessionReplay).mock.calls[0][2]
     expect(isGranted()).toBe(true)
     setTrackingConsent('cookieless')
     expect(isGranted()).toBe(false)
+  })
+
+  it('costs the page no event when the option cannot be read', async () => {
+    const { init, isTrackingEnabled } = await importPug()
+    const unreadable = {
+      get maskUrl(): never {
+        throw new Error('of the page')
+      },
+    }
+    init('project-id', { ...options, sessionReplay: unreadable })
+
+    expect(isTrackingEnabled()).toBe(true)
+    expect(createSessionReplay).not.toHaveBeenCalled()
+    expect(logSpies.warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('nothing is recorded'))
+  })
+
+  it('is on with a maskUrl function, and gets it', async () => {
+    const { init } = await importPug()
+    const maskUrl = (url: string) => url
+    init('project-id', { ...options, sessionReplay: { maskUrl } })
+
+    expect(vi.mocked(createSessionReplay).mock.calls[0][3]).toBe(maskUrl)
+    expect(logSpies.warn).not.toHaveBeenCalled()
   })
 
   it('is told of each event sent with full consent, and of no other', async () => {
@@ -1782,14 +1809,25 @@ describe('automated browsers', () => {
   })
 
   // Untrusted: a one-tag install supplies this as JSON, where the string "true" is the mistake.
-  it.each(['debug', 'dryRun', 'excludeAutomatedBrowsers', 'sessionReplay'])(
-    'warns when %s is not a boolean',
-    async key => {
+  it.each(['debug', 'dryRun', 'excludeAutomatedBrowsers'])('warns when %s is not a boolean', async key => {
+    const { init } = await importPug()
+
+    init('project-id', { apiKey: 'api-key', autoCapture: false, [key]: 'true' } as never)
+
+    expect(logSpies.warn).toHaveBeenCalledWith(expect.stringContaining(`${key} must be a boolean; received string`))
+  })
+
+  // A one-tag install cannot supply the function, and would record addresses that its author takes for masked.
+  it.each(['true', {}, { maskUrl: 'url => url' }])(
+    'warns that nothing is recorded with sessionReplay: %j',
+    async value => {
       const { init } = await importPug()
 
-      init('project-id', { apiKey: 'api-key', autoCapture: false, [key]: 'true' } as never)
+      init('project-id', { apiKey: 'api-key', autoCapture: false, sessionReplay: value as never })
 
-      expect(logSpies.warn).toHaveBeenCalledWith(expect.stringContaining(`${key} must be a boolean; received string`))
+      expect(logSpies.warn).toHaveBeenCalledExactlyOnceWith(
+        expect.stringMatching(/^sessionReplay must be .*maskUrl.*nothing is recorded/),
+      )
     },
   )
 })

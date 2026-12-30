@@ -19,9 +19,13 @@ once there is a session to record.
 
 ## What it takes to be recorded
 
-Three separate yeses: `sessionReplay: true` from the integrator, the project's settings, and the visitor's
-`'granted'` consent. The option takes only a literal `true`, because a one-tag install supplies untyped
-JSON, where `"false"` is truthy, and recording must never be on by accident.
+Three separate yeses: `sessionReplay` from the integrator, the project's settings, and the visitor's
+`'granted'` consent. The option takes only a literal `true` or an object with a `maskUrl` function, because a
+one-tag install supplies untyped JSON, where `"false"` is truthy, and recording must never be on by accident.
+
+`maskUrl` is no option of its own, because then a version without it would ignore it and record the addresses that it
+was to mask. An object is no `true` to such a version, so it records nothing. Nor does this one without the function,
+as in `{}` or in JSON, where `"maskUrl"` can only be a string.
 
 The gate is `isGranted()`, not `isTracking()`: a recording is filed under a session and a distinct id, and a
 cookieless visitor has neither. Withdrawing consent discards what is not uploaded yet, as it does the event
@@ -114,6 +118,8 @@ element is added but not when it changes, so a marker set later did not count.
 
 So `redact.ts` decides by itself. A node is shown, masked or hidden, whichever is strictest for itself and for
 what it is shown in, and that leads out through slots, shadow roots and same-origin frames up to the document.
+`data-pug-no-capture="mask"` masks, and with any other value the marker hides, so that a typo shows nothing. An SDK
+from before the value was read hides the place too.
 Built-in properties are read off their prototypes, and nothing is remembered from one event to the next. A
 node that is not on the page counts as hidden, because nothing says that it may be recorded.
 
@@ -138,10 +144,17 @@ which saves it the work.
   once, to the first that adopts it, so `redact.ts` adds them for the first that is recorded.
 - **a document in a `data:` URL**, and under "mask all text" an SVG image in one, whether in an attribute of
   its own, a `srcset` or a `style`.
-- **what nobody sees**: a `<meta>`'s `content`, inline event handlers, a sandboxed iframe's
+- **what nobody sees**: a `<meta>`'s `content`, a link's `ping`, inline event handlers, a sandboxed iframe's
   `srcdoc`, and a JSON object or list in an attribute. Astro, Inertia and Livewire keep a page's state in one, such as
   `data-page='{"user":…}'`.
 - **a link's address**, down to what the click tracker would send, using its own rule.
+- **the addresses of pages**, by the integrator's `maskUrl`: the page's own, and those that links, forms, embedded pages
+  and a `<link>` such as `rel="canonical"` lead to. They are resolved first, since `maskUrl` is promised a full one, and
+  in a masked place they are left out. Not those of files, which would not load. An `<object>` or `<embed>` can hold
+  either, and only its `type` tells before it has loaded, so one that does not say is taken for a page. rrweb completes
+  every `href`, so outside of drawings each counts, a web component's too. When `maskUrl` fails, the recorder gives up,
+  like `beforeSend`, which drops the event: whatever else it did would record an address that should be masked. No other
+  recorder is started on the page then: it would take one more snapshot, and likely fail at the same address.
 - **the name and password that a page was opened with**, as in `https://name:password@…`. Every address that is
   completed with the page's own would repeat them. [`scrubResolvedUrl`](utils.md#scruburl) takes them out.
 - **URL params that `redactUrlParams` covers**, in attributes and CSS. A URL that the page shows as text is recorded
@@ -171,7 +184,9 @@ sheet, in an inserted rule or in a style that a script sets. The dashboard then 
 `css.ts` puts the base in front, which for a rule in a `<link>`'s sheet is that of its file. Resolving the address
 instead would mean undoing its CSS escapes and putting them back. Page text is left alone, and so are `url(#id)`,
 which points into the page, and strings that are no address, as in `content`. rrweb itself takes a full address for a
-relative one when it has escapes in it, as `CSS.escape()` puts them, which the patch in `patches/` corrects.
+relative one when it has escapes in it, as `CSS.escape()` puts them, which the patch in `patches/` corrects. So it does
+for an `href="#id"` in a drawing, which rrweb left alone only on a `<use>`: elsewhere it put the page's address in front,
+which no `maskUrl` saw, and a gradient that takes its colors from another played back without any.
 
 **Values set with a variable.** Of `background: var(--photo); background-size: cover`, `cssText` gives
 `background-image: ;`. The browser does not look into a value with `var()` or `env()` before it is used, so once a
@@ -286,7 +301,8 @@ A chunk stays queued until it is acknowledged; the server overwrites a repeat, s
   budget, at debug and a fault as a warning.
 
 After giving up, a recorder does nothing more. A new one starts with the next page load, once consent was withdrawn
-and given again, or after a session that is not recorded.
+and given again, or after a session that is not recorded. After a failure of `maskUrl`, only the first of these counts.
+What an earlier session has recorded on the page is still uploaded then, since `maskUrl` worked for it.
 
 ## Pausing
 
@@ -369,4 +385,5 @@ frame.
 - Images, videos and fonts load from their own URLs at playback, so one that needs a login or has expired
   does not show.
 - `beforeSend` does not see recordings: its contract is one event with named properties, and a recording has
-  none. A path that it masks in `$url` is therefore still in the recording.
+  none. A path that it masks in `$url` is therefore still in the recording, unless `maskUrl` masks it too.
+- The address of a file that is relative to the page's path is completed with that path, which `maskUrl` does not see.

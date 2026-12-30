@@ -31,7 +31,12 @@ import {
   resolveSessionId,
   type SessionConfig,
 } from './session.js'
-import { createSessionReplay, discardStoppedRecordings, type SessionReplay } from './session-replay.js'
+import {
+  createSessionReplay,
+  discardStoppedRecordings,
+  type SessionReplay,
+  type SessionReplayConfig,
+} from './session-replay.js'
 import {
   type BeforeSendFn,
   configureBeforeSend,
@@ -106,13 +111,16 @@ export interface InitOptions {
    * what else triggers a recording. Only sessions with `'granted'` consent are recorded.
    *
    * What visitors enter in form fields is masked, and everything inside `[data-pug-no-capture]` is left
-   * out. The rest of the page is recorded as it looks, so mark what must not be. `beforeSend` does not
-   * see recordings; `redactUrlParams` applies to the URLs in them.
+   * out, or with the value `mask` recorded without its text. The rest of the page is recorded as it looks, so
+   * mark what must not be. `beforeSend` does not see recordings; `redactUrlParams` applies to the URLs in them.
+   *
+   * Pass `{ maskUrl }` to also mask the addresses of pages: the page's own, and those that links, forms and
+   * embedded pages lead to. It gets a full URL. If it throws or returns no string, recording stops.
    *
    * The recorder is a separate download, about 37 KB gzipped, made only for a session that is recorded, unless
    * your bundler does not split code.
    */
-  readonly sessionReplay?: boolean | undefined
+  readonly sessionReplay?: SessionReplayConfig | undefined
   /**
    * The consent state to start from, or a `TrackingConsentConfig` (`initial`, `onReject`,
    * `persist`, `respectGpc`). **Defaults to `'cookieless'`**: events flow, but no identifier is
@@ -205,6 +213,7 @@ export type {
   AutoCaptureSelection,
   CrossSubdomainConfig,
   RejectConsent,
+  SessionReplayConfig,
   TrackingConsent,
   TrackingConsentConfig,
 }
@@ -268,14 +277,31 @@ const resolveRedactUrlParams = (params: unknown): readonly string[] | false | un
 
 // Untrusted: one-tag installs feed these from JSON, where `"dryRun": "false"` is truthy and so
 // silently enables what it names. Warn rather than coerce — coercing would move existing behavior.
-const warnOnNonBoolean = (
-  options: InitOptions,
-  key: 'debug' | 'dryRun' | 'excludeAutomatedBrowsers' | 'sessionReplay',
-): void => {
+const warnOnNonBoolean = (options: InitOptions, key: 'debug' | 'dryRun' | 'excludeAutomatedBrowsers'): void => {
   const value = options[key]
   if (value !== undefined && typeof value !== 'boolean') {
     log.warn(`${key} must be a boolean; received ${typeof value}. See the README options table.`)
   }
+}
+
+// Only a literal true, or an object with the function: recording is the one thing here an integrator must have asked for,
+// and one who passes a maskUrl that cannot run takes the addresses for masked.
+const resolveSessionReplay = (config: unknown): { readonly maskUrl?: (url: string) => string } | null => {
+  if (config === true) {
+    return {}
+  }
+  try {
+    const { maskUrl } = Object(config) as { maskUrl?: unknown }
+    if (typeof maskUrl === 'function') {
+      return { maskUrl: maskUrl as (url: string) => string }
+    }
+  } catch {
+    // Warned about below: an option that cannot be read must not cost the page its events.
+  }
+  if (config !== undefined && config !== false) {
+    log.warn('sessionReplay must be a boolean or have a maskUrl function, so nothing is recorded. See the README.')
+  }
+  return null
 }
 
 // High-entropy client hints are themselves a device read, so skip them for an untracked user. Takes
@@ -355,7 +381,7 @@ export const init = safely('init()', (projectId: string, options: InitOptions): 
   warnOnNonBoolean(options, 'debug')
   warnOnNonBoolean(options, 'dryRun')
   warnOnNonBoolean(options, 'excludeAutomatedBrowsers')
-  warnOnNonBoolean(options, 'sessionReplay')
+  const replay = resolveSessionReplay(options.sessionReplay)
   // No compiler protects a JS or one-tag install, so a silently ignored sanitizer means URLs the
   // integrator believes are masked lose that masking.
   if ('sanitizeUrl' in options) {
@@ -422,10 +448,9 @@ export const init = safely('init()', (projectId: string, options: InitOptions): 
   const autoCapture = createAutoCaptureController(track, trackingConsent.isTracking)
 
   let sessionReplay: SessionReplay | null = null
-  // Only a literal true: recording is the one thing here an integrator must have asked for.
-  if (options.sessionReplay === true && !options.dryRun) {
+  if (replay && !options.dryRun) {
     try {
-      sessionReplay = createSessionReplay(config.endpoint, options.apiKey, trackingConsent.isGranted)
+      sessionReplay = createSessionReplay(config.endpoint, options.apiKey, trackingConsent.isGranted, replay.maskUrl)
     } catch (err) {
       reportInitFailure('set up session replay', err)
     }
