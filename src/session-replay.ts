@@ -70,6 +70,7 @@ export const createSessionReplay = (
   let destroyed = false
   // The last session reported as left out, so that it is reported once and not at every event.
   let leftOut: string | undefined
+  let hasMaskFailed = false
 
   if (!isGranted()) {
     log.debug("Session replay is waiting for 'granted' consent.")
@@ -104,20 +105,22 @@ export const createSessionReplay = (
     }
   }
 
-  // Fails closed, as `beforeSend` does: the recorder gives up on a throw, and the reason leaves out what maskUrl was
-  // given, which its own error can repeat.
+  // Fails closed, as `beforeSend` does: the recorder gives up on a throw, and no other is started. The reason leaves out
+  // what maskUrl was given, which its own error can repeat.
   const maskPageUrl = (url: string): string => {
     const scrubbed = scrubResolvedUrl(url)
-    let masked: unknown
+    let failure = 'did not return a string'
     try {
-      masked = maskUrl ? maskUrl(scrubbed) : scrubbed
+      const masked: unknown = maskUrl ? maskUrl(scrubbed) : scrubbed
+      if (typeof masked === 'string') {
+        return masked
+      }
+      Promise.resolve(masked).catch(() => {}) // an async function's own error, which would turn up as the page's
     } catch (err) {
-      throw new Error(`sessionReplay.maskUrl threw a ${err instanceof Error ? err.name : typeof err}`)
+      failure = `threw a ${err instanceof Error ? err.name : typeof err}`
     }
-    if (typeof masked !== 'string') {
-      throw new Error('sessionReplay.maskUrl did not return a string')
-    }
-    return masked
+    hasMaskFailed = true
+    throw new Error(`sessionReplay.maskUrl ${failure}`)
   }
 
   const stop = (discard: boolean): void => {
@@ -179,7 +182,7 @@ export const createSessionReplay = (
       })
       const loaded = await recorderModule
       // Asked again: the session or the consent may have ended meanwhile.
-      if (loaded && isCurrent()) {
+      if (loaded && isCurrent() && !hasMaskFailed) {
         picked = {
           sessionId,
           trigger: currentSession()?.replayTrigger ?? RecordingTrigger.SHARE,

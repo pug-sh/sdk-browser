@@ -23,6 +23,10 @@ const json = (body: unknown, status = 200) => new Response(JSON.stringify(body),
 const fetchMock = vi.fn((..._args: Parameters<typeof fetch>) => Promise.resolve(json(ON)))
 const answer = (settings: object) => fetchMock.mockImplementation(async () => json(settings))
 
+const fail = () => {
+  throw new Error('of the page')
+}
+
 let replay: SessionReplay
 
 /** What `track()` does for an event with full consent. */
@@ -344,6 +348,46 @@ describe('createSessionReplay', () => {
       const maskPageUrl = await withMask(() => value)
 
       expect(() => maskPageUrl(PAGE)).toThrow(new Error('sessionReplay.maskUrl did not return a string'))
+    })
+
+    it('ends it when maskUrl is async, and keeps its error from the page', async () => {
+      const onUnhandled = vi.fn()
+      process.on('unhandledRejection', onUnhandled)
+      const maskPageUrl = await withMask(async (url: string) => {
+        throw new RangeError(`cannot mask ${url}`)
+      })
+
+      expect(() => maskPageUrl(PAGE)).toThrow(new Error('sessionReplay.maskUrl did not return a string'))
+      await vi.advanceTimersByTimeAsync(0)
+      process.off('unhandledRejection', onUnhandled)
+      expect(onUnhandled).not.toHaveBeenCalled()
+    })
+
+    it.each<[string, () => void]>([
+      ['throws', fail],
+      ['returns nothing', () => {}],
+    ])('has nothing recorded any more once maskUrl %s, until the next init()', async (_name, maskUrl) => {
+      answer({ ...ON, share: 0, triggers: { eventNames: ['checkout'] } })
+      const recordAgain = async () => {
+        startRecording.mockClear()
+        rotate()
+        await track() // of a session that is not recorded, which lets go of the recorder
+        await track('checkout')
+        replay.stop(true) // as when consent is withdrawn
+        await track('checkout')
+        return startRecording.mock.calls.length
+      }
+      replay = createSessionReplay('https://e', 'key', GRANTED, maskUrl as (url: string) => string)
+      await track('checkout')
+      const { maskPageUrl } = host()
+      expect(await recordAgain()).toBe(2)
+
+      expect(() => maskPageUrl(PAGE)).toThrow()
+      expect(await recordAgain()).toBe(0)
+      expect(currentSession()?.replayTrigger).toBe(RecordingTrigger.EVENT) // for the session's next page
+
+      replay = createSessionReplay('https://e', 'key', GRANTED, maskUrl as (url: string) => string)
+      expect(await recordAgain()).toBe(2)
     })
   })
 

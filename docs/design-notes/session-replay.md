@@ -144,14 +144,17 @@ which saves it the work.
   once, to the first that adopts it, so `redact.ts` adds them for the first that is recorded.
 - **a document in a `data:` URL**, and under "mask all text" an SVG image in one, whether in an attribute of
   its own, a `srcset` or a `style`.
-- **what nobody sees**: a `<meta>`'s `content`, inline event handlers, a sandboxed iframe's
+- **what nobody sees**: a `<meta>`'s `content`, a link's `ping`, inline event handlers, a sandboxed iframe's
   `srcdoc`, and a JSON object or list in an attribute. Astro, Inertia and Livewire keep a page's state in one, such as
   `data-page='{"user":…}'`.
 - **a link's address**, down to what the click tracker would send, using its own rule.
 - **the addresses of pages**, by the integrator's `maskUrl`: the page's own, and those that links, forms, embedded pages
   and a `<link>` such as `rel="canonical"` lead to. They are resolved first, since `maskUrl` is promised a full one, and
-  in a masked place they are left out. Not those of files, which would not load. When `maskUrl` fails, the recorder gives
-  up, like `beforeSend`, which drops the event: whatever else it did would record an address that should be masked.
+  in a masked place they are left out. Not those of files, which would not load. An `<object>` or `<embed>` can hold
+  either, and only its `type` tells before it has loaded, so one that does not say is taken for a page. rrweb completes
+  every `href`, so outside of drawings each counts, a web component's too. When `maskUrl` fails, the recorder gives up,
+  like `beforeSend`, which drops the event: whatever else it did would record an address that should be masked. No other
+  recorder is started on the page then: it would take one more snapshot, and likely fail at the same address.
 - **the name and password that a page was opened with**, as in `https://name:password@…`. Every address that is
   completed with the page's own would repeat them. [`scrubResolvedUrl`](utils.md#scruburl) takes them out.
 - **URL params that `redactUrlParams` covers**, in attributes and CSS. A URL that the page shows as text is recorded
@@ -181,7 +184,9 @@ sheet, in an inserted rule or in a style that a script sets. The dashboard then 
 `css.ts` puts the base in front, which for a rule in a `<link>`'s sheet is that of its file. Resolving the address
 instead would mean undoing its CSS escapes and putting them back. Page text is left alone, and so are `url(#id)`,
 which points into the page, and strings that are no address, as in `content`. rrweb itself takes a full address for a
-relative one when it has escapes in it, as `CSS.escape()` puts them, which the patch in `patches/` corrects.
+relative one when it has escapes in it, as `CSS.escape()` puts them, which the patch in `patches/` corrects. So it does
+for an `href="#id"` in a drawing, which rrweb left alone only on a `<use>`: elsewhere it put the page's address in front,
+which no `maskUrl` saw, and a gradient that takes its colors from another played back without any.
 
 **Values set with a variable.** Of `background: var(--photo); background-size: cover`, `cssText` gives
 `background-image: ;`. The browser does not look into a value with `var()` or `env()` before it is used, so once a
@@ -296,7 +301,7 @@ A chunk stays queued until it is acknowledged; the server overwrites a repeat, s
   budget, at debug and a fault as a warning.
 
 After giving up, a recorder does nothing more. A new one starts with the next page load, once consent was withdrawn
-and given again, or after a session that is not recorded.
+and given again, or after a session that is not recorded. After a failure of `maskUrl`, only the first of these counts.
 
 ## Pausing
 

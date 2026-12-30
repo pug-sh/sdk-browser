@@ -45,17 +45,18 @@ const VALUE_TAGS = /^(?:button|data|input|li|meter|option|param|progress)$/
 const MEDIA = /^(?:background|cite|data|poster|rr_src|src|srcset)$/
 
 // The address of a page, as a link's is. That of an embedded one is not needed to play the recording.
-const PAGE_ADDRESS = /^(?:form action|(?:button|input) formaction|iframe rr_src|\S+ cite)$/
+const PAGE_ADDRESS =
+  /^(?:form action|(?:button|input) formaction|(?:embed|\S*frame) (?:rr_)?src|object data|\S+ (?:cite|href|itemid))$/
 
-// Of a <link> whose file the page is shown with. Any other leads to a page, and often to this one, as a canonical
-// address does.
-const SHOWN_WITH = /\b(?:icon|style|stylesheet)\b/i
+// Says of an <embed>, <link> or <object> that the page is shown with its file. Any other leads to a page, and a <link>
+// often to this one, as a canonical address does.
+const SHOWN_WITH = /\b(?:audio|font|image|video|icon|style)/i
 
 // A whole document in an attribute, like srcdoc.
 const INLINE_DOCUMENT = /^\s*data:(?!(?:audio|font|image|video)\/|text\/css|application\/[\w.-]*font)[^,\s]*,/i
 const INLINE_DRAWING = /^\s*data:image\/svg/i
 
-const UNSEEN = /^(?:on|content$|srcdoc$)/
+const UNSEEN = /^(?:on|content$|ping$|srcdoc$)/
 
 // Frameworks park a page's whole state in attributes such as data-page='{"user":…}'. A Tailwind class can start
 // with a [ too.
@@ -94,7 +95,7 @@ const read = <T extends Node, K extends keyof T>(prototype: T, key: K, node: Nod
 
 const baseOf = (node: Node | null | undefined): string => read(Node.prototype, 'baseURI', node ?? document)
 
-const isShownWith = ({ rel, as }: HTMLLinkElement): boolean => SHOWN_WITH.test(`${rel} ${as}`)
+const isShownWith = ({ as, rel, type }: HTMLLinkElement): boolean => SHOWN_WITH.test(`${as} ${rel} ${type}`)
 
 /** `url` as a full address, or undefined when it is none. */
 const resolve = (url: string, base: string): string | undefined => {
@@ -264,8 +265,12 @@ export const createRedactor = (
         const url = value.trim()
         return scrubUrl(missingBase(url, baseOf(el)) + url)
       }
+      // In a drawing, an href names a file or another part of it. An <object> without an address shows nothing, and with
+      // the page's own the player would load that.
       if (
-        tag === 'link' ? name === 'href' && !isShownWith(el as HTMLLinkElement) : PAGE_ADDRESS.test(`${tag} ${name}`)
+        !isDrawing &&
+        PAGE_ADDRESS.test(`${tag} ${name}`) &&
+        !(/^(?:embed|link|object)$/.test(tag) && (!value || isShownWith(el as HTMLLinkElement)))
       ) {
         return cleanPageUrl(resolve(value, baseOf(el)))
       }

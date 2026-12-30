@@ -207,7 +207,8 @@ the project's settings and `'granted'` consent.
   of every module. It must import nothing stateful of the SDK's, and gets that through `ReplayHost` instead.
 - rrweb and fflate are `devDependencies`, imported only by `replay/vendor.ts`, which the build bundles in
   place. The build fails if `dist/` imports anything that is not in `dependencies`.
-- rrweb is patched (`patches/`), so that no error of its listeners and timers reaches the page, and for escapes in CSS.
+- rrweb is patched (`patches/`), so that no error of its listeners and timers reaches the page, for escapes in CSS, and
+  so that an `href="#id"` in a drawing does not get the page's address.
   The patch is tied to the version: after an upgrade, make it again with `bun patch @rrweb/record`. Tests in
   `recorder.test.ts` and `redact.test.ts` fail without it.
 - Every recorded event passes `replay/redact.ts`, which goes from each node out through slots, shadow roots and
@@ -216,7 +217,7 @@ the project's settings and `'granted'` consent.
 - `data-pug-no-capture="mask"` records a place with its text masked. Any other value of the marker leaves the place out,
   and to the click trackers all values are the same.
 - The address of a page, unlike a file's, goes through `maskPageUrl`, and so through the integrator's `maskUrl`. When that
-  fails, it throws on purpose: the recorder then gives up, and no address is recorded unmasked.
+  fails, it throws on purpose: the recorder then gives up, no other is started, and no address is recorded unmasked.
 - `replay/css.ts` repairs the CSS that is recorded of a page: it puts the base in front of relative addresses, takes
   from the source the values that the browser leaves out when a script reads a rule, keeps the conditions of an
   `@import`, and reads out a `<link>` again that has come to show another file. All of it passes the redactor, so the

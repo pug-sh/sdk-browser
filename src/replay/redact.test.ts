@@ -120,7 +120,7 @@ describe('createRedactor', () => {
     document.head.innerHTML = '<meta name="user-email" content="SECRET-meta">'
     const json = await recordPage(
       `<!-- SECRET-comment --><div data-page='{"user":"SECRET-state"}' data-list=' ["SECRET-list"]' onclick="SECRET-handler">shown</div>
-       <iframe sandbox srcdoc="<p>SECRET-frame</p>"></iframe>`,
+       <a href="/a" ping="/SECRET-ping">b</a><iframe sandbox srcdoc="<p>SECRET-frame</p>"></iframe>`,
       {
         change: () => {
           document.querySelector('meta')?.setAttribute('content', 'SECRET-meta-later')
@@ -328,23 +328,28 @@ describe('createRedactor', () => {
     const json = await recordPage(
       `<a href="/people/SECRET-link">a</a><map><area href="/people/SECRET-area"></map><a href="#here">b</a>
        <form action="/people/SECRET-action"><button formaction="/people/SECRET-button"></button></form>
-       <q cite="/people/SECRET-source">c</q><img src="/people/photo.png"><x-save action="save"></x-save>`,
+       <q cite="/people/SECRET-source">c</q><img src="/people/photo.png"><x-save action="save"></x-save>
+       <object data="/people/SECRET-object"></object><embed src="/people/SECRET-embed">
+       <object type="image/svg+xml" data="/people/chart.svg"></object>`,
       {
         maskPageUrl: url => url.replace(/people\/.*/, 'people/:id'),
         change: () => {
           find('a').setAttribute('href', '/people/SECRET-link-later')
           find('form').setAttribute('action', 'people/SECRET-action-later')
           find('link').setAttribute('href', '/people/SECRET-canonical-later')
+          find('object').setAttribute('data', '/people/SECRET-object-later')
         },
       },
     )
     history.replaceState(null, '', '/')
 
     expect(json).not.toContain('SECRET')
-    expect(json.match(/"http:\/\/localhost:3000\/people\/:id"/g)).toHaveLength(10)
-    for (const kept of ['/people/icon.png"', '/people/a.css"', '/people/photo.png"', '"action":"save"', '"href":"#"']) {
-      expect(json).toContain(kept)
+    expect(json.match(/"http:\/\/localhost:3000\/people\/:id"/g)).toHaveLength(13)
+    for (const file of ['icon.png', 'a.css', 'photo.png', 'chart.svg']) {
+      expect(json).toContain(`/people/${file}"`)
     }
+    expect(json).toContain('"action":"save"')
+    expect(json).toContain('"href":"#"')
   })
 
   it.each(['', '#', '#top', '?page=2', 'people/jane', '//b.test/jane', 'javascript:void(0)', 'https://'])(
@@ -386,16 +391,68 @@ describe('createRedactor', () => {
     expect(addresses({ rel: 'preload', as: 'fetch' })).toBe('masked')
     expect(addresses({ rel: 'alternate' })).toBe('masked')
     expect(addresses({})).toBe('masked')
-    expect(addresses({ rel: 'preload', as: 'style' })).toBe('https://a.test/jane')
+    for (const as of ['style', 'image', 'font']) {
+      expect(addresses({ rel: 'preload', as })).toBe('https://a.test/jane')
+    }
     expect(addresses({ rel: 'alternate stylesheet' })).toBe('https://a.test/jane')
     expect(addresses({ rel: 'apple-touch-icon' })).toBe('https://a.test/jane')
   })
 
-  it('masks the address of an embedded page, which nobody needs to play a recording', () => {
-    const el = document.createElement('iframe')
-    const maskPageUrl = () => 'masked'
+  it.each([
+    ['iframe', 'rr_src'],
+    ['frame', 'src'],
+    ['turbo-frame', 'src'],
+    ['embed', 'src'],
+    ['object', 'data'],
+    ['object', 'data', 'text/html'],
+    ['object', 'data', 'application/pdf'],
+    ['base', 'href'],
+    ['math', 'href'],
+    ['x-button', 'href'],
+    ['div', 'itemid'],
+    ['input', 'formaction', 'image'],
+  ])('masks where <%s %s> leads, with the type %s', (tag, name, type = '') => {
+    const el = document.createElement(tag)
+    el.setAttribute('type', type)
 
-    expect(redactAttributes({ rr_src: 'https://pay.test/session/1' }, { el, maskPageUrl }).rr_src).toBe('masked')
+    expect(redactAttributes({ [name]: 'https://a.test/jane' }, { el, maskPageUrl: () => 'masked' })).toEqual({
+      [name]: 'masked',
+    })
+  })
+
+  it.each([
+    ['embed', 'src', 'video/mp4'],
+    ['object', 'data', 'image/svg+xml'],
+    ['object', 'data', 'audio/mpeg'],
+  ])('does not take the file of an <%s %s="…" type="%s"> for a page', (tag, name, type) => {
+    const el = document.createElement(tag)
+    el.setAttribute('type', type)
+    const file = { [name]: 'https://a.test/jane' }
+
+    expect(redactAttributes(file, { el, maskPageUrl: () => 'masked' })).toEqual(file)
+  })
+
+  it.each([
+    ['embed', 'src'],
+    ['object', 'data'],
+  ])('has the player load nothing for an <%s %s="">, which shows nothing', (tag, name) => {
+    const el = document.createElement(tag)
+
+    expect(redactAttributes({ [name]: '' }, { el, maskPageUrl: () => 'masked' })).toEqual({ [name]: '' })
+  })
+
+  // By the patch in patches/, without which rrweb puts the address of the page ahead of it.
+  it('leaves alone what a drawing refers to in itself', async () => {
+    history.replaceState(null, '', '/people/SECRET-page')
+    const json = await recordPage('<svg><linearGradient href="#a"></linearGradient></svg>', {
+      maskPageUrl: () => 'masked',
+      change: () => find('svg').firstElementChild?.setAttribute('href', '#b'),
+    })
+    history.replaceState(null, '', '/')
+
+    expect(json).toContain('"href":"#a"')
+    expect(json).toContain('"href":"#b"')
+    expect(json).not.toContain('SECRET')
   })
 
   it('scrubs the addresses in style sheets and style attributes', async () => {
@@ -697,10 +754,10 @@ describe('createRedactor', () => {
 
   it('follows redactUrlParams', () => {
     configureUrlRedaction(['ref'])
-    expect(redactAttributes({ href: '/?ref=x&token=y' })).toEqual({ href: '/?ref=redacted&token=y' })
+    expect(redactAttributes({ src: '/?ref=x&token=y' })).toEqual({ src: '/?ref=redacted&token=y' })
 
     configureUrlRedaction(false)
-    expect(redactAttributes({ href: '/?ref=x&token=y' })).toEqual({ href: '/?ref=x&token=y' })
+    expect(redactAttributes({ src: '/?ref=x&token=y' })).toEqual({ src: '/?ref=x&token=y' })
   })
 
   it('shows a form as the visitor left it, not as the HTML has it', async () => {
@@ -1291,10 +1348,14 @@ describe('createRedactor', () => {
         const el = find('div').firstElementChild as Element
         return redactAttributes({ [name]: 'https://a.test/jane', class: 'kept' }, { el })
       }
+      const picture = '<object type="image/svg+xml"></object>'
 
       expect(addresses('<form></form>', 'action')).toEqual({ class: 'kept' })
       expect(addresses('<button></button>', 'formaction')).toEqual({ class: 'kept' })
       expect(addresses('<iframe></iframe>', 'rr_src')).toEqual({ class: 'kept' })
+      expect(addresses('<object></object>', 'data')).toEqual({ class: 'kept' })
+      expect(addresses('<embed>', 'src')).toEqual({ class: 'kept' })
+      expect(addresses(picture, 'data')).toEqual({ data: 'https://a.test/jane', class: 'kept' })
     })
 
     it('leaves the pictures out of an editor, as without it', async () => {

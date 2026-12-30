@@ -159,6 +159,34 @@ describe('session replay, from init() to the network', () => {
     expect(warnings[0]).not.toContain('SECRET')
   })
 
+  it('records nothing more of the page once maskUrl has failed, even if it would work again', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    settings = { enabled: true, share: 0, triggers: { eventNames: ['checkout'] }, maskAllText: false }
+    let isBroken = true
+    start({
+      sessionReplay: {
+        maskUrl: url => {
+          if (isBroken) {
+            throw new TypeError('not yet')
+          }
+          return url
+        },
+      },
+    })
+    track('checkout')
+    await settle()
+    isBroken = false
+    rotate()
+    track('page_view') // of a session that is not recorded
+    await settle()
+    track('checkout')
+    await settle()
+
+    expect(warn).toHaveBeenCalledOnce()
+    warn.mockRestore()
+    expect(uploads).toEqual([])
+  })
+
   it.each(['denied', 'cookieless'] as const)('sends nothing of any session once consent is %s', async consent => {
     settings = { enabled: true, share: 0.5, maskAllText: false }
     start()
