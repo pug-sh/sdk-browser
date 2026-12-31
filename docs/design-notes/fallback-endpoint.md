@@ -84,6 +84,23 @@ never use it otherwise.
 
 When a page was only hidden, the events of a send that failed go back into the queue, and at once to the other address.
 
+## A page that is left while its first batch waits
+
+An address that hangs keeps the first batch waiting for up to five seconds, and after one of them its events are on disk
+as well. When a visitor follows a link in that time, Chrome ends the request right after `pagehide`, while the scripts
+of the page still run. So the call goes on to the second address and arrives. The next page then found the events on
+disk and sent them again, together with its own. For the server that is another batch, so they counted twice, and once
+more on every page after that.
+
+Now `takeOffDisk()` takes them off the disk when the second try begins, if that request outlives the page. They stay in
+memory. If the page is still there, or comes back, and this try fails too, they are written back and sent again. What
+was queued behind the batch goes the same way: Chrome hides the page last of all, and by then the second address is the
+current one.
+
+In Safari and Firefox, and in Chrome when the tab is closed, the first request isn't ended, so there is no second try.
+The events stay on disk for the next page. They count twice if the address was only slow, took more than a second and
+still got them. Giving them up whenever it hangs would be worse.
+
 ## Consent
 
 A second try is a new transmission. When consent is reduced while the first one is under way, `callOffRepeats()` keeps

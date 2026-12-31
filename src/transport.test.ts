@@ -37,7 +37,7 @@ describe('send / sendBatch delegate to unaryCall', () => {
   })
 
   it('sendBatch() posts every event in one BatchCreate', () => {
-    createTransport(ENDPOINT, KEY).sendBatch([evt('a'), evt('b'), evt('c')])
+    createTransport(ENDPOINT, KEY).sendBatch([evt('a'), evt('b'), evt('c')], () => {})
 
     const [, , method, message] = unaryCall.mock.calls[0]
     expect(method).toBe(EventsService.method.batchCreate)

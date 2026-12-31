@@ -30,15 +30,18 @@ export const createTransport = (endpoints: Endpoints, apiKey: string) => {
         EventsService.method.batchCreate,
         create(BatchCreateRequestSchema, { events: [event] }),
       ),
-    /** The one that finds out which address answers outlives the page, which may close before it knows. */
-    sendBatch: (events: Event[]) =>
+    /**
+     * The one that finds out which address answers outlives the page, which may close before it knows. `onSecondTry`
+     * runs when that one goes on to the other address.
+     */
+    sendBatch: (events: Event[], onSecondTry: () => void) =>
       unaryCall(
         endpoints,
         apiKey,
         EventsService.method.batchCreate,
         create(BatchCreateRequestSchema, { events }),
         undefined,
-        endpoints.isUndecided(),
+        endpoints.isUndecided() ? onSecondTry : undefined,
       ),
     /** Whether a request with these events outlives the page. A page that closes cuts any other one off. */
     canOutlivePage: (events: Event[]): boolean => {

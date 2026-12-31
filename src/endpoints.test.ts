@@ -597,6 +597,18 @@ describe('init() with fallbackEndpoint', () => {
       expect(await askedDuring(1)).toEqual([OWN])
     })
 
+    it('is not written to disk again when it fails without a second address', async () => {
+      servers[OWN] = dead
+      start({ fallbackEndpoint: undefined })
+      track('a')
+      await vi.advanceTimersByTimeAsync(1500)
+      expect(stored()).toEqual(['a'])
+      const set = vi.spyOn(localStorage, 'setItem')
+
+      expect(await askedDuring(5000)).toEqual([OWN])
+      expect(set).not.toHaveBeenCalled()
+    })
+
     it('waits as usual without a second address', async () => {
       start({ fallbackEndpoint: undefined })
       track('a')
@@ -714,6 +726,145 @@ describe('init() with fallbackEndpoint', () => {
 
       expect(await askedDuring(20_000)).toEqual([OWN])
     })
+  })
+
+  describe('a page that is left while its first batch waits for an answer', () => {
+    let waitingRequests: (() => void)[]
+    const waiting = async (props = {}, more = {}) => {
+      waitingRequests = []
+      servers = {
+        [OWN]: () =>
+          new Promise((_resolve, reject) => {
+            waitingRequests.push(() => reject(new TypeError('Failed to fetch')))
+          }),
+        [PUG]: hangs,
+      }
+      start(more)
+      track('a', props)
+      // After a second the queue is on disk as well.
+      await vi.advanceTimersByTimeAsync(1500)
+    }
+    /** After `pagehide` Chrome ends the requests of such a page. Its scripts still run, and see it hidden last. */
+    const leaveInChrome = async () => {
+      const begunBefore = [...waitingRequests]
+      leave()
+      for (const end of begunBefore) {
+        end()
+      }
+      await vi.advanceTimersByTimeAsync(0)
+      vi.spyOn(document, 'visibilityState', 'get').mockReturnValueOnce('hidden')
+      document.dispatchEvent(new window.Event('visibilitychange'))
+    }
+
+    it('leaves nothing for the next page once the batch is on its way to the second address', async () => {
+      await waiting()
+      expect(stored()).toEqual(['a'])
+      await leaveInChrome()
+
+      expect(requests().map(kinds)).toEqual([['a'], ['a']])
+      expect(requests()[1].keepalive).toBe(true)
+      expect(asked()).toEqual(BOTH)
+      // The next page would send it in another batch, and it would count twice.
+      expect(stored()).toEqual([])
+    })
+
+    it('leaves nothing either of what came after the batch and goes the same way', async () => {
+      await waiting()
+      track('b')
+      await vi.advanceTimersByTimeAsync(1500)
+      expect(stored()).toEqual(['a', 'b'])
+      await leaveInChrome()
+
+      expect(requests().map(kinds)).toEqual([['a'], ['b'], ['a'], ['b']])
+      expect(asked()).toEqual([OWN, OWN, PUG, PUG])
+      expect(stored()).toEqual([])
+    })
+
+    it('leaves everything for the next page while only the first address was asked', async () => {
+      await waiting()
+      track('b')
+      await vi.advanceTimersByTimeAsync(1500)
+      leave()
+
+      expect(asked()).toEqual([OWN, OWN])
+      expect(stored()).toEqual(['a', 'b'])
+    })
+
+    it('leaves the batch for the next page when its request ends with this one', async () => {
+      await waiting(kilobytes(70))
+      await vi.advanceTimersByTimeAsync(5000)
+      await leaveInChrome()
+
+      expect(asked()).toEqual(BOTH)
+      expect(stored()).toEqual(['a'])
+    })
+
+    it('leaves for the next page what had no room left, and only that', async () => {
+      await waiting(kilobytes(40))
+      track('b', kilobytes(40))
+      await leaveInChrome()
+
+      expect(asked()).toEqual(BOTH)
+      expect(stored()).toEqual(['b'])
+    })
+
+    it('sends the batch again when it comes back and the second address gave no answer either', async () => {
+      await waiting()
+      await leaveInChrome()
+      asked()
+      servers[OWN] = works
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(stored()).toEqual(['a'])
+
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(requests().map(kinds)).toEqual([['a']])
+      expect(stored()).toEqual([])
+    })
+
+    it('leaves alone what another page has stored', async () => {
+      await waiting()
+      const [a] = JSON.parse(localStorage.getItem('__pug_proj_queue__') ?? '')
+      const another = { ...a, eventId: 'another', kind: 'another' }
+      localStorage.setItem('__pug_proj_queue__', JSON.stringify([a, another]))
+      await leaveInChrome()
+
+      expect(stored()).toEqual(['another'])
+    })
+
+    it('goes on to the second address when what is stored cannot be read', async () => {
+      await waiting()
+      localStorage.setItem('__pug_proj_queue__', '{')
+      await leaveInChrome()
+
+      expect(asked()).toEqual(BOTH)
+    })
+
+    it('touches nothing on the device without cookies', async () => {
+      await waiting({}, { trackingConsent: 'cookieless' })
+      const set = vi.spyOn(localStorage, 'setItem')
+      const remove = vi.spyOn(localStorage, 'removeItem')
+      await leaveInChrome()
+
+      expect(asked()).toEqual(BOTH)
+      expect(set).not.toHaveBeenCalled()
+      expect(remove).not.toHaveBeenCalled()
+    })
+  })
+
+  it('has the next batch on disk while it is under way, also after one that went to the second address', async () => {
+    servers[OWN] = hangs
+    start()
+    track('a')
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(asked()).toEqual(BOTH)
+    expect(stored()).toEqual([])
+
+    servers[PUG] = hangs
+    track('b')
+    expect(await askedDuring(5000)).toEqual([PUG])
+    track('c')
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(stored()).toEqual(['b', 'c'])
   })
 
   describe('when consent is withdrawn while a call is under way', () => {

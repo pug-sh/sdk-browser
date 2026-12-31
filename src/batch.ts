@@ -369,7 +369,7 @@ export const createBatchedTransport = (
 
     state = 'flushing'
     inner
-      .sendBatch(batch)
+      .sendBatch(batch, storage.takeOffDisk)
       .then(res => {
         reportDropped(res, batch)
         settle('commit')
@@ -419,9 +419,14 @@ export const createBatchedTransport = (
       const consentedTail = storage.peekUnlocked()
       const cookielessTail = cookielessStorage.peekUnlocked()
       const unlocked = [...consentedTail, ...cookielessTail]
+      if (unlocked.length === 0) {
+        return
+      }
       // The return value was discarded here, so a blocked sendBeacon lost the cookieless tail with
       // no diagnostic at all — the one branch that said nothing about the one loss that is permanent.
-      if (unlocked.length > 0 && !inner.beacon?.(unlocked)) {
+      if (inner.beacon?.(unlocked)) {
+        storage.takeOffDisk(consentedTail)
+      } else {
         // To disk before the report, so "remain in the persisted queue" is true when printed.
         storage.sync()
         reportBeaconLoss(consentedTail.length, cookielessTail.length, 'on page hide')

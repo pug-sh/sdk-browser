@@ -203,6 +203,7 @@ export const connectFetch = async <T>(
   init: Omit<RequestInit, 'headers'>,
   read: (res: Response) => Promise<T>,
   timeoutMs: number = DEFAULT_TIMEOUT_MS,
+  onSecondTry?: () => void,
 ): Promise<T> => {
   const ask = async (url: string, isSecond: boolean): Promise<Reply & { readonly result?: T }> => {
     const controller = new AbortController()
@@ -243,6 +244,9 @@ export const connectFetch = async <T>(
 
   let reply!: Awaited<ReturnType<typeof ask>>
   for (const address of endpoints.inOrder(timeoutMs !== ONE_SHOT_TIMEOUT_MS)) {
+    if (reply) {
+      onSecondTry?.()
+    }
     reply = await ask(address.url(path), address.isSecond)
     address.note(reply.from, reply.error)
     if (reply.from === 'pug') {
@@ -262,6 +266,9 @@ export const connectFetch = async <T>(
  * A unary RPC over the Connect protocol with the binary codec: hand-rolled `fetch` replacing
  * `@connectrpc/connect-web` to shrink the bundle, on the same wire format `transport.beacon` uses.
  * Throws as {@link connectFetch} does.
+ *
+ * With `onSecondTry` the request outlives the page, if it fits the budget. It runs when such a request goes on to the
+ * other address.
  */
 export const unaryCall = async <I extends DescMessage, O extends DescMessage>(
   endpoints: Endpoints,
@@ -269,24 +276,24 @@ export const unaryCall = async <I extends DescMessage, O extends DescMessage>(
   method: DescMethodUnary<I, O>,
   message: MessageShape<I>,
   timeoutMs?: number,
-  keepalive = false,
+  onSecondTry?: () => void,
 ): Promise<MessageShape<O>> => {
   // Serialized outside connectFetch: a toBinary failure is permanent, and its catch would mislabel
   // it a network drop.
   const body = toBinary(method.input, message)
-  // A keepalive request outlives the page. One that doesn't fit the budget goes without.
-  const kept = keepalive && reserveKeepalive(body.byteLength)
+  const keepalive = onSecondTry !== undefined && reserveKeepalive(body.byteLength)
   try {
     return await connectFetch(
       endpoints,
       apiKey,
       `${method.parent.typeName}/${method.name}`,
-      { method: 'POST', body, ...(kept && { keepalive }) },
+      { method: 'POST', body, ...(keepalive && { keepalive }) },
       async res => fromBinary(method.output, new Uint8Array(await res.arrayBuffer())),
       timeoutMs,
+      keepalive ? onSecondTry : undefined,
     )
   } finally {
-    if (kept) {
+    if (keepalive) {
       releaseKeepalive(body.byteLength)
     }
   }
