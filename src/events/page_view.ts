@@ -1,5 +1,6 @@
 import { log } from '../logger.js'
 import { safely } from '../safely.js'
+import { keepSessionAlive } from '../session.js'
 import { eventPageView, Move, type TrackFn } from '../track.js'
 import { currentPage, holdView, sendWaitingView } from '../waiting-view.js'
 
@@ -24,6 +25,7 @@ export const setupPageViewTracking = (track: TrackFn) => {
   const followAddress = safely('Following the address', () => {
     if (currentPage() !== page) {
       page = currentPage()
+      keepSessionAlive()
       const move = new Move()
       holdView(() => track(eventPageView, undefined, move))
     }

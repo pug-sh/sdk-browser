@@ -21,6 +21,7 @@ vi.mock('../transport.js', () => {
 
 const { destroy, init, optInTracking, reset, setAutoCapture, setTrackingConsent, track } = await import('../pug.js')
 const { rotate } = await import('../session.js')
+const { makeStorageKey } = await import('../utils.js')
 
 const events = () => sent.flatMap(s => s.events)
 const views = () => events().filter(e => e.kind === 'page_view')
@@ -334,6 +335,33 @@ describe('a page view that still waits for its title', () => {
     expect(pages()).toEqual(['/ Home', '/about About'])
     expect([second.distinctId, second.sessionId]).toEqual([first.distinctId, first.sessionId])
     expect([later.distinctId, later.sessionId]).not.toEqual([first.distinctId, first.sessionId])
+  })
+})
+
+// It ends 30 minutes after the last activity.
+describe('a session that would end between a move and its page view', () => {
+  const moveHalfASecondBefore = async () => {
+    await vi.advanceTimersByTimeAsync(30 * 60_000 - 500)
+    link('/about', 'About')
+    await settle()
+  }
+
+  it('is kept alive by the move', async () => {
+    start()
+    await moveHalfASecondBefore()
+
+    expect(pages()).toEqual(['/ Home', '/about About'])
+    expect(views()[1].sessionId).toBe(views()[0].sessionId)
+  })
+
+  it('is neither read nor written without consent', async () => {
+    start({ trackingConsent: 'cookieless' })
+    // Not on Storage.prototype, whose spies jsdom never calls.
+    const spies = (['getItem', 'setItem', 'removeItem'] as const).map(method => vi.spyOn(localStorage, method))
+    await moveHalfASecondBefore()
+
+    expect(views().map(e => e.sessionId)).toEqual(['', ''])
+    expect(spies.flatMap(spy => spy.mock.calls.map(([key]) => key))).not.toContain(makeStorageKey('proj', 'session'))
   })
 })
 

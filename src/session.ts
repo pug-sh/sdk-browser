@@ -53,7 +53,7 @@ let isGrantedFn: GrantedGate | null = null
 
 /**
  * Gates the *deliberate* device writes — rotate(), resetIdentity(), the tab registry. Not every
- * write: resolveSessionId()'s activity persist is ungated, safe only because track() branches on
+ * write: resolveSessionId()'s activity persist is ungated, safe only because its callers look at the
  * consent first. An absent gate reads as *withheld*, like everywhere else in the gate chain.
  * @see docs/design-notes/session.md#fail-closed
  */
@@ -357,6 +357,13 @@ export const resolveSessionId = (): string => {
   } catch (err) {
     log.warn('Failed to resolve session ID:', err)
     return state?.sessionId ?? fallbackSessionId
+  }
+}
+
+/** For a move, since its page view is sent a second later, when the session could have run out. */
+export const keepSessionAlive = (): void => {
+  if (mayWriteToDevice()) {
+    resolveSessionId()
   }
 }
 

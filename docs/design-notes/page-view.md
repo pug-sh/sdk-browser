@@ -39,6 +39,10 @@ and when the visitor goes back within the second, the address is already the oth
 the server sorts events of the same millisecond by ID, and IDs grow with time, so the view comes before an event that is
 tracked right after the move.
 
+The visitor and the session are looked up when the view is sent, because the consent can change while it waits. But the
+move is what shows that the visitor is there, so with consent `keepSessionAlive()` extends the session right then.
+Otherwise the view of a move just before the end of a session would start a new one.
+
 ## What ends the wait early
 
 | What happens | The waiting view |
