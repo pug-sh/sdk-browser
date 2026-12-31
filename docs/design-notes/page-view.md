@@ -33,9 +33,10 @@ So the end of the task is too early. The first change of the title is no signal 
 of the HTML file before it sets the page's own, and where all pages share one title, no change comes at all. The view
 waits for a second and takes the title it finds. A title that comes later than that is missed.
 
-`Move` holds what the view must not take a second later: the address, which the page may tidy up at once and which at
-`popstate` is already that of the next page, the time, and the event ID. Events of the same millisecond are sorted by ID,
-and IDs grow with time, so the view comes before an event tracked right after the move.
+`Move` holds what can't wait: the address, the time and the event ID. A page may tidy its address up right after the move,
+and when the visitor goes back within the second, the address is already the other page's. The ID is there for the order:
+the server sorts events of the same millisecond by ID, and IDs grow with time, so the view comes before an event that is
+tracked right after the move.
 
 ## What ends the wait early
 

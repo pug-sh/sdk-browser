@@ -428,6 +428,14 @@ describe('opts.timestamp', () => {
   })
 })
 
+// Only the SDK's own `Move` carries an ID and an address.
+it('takes no ID and no address from the options of a page', () => {
+  const options = { immediate: false, eventId: 'mine', url: new URL('https://other.example.test/') }
+  const ev = toEvent(PROJECT_ID, 'my_event', { sessionId: SESSION_ID, distinctId: DISTINCT_ID }, undefined, options)
+  expect(ev!.eventId).not.toBe('mine')
+  expect(ev!.autoProperties.$url?.value.value).toBe(window.location.href)
+})
+
 describe('Event proto integrity', () => {
   it('generates a uuidv7 eventId', () => {
     const ev = toEvent(PROJECT_ID, 'my_event', { sessionId: SESSION_ID, distinctId: DISTINCT_ID })

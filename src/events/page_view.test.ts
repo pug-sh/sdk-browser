@@ -42,6 +42,12 @@ const link = (path: string, title: string) => {
   document.title = title
 }
 
+const setTitleLater = (title: string) => {
+  setTimeout(() => {
+    document.title = title
+  }, 300)
+}
+
 /** Changes the address without the SDK, as the browser does before it fires popstate. */
 const setAddress = (path: string) => History.prototype.replaceState.call(history, null, '', path)
 const goBackTo = (path: string) => {
@@ -160,20 +166,27 @@ describe('the page view of a move', () => {
   ])('after %s has the title that the router sets later', async (_name, move) => {
     start()
     move('/about')
-    setTimeout(() => {
-      document.title = 'About'
-    }, 300)
+    setTitleLater('About')
     await settle()
 
     expect(pages()).toEqual(['/ Home', '/about About'])
   })
 
+  it('waits a second of its own, also soon after another', async () => {
+    start()
+    link('/a', 'A')
+    await vi.advanceTimersByTimeAsync(900)
+    history.pushState(null, '', '/b')
+    setTitleLater('B')
+    await settle()
+
+    expect(pages()).toEqual(['/ Home', '/a A', '/b B'])
+  })
+
   it('has the last of the titles, not the first', async () => {
     start()
     link('/shoes', 'Loading')
-    setTimeout(() => {
-      document.title = 'Red shoes'
-    }, 300)
+    setTitleLater('Red shoes')
     await settle()
 
     expect(pages()).toEqual(['/ Home', '/shoes Red shoes'])
@@ -354,7 +367,10 @@ describe('when another library has patched the history on top of the SDK', () =>
     Reflect.deleteProperty(history, 'replaceState')
   })
 
-  it('the wrappers left behind are silent after destroy(), and count each move once after the next init()', async () => {
+  it.each<[string, () => void, () => void]>([
+    ['destroy() and init()', destroy, start],
+    ['page views off and on', () => setAutoCapture({ click: true }), () => setAutoCapture({ pageView: true })],
+  ])('%s: the wrappers left behind are silent in between, and count each move once after', async (_name, stop, go) => {
     start()
     for (const method of ['pushState', 'replaceState'] as const) {
       const below = history[method]
@@ -362,12 +378,12 @@ describe('when another library has patched the history on top of the SDK', () =>
         below.apply(this, args)
       }
     }
-    destroy()
+    stop()
     link('/unseen', 'Unseen')
     await settle()
     expect(pages()).toEqual(['/ Home'])
 
-    start()
+    go()
     link('/about', 'About')
     await settle()
     expect(pages()).toEqual(['/ Home', '/unseen Unseen', '/about About'])
