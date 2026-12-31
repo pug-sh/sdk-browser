@@ -3,7 +3,7 @@
 `scripts/build-cdn.mjs` bundles `src/cdn.ts` with esbuild into `dist/cdn/pug.min.js`, and the session replay
 recorder into `dist/cdn/pug-replay.min.js`, which the first
 [loads on demand](session-replay.md#why-the-recorder-is-a-second-file-on-the-cdn). It prints each file's gzip
-size and SRI hash, and **fails the build over `GZIP_BUDGET_KB`** (55 and 38; ~54.2 KB and ~37.9 KB today).
+size and SRI hash, and **fails the build over `GZIP_BUDGET_KB`** (56 and 38; ~55.3 KB and ~37.9 KB today).
 Raising either is a deliberate, reviewable change. Judge a tight fit by CI's numbers: zlib differs between
 runtimes, and the same `pug.min.js` came out 640 B larger under bun 1.4.4, which CI pins, than under 1.5.0.
 
@@ -58,8 +58,8 @@ to start denied via the `trackingConsent` init option, never a queued pre-init `
 
 ## `autoInitFromScript` — the one-tag install
 
-`data-project-id` / `data-api-key` required, `data-endpoint`, `data-options` JSON with flat attributes
-winning.
+`data-project-id` / `data-api-key` required, `data-endpoint`, `data-fallback-endpoint`, `data-options` JSON
+with flat attributes winning.
 
 **Fails closed** on any malformed input — never init with half a privacy config. Runs before replay when
 no queued `init` exists (so queued calls land after init); a queued `init` always wins. Inert wherever the

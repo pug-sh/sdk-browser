@@ -812,7 +812,7 @@ describe('endpoint and device-read hygiene', () => {
     const { init } = await importPug()
     init('project-id', { apiKey: 'api-key', autoCapture: false, endpoint: 'http://collector.example.com' })
     expect(logSpies.warn).toHaveBeenCalledWith(
-      'endpoint "http://collector.example.com" is not https — events will be sent unencrypted.',
+      'endpoint "http://collector.example.com" is not https, so events will be sent unencrypted.',
     )
   })
 
@@ -1536,12 +1536,11 @@ describe('session replay', () => {
     const { init, setTrackingConsent } = await importPug()
     init('project-id', { ...options, endpoint: 'https://pug.example.com' })
 
-    expect(createSessionReplay).toHaveBeenCalledExactlyOnceWith(
-      'https://pug.example.com',
-      'api-key',
-      expect.any(Function),
-      undefined,
-    )
+    // The same object as for events, so that a recording learns from them which address answers.
+    const [endpoints] = vi.mocked(createBatchedTransport).mock.calls[0]
+    expect(endpoints.farewell().url('path')).toBe('https://pug.example.com/path')
+    expect(vi.mocked(createSessionReplay).mock.calls[0][0]).toBe(endpoints)
+    expect(createSessionReplay).toHaveBeenCalledExactlyOnceWith(endpoints, 'api-key', expect.any(Function), undefined)
     const isGranted = vi.mocked(createSessionReplay).mock.calls[0][2]
     expect(isGranted()).toBe(true)
     setTrackingConsent('cookieless')

@@ -350,6 +350,28 @@ describe('autoInitFromScript', () => {
     expect(initFn).toHaveBeenCalledWith('pid', { apiKey: 'k', endpoint: 'https://json.example' })
   })
 
+  it('passes on a second address, which wins over the one in data-options unless it is empty', () => {
+    const initFn = vi.fn()
+    const ids = { 'data-project-id': 'pid', 'data-api-key': 'k' }
+    const inOptions = { 'data-options': '{"fallbackEndpoint":"https://json.example"}' }
+
+    autoInitFromScript(makeScript({ ...ids, ...inOptions, 'data-fallback-endpoint': 'https://flat.example' }), initFn)
+    autoInitFromScript(makeScript({ ...ids, ...inOptions, 'data-fallback-endpoint': '' }), initFn)
+
+    expect(initFn.mock.calls).toEqual([
+      ['pid', { apiKey: 'k', fallbackEndpoint: 'https://flat.example' }],
+      ['pid', { apiKey: 'k', fallbackEndpoint: 'https://json.example' }],
+    ])
+  })
+
+  it('takes a second address alone for a broken one-tag install, loudly', () => {
+    const initFn = vi.fn()
+
+    expect(autoInitFromScript(makeScript({ 'data-fallback-endpoint': 'https://flat.example' }), initFn)).toBe(false)
+    expect(initFn).not.toHaveBeenCalled()
+    expect(logSpies.error).toHaveBeenCalledOnce()
+  })
+
   it('requires both id attributes and fails closed when one is missing', () => {
     const initFn = vi.fn()
 

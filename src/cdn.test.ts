@@ -205,6 +205,26 @@ describe('cdn entry', () => {
     expect(pug.getTrackingConsent()).toBe('denied') // out-of-domain consent config → fail closed
   })
 
+  it.each([
+    ['https://cdn.pugs.dev/v0/pug.min.js', 'https://api.example.com'],
+    ['https://data.example.com/pug.min.js', 'https://data.example.com'],
+  ])('sends a page that closes before any answer, with the script from %s, to %s', async (src, address) => {
+    const fetchMock = vi.fn((_url: string) => new Promise(() => {}))
+    vi.stubGlobal('fetch', fetchMock)
+    const script = document.createElement('script')
+    script.src = src
+    stubCurrentScript(script)
+    const urls = { endpoint: 'https://data.example.com', fallbackEndpoint: 'https://api.example.com' }
+    setPugGlobal({ _q: [['init', ['demo-project', { apiKey: 'demo-key', autoCapture: false, ...urls }]]], _v: 1 })
+    await importEntry()
+
+    pugGlobal()?.track('a')
+    window.dispatchEvent(new Event('pagehide'))
+    vi.unstubAllGlobals()
+
+    expect(fetchMock.mock.calls.map(([url]) => new URL(url).origin)).toEqual([address])
+  })
+
   it('runs auto-init before replaying queued calls, so they land after init', async () => {
     const script = document.createElement('script')
     script.setAttribute('data-project-id', 'demo-project')

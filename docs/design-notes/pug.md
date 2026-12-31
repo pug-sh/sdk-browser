@@ -46,7 +46,8 @@ The controller-before-profile ordering is load-bearing, not incidental.
 
 ### Other init-time behavior
 
-- Warns when `endpoint` is neither https nor localhost — events would cross the network in the clear.
+- Warns when `endpoint` or `fallbackEndpoint` is neither https nor localhost, since events would cross the network in
+  the clear.
 - Gates `initUserAgentData()` on `isTracking()`: high-entropy client hints are not requested for a
   user who is not being tracked.
 - Warns on a stale `sanitizeUrl` key. That option was **removed, not deprecated** (pre-1.0, and two

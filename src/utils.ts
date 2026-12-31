@@ -9,6 +9,8 @@ export const reservedPrefixOf = (id: string): string | undefined =>
 /** Default backend base URL used when `init()` is called without an explicit `endpoint`. */
 export const DEFAULT_ENDPOINT = 'https://api.pugs.dev'
 
+export const trimSlashes = (url: string): string => url.replace(/\/+$/, '')
+
 export const makeStorageKey = (projectId: string, name: string): string => `__pug_${projectId}_${name}__`
 
 export const SECONDS_PER_DAY = 24 * 60 * 60

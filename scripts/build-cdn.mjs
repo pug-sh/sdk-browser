@@ -15,7 +15,7 @@ import { build } from 'esbuild'
 import { backfillLegalNotices } from './legal.mjs'
 import { sriHash } from './publish-cdn.lib.mjs'
 
-const GZIP_BUDGET_KB = { 'pug.min.js': 55, 'pug-replay.min.js': 38 }
+const GZIP_BUDGET_KB = { 'pug.min.js': 56, 'pug-replay.min.js': 38 }
 
 const { name, version, homepage, dependencies } = JSON.parse(readFileSync('package.json', 'utf8'))
 

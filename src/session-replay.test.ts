@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DENIED, GRANTED } from './consent-gate.test-utils.js'
+import { createEndpoints } from './endpoints.js'
 import { RecordingTrigger } from './gen/common/v1/recording_pb.js'
 import { log } from './logger.js'
 import type { Recorder, ReplayHost } from './replay/recorder.js'
@@ -17,6 +18,7 @@ vi.mock('./replay/load.js', () => ({ loadRecorder }))
 const resolveDistinctId = vi.hoisted(() => vi.fn(() => 'anon-1'))
 vi.mock('./profile.js', () => ({ resolveDistinctId }))
 
+const ENDPOINT = createEndpoints('https://api.example.com/')
 const ON = { enabled: true, share: 1, maskAllText: false }
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status })
@@ -41,7 +43,7 @@ beforeEach(() => {
   vi.stubGlobal('fetch', fetchMock)
   answer(ON)
   configureSession('p', undefined, undefined, GRANTED)
-  replay = createSessionReplay('https://api.example.com/', 'key', GRANTED)
+  replay = createSessionReplay(ENDPOINT, 'key', GRANTED)
 })
 
 afterEach(() => {
@@ -56,7 +58,7 @@ afterEach(() => {
 
 describe('createSessionReplay', () => {
   it('requires the consent gate', () => {
-    expect(() => createSessionReplay('https://e', 'key', undefined as unknown as GrantedGate)).toThrow(
+    expect(() => createSessionReplay(ENDPOINT, 'key', undefined as unknown as GrantedGate)).toThrow(
       new TypeError('createSessionReplay requires the isGranted consent gate'),
     )
   })
@@ -150,7 +152,7 @@ describe('createSessionReplay', () => {
       rotate()
       startRecording.mockClear()
       for (const _page of [1, 2]) {
-        replay = createSessionReplay('https://e', 'key', GRANTED)
+        replay = createSessionReplay(ENDPOINT, 'key', GRANTED)
         await track()
       }
       const pages = startRecording.mock.calls.length
@@ -217,7 +219,7 @@ describe('createSessionReplay', () => {
       await track('checkout')
 
       startRecording.mockClear()
-      replay = createSessionReplay('https://e', 'key', GRANTED)
+      replay = createSessionReplay(ENDPOINT, 'key', GRANTED)
       await track()
       expect(host().session()?.trigger).toBe(RecordingTrigger.EVENT)
 
@@ -268,7 +270,7 @@ describe('createSessionReplay', () => {
 
   it('has no session to record once consent is gone, and looks up no id, which would store one', async () => {
     let granted = true
-    replay = createSessionReplay('https://e', 'key', (() => granted) as typeof GRANTED)
+    replay = createSessionReplay(ENDPOINT, 'key', (() => granted) as typeof GRANTED)
     await track()
     expect(host().session()).not.toBeNull()
 
@@ -287,7 +289,7 @@ describe('createSessionReplay', () => {
 
   it('uploads nothing once consent is gone', async () => {
     let granted = true
-    replay = createSessionReplay('https://e', 'key', (() => granted) as typeof GRANTED)
+    replay = createSessionReplay(ENDPOINT, 'key', (() => granted) as typeof GRANTED)
     await track()
     granted = false
     fetchMock.mockClear()
@@ -299,7 +301,7 @@ describe('createSessionReplay', () => {
   it('has all recorders share the limit on what is sent as the page closes', async () => {
     await track()
     replay.destroy()
-    replay = createSessionReplay('https://e', 'key', GRANTED)
+    replay = createSessionReplay(ENDPOINT, 'key', GRANTED)
     await track()
 
     const [first, second] = startRecording.mock.calls.map(([{ leaving }]) => leaving)
@@ -316,7 +318,7 @@ describe('createSessionReplay', () => {
   describe('the address of a page', () => {
     const PAGE = 'https://a.test/people/jane?token=abc'
     const withMask = async (maskUrl: unknown) => {
-      replay = createSessionReplay('https://e', 'key', GRANTED, maskUrl as (url: string) => string)
+      replay = createSessionReplay(ENDPOINT, 'key', GRANTED, maskUrl as (url: string) => string)
       await track()
       return host().maskPageUrl
     }
@@ -377,7 +379,7 @@ describe('createSessionReplay', () => {
         await track('checkout')
         return startRecording.mock.calls.length
       }
-      replay = createSessionReplay('https://e', 'key', GRANTED, maskUrl as (url: string) => string)
+      replay = createSessionReplay(ENDPOINT, 'key', GRANTED, maskUrl as (url: string) => string)
       await track('checkout')
       const { maskPageUrl } = host()
       expect(await recordAgain()).toBe(2)
@@ -386,14 +388,14 @@ describe('createSessionReplay', () => {
       expect(await recordAgain()).toBe(0)
       expect(currentSession()?.replayTrigger).toBe(RecordingTrigger.EVENT) // for the session's next page
 
-      replay = createSessionReplay('https://e', 'key', GRANTED, maskUrl as (url: string) => string)
+      replay = createSessionReplay(ENDPOINT, 'key', GRANTED, maskUrl as (url: string) => string)
       expect(await recordAgain()).toBe(2)
     })
   })
 
   it('does not start when consent went away while the recorder was loading', async () => {
     let granted = true
-    replay = createSessionReplay('https://e', 'key', (() => granted) as typeof GRANTED)
+    replay = createSessionReplay(ENDPOINT, 'key', (() => granted) as typeof GRANTED)
     loadRecorder.mockImplementationOnce(async () => {
       granted = false
       return { startRecording }
@@ -404,7 +406,7 @@ describe('createSessionReplay', () => {
   })
 
   it('never records without consent', async () => {
-    replay = createSessionReplay('https://e', 'key', DENIED)
+    replay = createSessionReplay(ENDPOINT, 'key', DENIED)
     await track()
 
     expect(loadRecorder).not.toHaveBeenCalled()
@@ -427,6 +429,35 @@ describe('createSessionReplay', () => {
     expect(url).toBe('https://api.example.com/sdk.recordings.v1.RecordingsService/UploadRecordingChunk')
     expect(init).toMatchObject({ method: 'POST', body, keepalive: true })
     expect(init?.headers).toMatchObject({ 'x-api-key': 'key', 'content-type': 'application/proto' })
+  })
+
+  it('uploads to the second address what gets no answer at the first, but nothing withdrawn meanwhile', async () => {
+    const endpoints = createEndpoints('https://data.example.com', 'https://api.example.com')
+    replay = createSessionReplay(endpoints, 'key', GRANTED)
+    fetchMock.mockImplementation(async () => Response.json(ON))
+    await track()
+    fetchMock.mockClear()
+    const ok = () => Promise.resolve(new Response(null, { headers: { 'content-type': 'application/proto' } }))
+    const fail = () => Promise.reject(new TypeError('Failed to fetch'))
+    const { upload } = host()
+
+    fetchMock.mockImplementationOnce(fail).mockImplementationOnce(ok)
+    await upload(new Uint8Array([7]), false)
+    const [first, second] = fetchMock.mock.calls
+    expect([first[0], second[0]]).toEqual([
+      'https://data.example.com/sdk.recordings.v1.RecordingsService/UploadRecordingChunk',
+      'https://api.example.com/sdk.recordings.v1.RecordingsService/UploadRecordingChunk?fallback=1',
+    ])
+    expect(second[1]?.body).toBe(first[1]?.body)
+
+    fetchMock.mockClear()
+    fetchMock.mockImplementation(async (_url, init) => {
+      discardStoppedRecordings()
+      init?.signal?.throwIfAborted()
+      return ok()
+    })
+    await expect(upload(new Uint8Array([7]), false)).rejects.toMatchObject({ name: 'AbortError' })
+    expect(fetchMock).toHaveBeenCalledOnce()
   })
 
   it('gives an upload half a minute, since a chunk can be a megabyte', async () => {
@@ -470,7 +501,7 @@ describe('createSessionReplay', () => {
     it('reaches it after destroy() and another init() too', async () => {
       await track()
       replay.destroy()
-      replay = createSessionReplay('https://e', 'key', GRANTED)
+      replay = createSessionReplay(ENDPOINT, 'key', GRANTED)
       replay.stop(true)
 
       expect(recorder.stop.mock.calls).toEqual([[false], [true]])
@@ -482,7 +513,7 @@ describe('createSessionReplay', () => {
         startRecording.mockReturnValueOnce(each)
         await track()
         replay.destroy()
-        replay = createSessionReplay('https://e', 'key', GRANTED)
+        replay = createSessionReplay(ENDPOINT, 'key', GRANTED)
       }
       discardStoppedRecordings()
 
@@ -535,10 +566,10 @@ describe('createSessionReplay', () => {
     })
 
     it('without consent', () => {
-      createSessionReplay('https://e', 'key', GRANTED)
+      createSessionReplay(ENDPOINT, 'key', GRANTED)
       expect(debug).not.toHaveBeenCalled()
 
-      createSessionReplay('https://e', 'key', DENIED)
+      createSessionReplay(ENDPOINT, 'key', DENIED)
       expect(debug).toHaveBeenCalledExactlyOnceWith("Session replay is waiting for 'granted' consent.")
     })
 
@@ -565,7 +596,7 @@ describe('createSessionReplay', () => {
     it('but blames nothing on the share once consent is gone', async () => {
       let granted = true
       answer({ ...ON, share: 0 })
-      replay = createSessionReplay('https://e', 'key', (() => granted) as typeof GRANTED)
+      replay = createSessionReplay(ENDPOINT, 'key', (() => granted) as typeof GRANTED)
       const tracked = track()
       granted = false
       await tracked

@@ -228,6 +228,8 @@ script's keepalive requests or a dropped connection, reaches the caller through 
   the events must not return to the device, so they are reported lost instead;
 - `destroy()` and `reset()` only report, as their events are leaving the device by design.
 
+With a [second address](fallback-endpoint.md), an answer that isn't Pug's is such a failure as well.
+
 Holding the batch until the fetch settled was rejected. On an ordinary page close the page is gone
 before it settles, so every consented page-hide batch would stay on disk and be sent again on the next
 visit, and the dashboard rollups, which do not deduplicate on `eventId`, would over-count each one.

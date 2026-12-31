@@ -1,7 +1,8 @@
+import type { Endpoints } from './endpoints.js'
 import type { BatchCreateResponse, Event } from './gen/sdk/events/v1/events_pb.js'
 import { log } from './logger.js'
 import { createDefaultQueueStorage, createMemoryQueueStorage } from './queue-storage.js'
-import { GrpcCode, RpcError } from './rpc.js'
+import { GrpcCode, RpcError, supportsKeepalive } from './rpc.js'
 import { safely } from './safely.js'
 import { createTransport } from './transport.js'
 import { isStorageAvailable, makeStorageKey, safeStringify } from './utils.js'
@@ -121,7 +122,7 @@ export const isPermanentError = (err: unknown) => {
 type TransportState = 'idle' | 'flushing' | 'destroyed'
 
 export const createBatchedTransport = (
-  endpoint: string,
+  endpoints: Endpoints,
   apiKey: string,
   projectId: string,
   partialConfig?: BatchOptions,
@@ -197,7 +198,7 @@ export const createBatchedTransport = (
   } satisfies Record<keyof BatchConfig, Validated>
   const storageKey = makeStorageKey(projectId, 'queue')
 
-  const inner = createTransport(endpoint, apiKey)
+  const inner = createTransport(endpoints, apiKey)
   // Decided once, here: recoverability is a property of the queue actually in use, not of a probe
   // at report time — a probe that healed after creation promised "will retry on next init()" about
   // a memory queue that dies with the page, and one that broke later condemned a disk-backed queue
@@ -299,10 +300,13 @@ export const createBatchedTransport = (
     if (timer !== null || state === 'destroyed') {
       return
     }
+    // At once while it is open which address answers, since a closing page has one try and must know. Not without
+    // keepalive: a page that closes in that moment would cut the request off.
+    const wait = endpoints.isUndecided() && supportsKeepalive() ? 0 : maxWaitMs
     timer = setTimeout(() => {
       timer = null
       flush()
-    }, maxWaitMs)
+    }, wait)
   }
 
   const flush = () => {

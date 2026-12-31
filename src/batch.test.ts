@@ -1,5 +1,6 @@
 import { create } from '@bufbuild/protobuf'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createEndpoints } from './endpoints.js'
 import { BatchCreateResponseSchema, type Event, EventSchema } from './gen/sdk/events/v1/events_pb.js'
 import { log } from './logger.js'
 import { GrpcCode, RpcError } from './rpc.js'
@@ -29,7 +30,7 @@ const createBatchedTransport = (...args: Parameters<typeof createRawBatchedTrans
   return t
 }
 
-const ENDPOINT = 'https://api.example.com'
+const ENDPOINT = createEndpoints('https://api.example.com')
 const KEY = 'test-key'
 let projectCounter = 0
 

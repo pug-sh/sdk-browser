@@ -7,6 +7,7 @@ import {
 } from './auto-capture.js'
 import { type BatchOptions, createBatchedTransport, type PurgeResult } from './batch.js'
 import { type CrossSubdomainConfig, createCookieLayer } from './cookie.js'
+import { createEndpoints, type Endpoints } from './endpoints.js'
 import { IdentifyRequestSchema, ProfilesSDKService } from './gen/sdk/profiles/v1/profiles_pb.js'
 import { log, setDebugLogging } from './logger.js'
 import { initUserAgentData } from './parsers.js'
@@ -65,6 +66,7 @@ import {
   reservedPrefixOf,
   safeStringify,
   setAutomationSuppressed,
+  trimSlashes,
 } from './utils.js'
 import { dropWaitingView, sendWaitingView } from './waiting-view.js'
 
@@ -75,6 +77,12 @@ export interface PugConfig {
 
 export interface InitOptions {
   readonly endpoint?: string | undefined
+  /**
+   * A second address of Pug's, for when `endpoint` is a domain of your own. Whatever gets no answer from Pug at
+   * `endpoint` goes there right away, so events keep arriving while your domain is down or set up wrong. The SDK uses
+   * the address that answered last, and never a third one. None by default.
+   */
+  readonly fallbackEndpoint?: string | undefined
   readonly apiKey: string
   readonly batch?: BatchOptions | undefined
   readonly dryRun?: boolean | undefined
@@ -222,6 +230,7 @@ export type {
 
 interface PugState {
   readonly config: PugConfig
+  readonly endpoints: Endpoints
   readonly transport: ReturnType<typeof createBatchedTransport>
   readonly apiKey: string
   readonly dryRun: boolean
@@ -322,16 +331,29 @@ const warmUserAgentData = (isTracking: TrackingGate): void => {
 
 // Events carry URLs, referrers and identifiers; over http they cross the network in the clear.
 // A warning, not a refusal — a self-hosted collector on localhost is a legitimate dev setup.
-const warnOnInsecureEndpoint = (endpoint: string): void => {
+const warnOnInsecureEndpoint = (option: string, endpoint: string): void => {
   try {
     const { protocol, hostname } = new URL(endpoint)
     const localhost = hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]'
     if (protocol !== 'https:' && !localhost) {
-      log.warn(`endpoint "${endpoint}" is not https — events will be sent unencrypted.`)
+      log.warn(`${option} "${endpoint}" is not https, so events will be sent unencrypted.`)
     }
   } catch {
-    log.warn(`endpoint "${endpoint}" is not a valid URL.`)
+    log.warn(`${option} "${endpoint}" is not a valid URL.`)
   }
+}
+
+// Untrusted, as `data-options` JSON can hold anything. The same address twice would only repeat each failed call.
+const resolveFallbackEndpoint = (fallback: unknown, endpoint: string): string | undefined => {
+  if (!fallback) {
+    return undefined
+  }
+  if (typeof fallback !== 'string' || trimSlashes(fallback) === trimSlashes(endpoint)) {
+    log.warn(`fallbackEndpoint ${safeStringify(fallback)} must be an address other than endpoint; ignoring it.`)
+    return undefined
+  }
+  warnOnInsecureEndpoint('fallbackEndpoint', fallback)
+  return fallback
 }
 
 /**
@@ -379,7 +401,8 @@ export const init = safely('init()', (projectId: string, options: InitOptions): 
 
   // Validate-and-log only, above the bail: the automated browser is CI, where a config mistake is
   // likeliest to be read.
-  warnOnInsecureEndpoint(config.endpoint)
+  warnOnInsecureEndpoint('endpoint', config.endpoint)
+  const fallbackEndpoint = resolveFallbackEndpoint(options.fallbackEndpoint, config.endpoint)
   warnOnNonBoolean(options, 'debug')
   warnOnNonBoolean(options, 'dryRun')
   warnOnNonBoolean(options, 'excludeAutomatedBrowsers')
@@ -446,13 +469,14 @@ export const init = safely('init()', (projectId: string, options: InitOptions): 
   configureBeforeSend(options.beforeSend)
   configureUrlRedaction(redactUrlParams)
 
-  const transport = createBatchedTransport(config.endpoint, options.apiKey, projectId, options.batch)
+  const endpoints = createEndpoints(config.endpoint, fallbackEndpoint)
+  const transport = createBatchedTransport(endpoints, options.apiKey, projectId, options.batch)
   const autoCapture = createAutoCaptureController(track, trackingConsent.isTracking)
 
   let sessionReplay: SessionReplay | null = null
   if (replay && !options.dryRun) {
     try {
-      sessionReplay = createSessionReplay(config.endpoint, options.apiKey, trackingConsent.isGranted, replay.maskUrl)
+      sessionReplay = createSessionReplay(endpoints, options.apiKey, trackingConsent.isGranted, replay.maskUrl)
     } catch (err) {
       reportInitFailure('set up session replay', err)
     }
@@ -460,6 +484,7 @@ export const init = safely('init()', (projectId: string, options: InitOptions): 
 
   state = {
     config,
+    endpoints,
     transport,
     apiKey: options.apiKey,
     dryRun: options.dryRun ?? false,
@@ -558,6 +583,9 @@ const purgeQueuedEvents = ({ send }: { send: boolean }): PurgeResult => {
   // rather than defaulting to success inside a privacy teardown.
   if (!state) {
     return { ok: false, destroyed: 0 }
+  }
+  if (!send) {
+    state.endpoints.callOffRepeats()
   }
   try {
     // No message for `ok: false` or a dropped beacon — the queue's own purge() and reportBeaconLoss
@@ -904,7 +932,7 @@ export const identify = async (externalId: string, traits?: Record<string, JsonV
     })
 
     try {
-      await unaryCall(state.config.endpoint, state.apiKey, ProfilesSDKService.method.identify, req, ONE_SHOT_TIMEOUT_MS)
+      await unaryCall(state.endpoints, state.apiKey, ProfilesSDKService.method.identify, req, ONE_SHOT_TIMEOUT_MS)
       markIdentified(externalId)
     } catch (err) {
       // The server is the sole validator by design, so a rejection here is the only signal that a

@@ -8,6 +8,7 @@
  * (TS2578 when the expected error stops happening).
  */
 import { createCookieLayer } from './cookie.js'
+import { createEndpoints } from './endpoints.js'
 import { configureProfile } from './profile.js'
 import { configureSession } from './session.js'
 import { createSessionReplay } from './session-replay.js'
@@ -58,7 +59,7 @@ const arity = (): void => {
   // identity write that happens on a *read*
   createCookieLayer(true)
   // @ts-expect-error createSessionReplay's gate is required — without it a visitor who never agreed is recorded
-  createSessionReplay('https://e', 'k')
+  createSessionReplay(createEndpoints('https://e'), 'k')
 }
 void arity
 

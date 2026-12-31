@@ -1,10 +1,12 @@
 import { create, toBinary } from '@bufbuild/protobuf'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createEndpoints } from './endpoints.js'
 import { BatchCreateRequestSchema, BatchCreateResponseSchema, EventsService } from './gen/sdk/events/v1/events_pb.js'
 import { log } from './logger.js'
 import { connectFetch, RpcError, unaryCall } from './rpc.js'
 
-const ENDPOINT = 'https://api.example.com'
+const BASE = 'https://api.example.com'
+const ENDPOINT = createEndpoints(BASE)
 const API_KEY = 'test-key'
 const METHOD = EventsService.method.batchCreate
 const BATCH_URL = 'https://api.example.com/sdk.events.v1.EventsService/BatchCreate'
@@ -46,7 +48,7 @@ describe('unaryCall', () => {
   it('strips trailing slashes from the endpoint', async () => {
     fetchMock.mockResolvedValue(okResponse())
 
-    await unaryCall(`${ENDPOINT}//`, API_KEY, METHOD, request())
+    await unaryCall(createEndpoints(`${BASE}//`), API_KEY, METHOD, request())
 
     expect(fetchMock.mock.calls[0][0]).toBe(BATCH_URL)
   })
@@ -215,7 +217,7 @@ describe('unaryCall', () => {
 describe('connectFetch', () => {
   const get = (read: (res: Response) => Promise<unknown>, timeoutMs?: number, signal?: AbortSignal) =>
     connectFetch(
-      `${ENDPOINT}/`,
+      createEndpoints(`${BASE}/`),
       API_KEY,
       'a.v1.Service/Get?encoding=json',
       { keepalive: true, ...(signal && { signal }) },
@@ -228,7 +230,7 @@ describe('connectFetch', () => {
 
     await expect(get(res => res.json())).resolves.toEqual({ a: 1 })
     const [url, init] = fetchMock.mock.calls[0]
-    expect(url).toBe(`${ENDPOINT}/a.v1.Service/Get?encoding=json`)
+    expect(url).toBe(`${BASE}/a.v1.Service/Get?encoding=json`)
     expect(init).toMatchObject({ keepalive: true, headers: { 'x-api-key': API_KEY } })
   })
 
@@ -273,7 +275,7 @@ describe('connectFetch', () => {
       const body = new Promise((_resolve, reject) => {
         signal?.addEventListener('abort', () => reject(signal.reason))
       })
-      return { ok: true, json: () => body }
+      return { ok: true, headers: new Headers(), json: () => body }
     })
     const result = expect(get(res => res.json(), 100)).rejects.toMatchObject({ name: 'RpcError', code: 4 })
     await vi.advanceTimersByTimeAsync(100)
