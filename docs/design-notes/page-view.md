@@ -30,6 +30,8 @@ A router changes the address first, and the title after that. In Chrome, on a fa
 | Astro's `ClientRouter` | in the same task | within 250 ms |
 | React Router | within 25 ms, or after 320 ms when the route's code was loaded first | within 300 ms |
 
+Firefox and WebKit are alike: the last title came after 350 ms at most.
+
 So the end of the task is too early. The first change of the title is no signal either: a router can go back to the title
 of the HTML file before it sets the page's own, and where all pages share one title, no change comes at all. The view
 waits for a second and takes the title it finds. A title that comes later than that is missed.
