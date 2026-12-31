@@ -497,6 +497,8 @@ A runnable demo of these controls lives in [`examples/privacy/`](./examples/priv
 
 ### Session replay
 
+Session replay isn't available yet: the dashboard has no setting to turn it on.
+
 Session replay records what visitors see and do, so you can play it back in the dashboard. It is off until you turn it on:
 
 ```ts
