@@ -63,6 +63,16 @@ const loadPage = () => {
   configureSession(PROJECT_ID, undefined, undefined, GRANTED)
 }
 
+/** Gives the session of an event that comes so many minutes from now. */
+const eventsOverTime = () => {
+  const start = Date.now()
+  const clock = vi.spyOn(Date, 'now')
+  return (minutes: number): string => {
+    clock.mockReturnValue(start + minutes * 60 * 1000)
+    return resolveSessionId()
+  }
+}
+
 describe('configureSession', () => {
   it('sets storage key', () => {
     const id = resolveSessionId()
@@ -86,11 +96,15 @@ describe('configureSession', () => {
 
   it('applies valid config', () => {
     destroySession()
-    configureSession(PROJECT_ID, { idleTimeoutMinutes: 5, maxSessionMinutes: 60 }, undefined, GRANTED)
-    const id1 = resolveSessionId()
-    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 6 * 60 * 1000)
-    const id2 = resolveSessionId()
-    expect(id2).not.toBe(id1)
+    configureSession(PROJECT_ID, { idleTimeoutMinutes: 5, maxSessionMinutes: 12 }, undefined, GRANTED)
+    const eventAt = eventsOverTime()
+
+    const first = eventAt(0)
+    const second = eventAt(6)
+    expect(second).not.toBe(first)
+
+    expect([eventAt(10), eventAt(14), eventAt(18)]).toEqual([second, second, second])
+    expect(eventAt(19)).not.toBe(second) // 13 minutes after it began, and one after its last event
   })
 
   it('does not throw where the browser blocks storage', () => {
@@ -154,11 +168,13 @@ describe('resolveSessionId', () => {
     expect(id2).not.toBe(id1)
   })
 
-  it('rotates session on max duration', () => {
-    const id1 = resolveSessionId()
-    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 25 * 60 * 60 * 1000)
-    const id2 = resolveSessionId()
-    expect(id2).not.toBe(id1)
+  it('rotates session on max duration, however active the visitor is', () => {
+    const eventAt = eventsOverTime()
+    const id = eventAt(0)
+    for (let minutes = 20; minutes <= 24 * 60; minutes += 20) {
+      expect(eventAt(minutes)).toBe(id)
+    }
+    expect(eventAt(24 * 60 + 1)).not.toBe(id)
   })
 
   it('preserves deviceId across session rotations', () => {
