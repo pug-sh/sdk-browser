@@ -85,6 +85,7 @@ describe('an address that changes on the same page sends no page view', () => {
     ['a slash at the end', '/about', () => history.replaceState(null, '', '/about/')],
     ['a hash router that starts', '/', () => history.replaceState(null, '', '/#/')],
     ['a query in a hash route', '/#/list', () => goBackTo('/#/list?page=2')],
+    ['an anchor in a hash route', '/#/about#top', () => goBackTo('/#/about#bottom')],
   ])('%s', async (_name, from, act) => {
     setAddress(from)
     start()

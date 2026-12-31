@@ -17,7 +17,7 @@ const TITLE_WAIT_MS = 1000
 /** What of the address says which page this is: the path and a hash router's route, but no query and no anchor. */
 export const currentPage = (): string => {
   const { pathname, hash } = window.location
-  const route = /^#!?(\/[^?]*)/.exec(hash)?.[1] ?? ''
+  const route = /^#!?(\/[^?#]*)/.exec(hash)?.[1] ?? ''
   return [pathname, route].map(path => path.replace(/\/$/, '')).join('#')
 }
 

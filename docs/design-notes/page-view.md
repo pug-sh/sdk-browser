@@ -12,8 +12,9 @@ times. So a move sends a view only when `currentPage()` is another one than befo
 
 - The query is left out, since it changes with a filter, a sort order or a campaign far more often than with the page.
   Where pages differ only by the query, the site sends those views itself, with `track('page_view')`.
-- Of the fragment only a hash router's route counts (`#/about`, `#!/about`). `#/` alone is no route, because such a
-  router adds it to the address when it starts.
+- Of the fragment only a hash router's route counts (`#/about`, `#!/about`), again without a query or an anchor of its
+  own (`#/about?page=2`, `#/about#top`). `#/` alone is no route, because such a router adds it to the address when it
+  starts.
 - A slash at the end makes no other page.
 
 When tracking starts, a view is sent whatever the page was before: at `init()`, and when consent or `setAutoCapture()`
