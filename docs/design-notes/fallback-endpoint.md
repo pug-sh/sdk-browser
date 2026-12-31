@@ -41,8 +41,7 @@ Without a second address all of this is as it was: any 2xx without a type counts
 ## Which address is asked
 
 Each address remembers who answered there last. An answer from Pug makes its address the current one, where the next
-call begins. Any other outcome moves on to the other address, but only if the current one is still the one that failed.
-Two calls that fail at the same time would otherwise lead there and back.
+call begins. Any other outcome makes the other address the current one, however many calls fail at the same time.
 
 An answer from Pug also clears what was known of the other address. That one failed some time ago and may work again, so
 the call that finds the current one dead asks it at once.

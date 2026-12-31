@@ -35,8 +35,7 @@ export const createEndpoints = (endpoint: string, fallbackEndpoint?: string | un
       if (who === 'pug') {
         answers.fill(undefined)
         current = i
-      } else if (hasFallback && current === i) {
-        // Only while calls begin here: two that fail at once would otherwise lead there and back.
+      } else if (hasFallback) {
         current = 1 - i
         const tell = hasWarned ? log.debug : log.warn
         hasWarned = true

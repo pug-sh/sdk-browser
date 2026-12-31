@@ -27,9 +27,9 @@ const hangs: Server = ({ signal }) =>
     signal?.addEventListener('abort', () => reject(signal.reason))
   })
 const page =
-  (status: number, type = 'text/html'): Server =>
+  (status: number, type = 'text/html', body = '<html>'): Server =>
   () =>
-    new Response('<html>', { status, headers: { 'content-type': type } })
+    new Response(body, { status, headers: { 'content-type': type } })
 const refuses =
   (code: string, details?: unknown): Server =>
   () =>
@@ -49,7 +49,7 @@ const NO_ANSWERS: [string, Server][] = [
   ['a 404 page', page(404)],
   ['a 429 page', page(429)],
   ['a 503 page', page(503)],
-  ['JSON that is not a refusal', page(500, 'application/json')],
+  ['JSON that is not a refusal', page(404, 'application/json', '{"message":"Not Found"}')],
   ["a refusal without Pug's name", refuses('unauthenticated')],
   ["a refusal with somebody else's name", refuses('unauthenticated', SOMEBODY_ELSES)],
   ['a refusal with details that cannot be read', refuses('unauthenticated', [{ value: '%' }, null])],
@@ -171,15 +171,6 @@ describe('a call with a second address', () => {
     expect(asked()).toEqual([OWN])
   })
 
-  it('does not lead back to an address that failed for two calls at once', async () => {
-    servers[OWN] = dead
-    await Promise.all([send(), send()])
-    asked()
-
-    await send()
-    expect(asked()).toEqual([PUG])
-  })
-
   it('says once in the console that it uses the second one', async () => {
     servers[OWN] = dead
     await send()
@@ -208,6 +199,15 @@ describe('while neither address answers', () => {
     await send()
     await send()
     expect(asked()).toEqual([OWN, PUG, OWN])
+  })
+
+  it('two calls at once take the same turn', async () => {
+    await send()
+    asked()
+
+    await Promise.all([send(), send()])
+    await send()
+    expect(asked()).toEqual([OWN, OWN, PUG])
   })
 
   it('the turns begin with the one that answered last', async () => {
@@ -418,6 +418,17 @@ describe('the send of a closing page', () => {
     await send()
 
     expect(asked()).toEqual([PUG, PUG])
+  })
+
+  it('makes the next call ask both addresses again when it gets no answer where Pug has answered before', async () => {
+    servers[OWN] = dead
+    await send()
+    servers[PUG] = dead
+    await farewell()
+    asked()
+
+    await send()
+    expect(asked()).toEqual(BOTH)
   })
 
   it('leaves the second address again when that gave no answer', async () => {
