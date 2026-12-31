@@ -9,14 +9,7 @@ import {
   markIdentified,
   resolveDistinctId,
 } from './profile.js'
-import {
-  clearSession,
-  configureSession,
-  destroySession,
-  onConsentGranted,
-  resetIdentity,
-  resolveSessionId,
-} from './session.js'
+import { clearSession, configureSession, destroySession, resetIdentity, resolveSessionId } from './session.js'
 import { createSessionReplay } from './session-replay.js'
 import { expiryOf, persisted, storedValue } from './storage-envelope.test-utils.js'
 import { makeStorageKey, scrubUrl } from './utils.js'
@@ -93,15 +86,10 @@ vi.mock('./events/frustration.js', () => ({
   setupDeadClickTracking: trackerSpies.deadClick,
 }))
 
-// onConsentGranted was missing here while pug.ts imports and calls it. Vitest throws on access to an
-// undefined mock export, and that call sits inside a try/catch that only warns — so every
-// optInTracking() in this file threw, warned, and passed anyway. Ten tests were green while the
-// grant-time side effect failed on every run. Same trap CLAUDE.md documents for setDebugLogging.
 vi.mock('./session.js', () => ({
   clearSession: vi.fn(() => true),
   configureSession: vi.fn(),
   destroySession: vi.fn(),
-  onConsentGranted: vi.fn(),
   resetIdentity: vi.fn(() => true),
   resolveSessionId: vi.fn(() => '01234567-0123-7123-8123-012345678901'),
 }))
@@ -1339,26 +1327,6 @@ describe('consent teardown contract', () => {
     expect(optOutTracking()).toBe(true)
     expect(optOutTracking()).toBe(true)
     expect(trackerSpies.pageView).not.toHaveBeenCalled()
-  })
-
-  // The grant-time side effect itself, asserted rather than assumed: the mock omission above meant
-  // this call threw into a warn-only catch on every opt-in while ten tests stayed green.
-  it('re-arms the tab registry when consent is granted', async () => {
-    const { init, optInTracking } = await importPug()
-    init('proj', { apiKey: 'k', trackingConsent: 'denied' })
-    vi.mocked(onConsentGranted).mockClear()
-
-    expect(optInTracking()).toBe(true)
-    expect(onConsentGranted).toHaveBeenCalled()
-  })
-
-  it('does not re-arm the tab registry when entering a non-granted state', async () => {
-    const { init, setTrackingConsent } = await importPug()
-    init('proj', { apiKey: 'k', trackingConsent: 'granted' })
-    vi.mocked(onConsentGranted).mockClear()
-
-    setTrackingConsent('cookieless')
-    expect(onConsentGranted).not.toHaveBeenCalled()
   })
 })
 

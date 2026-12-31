@@ -59,8 +59,8 @@ in an argument.
 
 ### What is outside the bound
 
-The batch queue, the tab registry and `pug_device_id` stay on raw `localStorage` and are therefore
-**outside** the retention envelope. See `pug.md` for why, and what clears each.
+The batch queue and `pug_device_id` stay on raw `localStorage` and are therefore **outside** the
+retention envelope. See `pug.md` for why, and what clears each.
 
 ---
 

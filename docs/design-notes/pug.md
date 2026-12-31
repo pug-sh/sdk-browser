@@ -103,10 +103,8 @@ reachable harm from the no-op the level was chosen for.
 
 ## <a id="consent-transitions"></a>Consent transitions
 
-`setTrackingConsent(state)` wraps `set()` with side effects, **consent effects first**:
-
-- entering `'granted'` → re-arm the tab registry (`onConsentGranted()`)
-- entering any non-granted state → identity teardown (`clearProfile()` + `clearSession()`)
+`setTrackingConsent(state)` wraps `set()` with side effects, **consent effects first**: entering any
+non-granted state runs the identity teardown, `clearProfile()` and `clearSession()`.
 
 The identity removals are required when leaving `'granted'`, and idempotent **in end state** from any
 other state — though not side-effect-free: they still issue removals, which are cookie deletions in
@@ -147,12 +145,12 @@ The queue survives only a transition that reduces nothing: a re-assert of an unc
 
 ## The teardown matrix
 
-| entry point | identity | queue | registry | consent record |
-|---|---|---|---|---|
-| `reset()` | cleared | `purgeQueue({ send: true })` | left | left |
-| `optOutTracking()` | cleared | dropped iff `dropQueue` | cleared | **kept** (device-level) |
-| non-granted transition | cleared | dropped iff `dropQueue` | cleared | kept |
-| `destroy()` | left | transport destroyed | this tab's entry | kept |
+| entry point | identity | queue | consent record |
+|---|---|---|---|
+| `reset()` | cleared | `purgeQueue({ send: true })` | left |
+| `optOutTracking()` | cleared | dropped iff `dropQueue` | **kept** (device-level) |
+| non-granted transition | cleared | dropped iff `dropQueue` | kept |
+| `destroy()` | left | transport destroyed | kept |
 
 `reset()` is the only `send: true` — a logout leaves consent untouched, and on a shared device the next
 user must not inherit the previous one's queued events, whose `distinctId` is their `externalId` after
@@ -209,19 +207,18 @@ queue", which is false under the `'cookieless'` default.
 
 ## What is outside the retention bound
 
-The batch queue and the tab registry intentionally stay on raw `localStorage` (origin-local, too
-chatty/large for a header-bearing channel), which also puts them **outside** `maxAgeDays`, since the
-deadline rides the store.
+The batch queue intentionally stays on raw `localStorage` (origin-local, too chatty/large for a
+header-bearing channel), which also puts it **outside** `maxAgeDays`, since the deadline rides the
+store.
 
-Neither is a path identity survives a withdrawal on: the registry is cleared by every consent teardown,
-and the queue by every teardown that reduces consent.
+It is not a path identity survives a withdrawal on: every teardown that reduces consent clears it.
 
 A queue that cannot reach the network is bounded by `batch.maxQueueSize`, not by `maxAgeDays`, and its
 events carry `sessionId` and `distinctId`.
 
-**`pug_device_id` is outside it too, and unlike those two is cleared by no teardown at all.** Latent
+**`pug_device_id` is outside it too, and unlike the queue is cleared by no teardown at all.** Latent
 today — only the (now deleted) push module wrote it — but `identify()` still reads it.
 
 Closing that gap properly means extracting the envelope as a decorator over raw storage so the queue
-and registry can take it without acquiring a cookie layer. The stated reasons for their bypass are all
-arguments about the *cookie channel*, none about expiry.
+can take it without acquiring a cookie layer. The stated reasons for its bypass are all arguments about
+the *cookie channel*, none about expiry.

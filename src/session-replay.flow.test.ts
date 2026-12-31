@@ -341,6 +341,27 @@ describe('session replay, from init() to the network', () => {
     expect(uploads).toEqual([])
   })
 
+  it('records the next page in the same tab too, once an event has asked for the session', async () => {
+    settings = { enabled: true, share: 0, triggers: { eventNames: ['asked_for_help'] }, maskAllText: false }
+    start()
+    track('asked_for_help')
+    await settle()
+    window.dispatchEvent(new Event('pagehide'))
+    destroy()
+    await settle()
+    uploads.length = 0
+
+    document.body.innerHTML = '<p>second</p>'
+    start()
+    track('page_view')
+    await settle()
+
+    const { sessionId } = events[0]
+    expect(uploads).toEqual([
+      expect.objectContaining({ sessionId, trigger: RecordingTrigger.EVENT, text: expect.stringContaining('second') }),
+    ])
+  })
+
   it('sends the last of it when the SDK is destroyed, and nothing after', async () => {
     start()
     track('page_view')

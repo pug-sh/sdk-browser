@@ -1,4 +1,4 @@
-# `session.ts` — sessions and the tab registry
+# `session.ts`: sessions
 
 Module-level state, no classes. Sessions are lazily initialized on the first `resolveSessionId()` and
 persisted through the `PersistentStore` under `__pug_<projectId>_session__`. Expiry is evaluated
@@ -33,7 +33,7 @@ reported success while the previous user's session and device id were still on t
 ## Why `configureSession` retains the gate at module scope
 
 Consent became runtime-mutable with `setTrackingConsent`, so gating only at configure time would guard
-*creation* while leaving `rotate()`, `resetIdentity()` and the registry unguarded.
+*creation* while leaving `rotate()` and `resetIdentity()` unguarded.
 
 Contrast `configureProfile`, which only needs the gate for its init-time refresh.
 
@@ -45,24 +45,24 @@ reaching it: `track()` branches on it, and `keepSessionAlive()`, which a move to
 
 ---
 
-## `onConsentGranted()`
+## When a session ends
 
-Called by `setTrackingConsent` when entering `'granted'`. Re-arms the tab registry that
-`configureSession` skipped while consent withheld it, **without** re-running the "all tabs closed →
-rotate" heuristic — this tab is demonstrably alive, and running it would rotate a live session.
+30 minutes after its last event or a day after it began, in every storage mode; `init({ session })` changes both.
+`rotate()`, `reset()` and a withdrawn consent end it at once. Closing the tab or the browser does not end it.
 
-Without this the heuristic stayed dead for the page's life, and under the README's recommended
-consent-first flow — `init()` before the banner is answered — it never armed at all.
+Up to 0.1.16 it also ended once every tab was closed. Each tab wrote itself into a list in `localStorage` and took
+itself out on `pagehide`, and `init()` started a new session when it found nobody else in the list. But `pagehide`
+fires on every navigation, not only when a tab closes, so with one tab open the list was empty at every page load. On
+a site without client-side routing, each page view of a visitor with full consent was then a session of its own: four
+pages opened one after the other in one tab gave four sessions, in Chrome, Firefox and WebKit. Two tabs that opened at
+the same moment could also lose one of their entries, and with it the session they shared (#114).
 
-## The tab registry
+Nothing else used the list, so it is gone. `configureSession()` removes the one that an older version has left,
+whatever the consent is: leaving `'granted'` is meant to delete all we have stored, and nothing else would find it.
 
-Per-tab heartbeats driving "all tabs closed → rotate on next init". Stays on raw `localStorage` and is
-**skipped when `store.crossSubdomain` is true**: tab liveness is origin-local, so with a shared session
-an `init()` on one subdomain with no live tabs there would wrongly rotate a session still active on a
-sibling. In that mode sessions end by idle/max timeout only.
-
-Also skipped while consent is not fully granted (it is a device write), and re-armed by
-`onConsentGranted()` if consent arrives mid-page.
+A marker in `sessionStorage` could tell a page load from a reopened browser. It was not worth adding: the idle timeout
+already ends the session of a visitor who left, so the rule could only split the session of one who closes the browser
+and is back within 30 minutes. That session now goes on.
 
 ---
 
@@ -72,8 +72,6 @@ Also skipped while consent is not fully granted (it is a device write), and re-a
 |---|---|---|
 | trigger | `pug.destroy()` | `optOutTracking()`, every non-granted transition |
 | persisted session | **left in place** | removed |
-| registry | this tab's entry only | **the whole registry** |
-| `pagehide` reaper | removed | detached |
 | module config | reset to defaults | left configured |
 
 `destroySession()` is a runtime teardown, not a logout. In cross-subdomain mode removing the shared
@@ -82,39 +80,15 @@ cookie would end sessions site-wide from one page's teardown, so a later `init()
 `clearSession()` returns a boolean (false when a removal could not be confirmed) and logs an error in
 cross-subdomain mode, where an unremoved shared cookie would resurface the identity.
 
-**Purging the whole registry is the privacy-teardown case** (a device wipe). Leaving it behind meant
-the key survived the purge still carrying the `tabId → timestamp` pair written under granted consent,
-and the still-attached reaper wrote to the device again on the way out — while the SDK advertised
-storing nothing.
-
 If no persistence layer is usable, sessions continue in memory only.
-
-### <a id="registry-purge"></a>Why the purge derives its own key
-
-A device wipe must not depend on this page having armed the registry. `armTabRegistry()` returns early
-whenever consent withholds it — which is **exactly the state a purge runs in** — so keying the removal
-on those handles made it a silent no-op that reported success. The purge derives the key instead; only
-the entry-level path needs `tabId`.
-
-### Why unavailable storage counts as released
-
-When storage is unavailable at teardown time the skip leaves `released` true — treating
-unavailable-for-writes as evidence-of-absence. A registry key written while storage *was* usable could
-in principle survive unreachable.
-
-Accepted, because a store that cannot be read cannot be verified either, and reporting false forever on
-storageless devices would make every teardown boolean useless there. The registry holds per-tab
-timestamps, never identifiers, and stale entries are pruned by their own idle timeout on the next arm.
 
 ### <a id="fail-closed"></a>The `?? false` in `mayWriteToDevice`
 
 An absent gate reads as **withheld**, like everywhere else in the gate chain.
 
 With the head guard in `configureSession`, a configured module always holds a real gate, so the
-`?? false` covers only the unconfigured windows (before `configureSession`, after `destroySession`) —
-where the two store-backed sites (`rotate`'s write, `resetIdentity`'s clear) are inert with `store`
-null, and the registry site (raw `localStorage`, not the store) is unreachable because
-`onConsentGranted()` bails without a configured `storageKey`.
+`?? false` covers only the unconfigured windows (before `configureSession`, after `destroySession`),
+where `rotate`'s write and `resetIdentity`'s clear are inert with `store` null.
 
 **Defense in depth, not a live gate.** The fail-open `?? true` it replaced was the one place an untyped
 caller's omitted argument silently wrote identity with full permission.

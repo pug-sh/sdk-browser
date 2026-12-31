@@ -15,9 +15,8 @@ export const SECONDS_PER_DAY = 24 * 60 * 60
 
 /**
  * Default retention for values persisted through the `PersistentStore`; override with
- * `init({ maxAgeDays })`. Not everything on the device: the batch queue, the tab registry and
- * `pug_device_id` stay on raw localStorage outside the store: the `maxAgeDays` JSDoc in `pug.ts`
- * names all three and why.
+ * `init({ maxAgeDays })`. Not everything on the device: the batch queue and `pug_device_id` stay on
+ * raw localStorage outside the store. @see docs/design-notes/pug.md#what-is-outside-the-retention-bound
  */
 export const DEFAULT_MAX_AGE_DAYS = 365
 
