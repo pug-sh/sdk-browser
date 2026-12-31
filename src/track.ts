@@ -295,6 +295,16 @@ export type EventIdentity =
   | { readonly cookieless: true; readonly sessionId?: never; readonly distinctId?: never }
   | { readonly cookieless?: never; readonly sessionId: string; readonly distinctId: string }
 
+/**
+ * What a page view that waits for its title keeps of the move, and passes to `track()` as its options. A class, so that
+ * no options of a page's own are taken for it.
+ */
+export class Move implements TrackOptions {
+  readonly eventId = uuidv7()
+  readonly timestamp = Date.now()
+  readonly url = new URL(window.location.href)
+}
+
 export const toEvent = (
   projectId: string,
   kind: string,
@@ -302,6 +312,8 @@ export const toEvent = (
   props?: Record<string, unknown>,
   opts?: TrackOptions,
 ): Event | null => {
+  const move = opts instanceof Move ? opts : null
+  const { href, search } = move?.url ?? window.location
   // Built plain, hooked, then converted — so beforeSend sees values, not PropertyValue oneofs.
   const rawAutoProperties: Record<string, string> = {
     $projectId: projectId,
@@ -310,7 +322,7 @@ export const toEvent = (
     $platform: 'web',
     // Scrubbed before beforeSend sees them, so the hook adds masking rather than being the only
     // thing standing between a reset token in the URL and the backend.
-    $url: scrubUrl(window.location.href),
+    $url: scrubUrl(href),
     $referrer: scrubUrl(document.referrer),
     $locale: navigator.language,
     $screenWidth: String(window.screen.width),
@@ -323,7 +335,7 @@ export const toEvent = (
     $sdkVersion: SDK_VERSION,
     ...parseUserAgentData(),
     // Scrubbed too: in ?utm_campaign=spring?token=..., the token is part of the campaign.
-    ...parseUtmParams(scrubUrl(window.location.search)),
+    ...parseUtmParams(scrubUrl(search)),
   }
 
   const shaped = applyBeforeSend(kind, rawAutoProperties, { ...props } as Record<string, PropValue>)
@@ -340,7 +352,7 @@ export const toEvent = (
   let event: Event
   try {
     event = create(EventSchema, {
-      eventId: uuidv7(),
+      eventId: move?.eventId ?? uuidv7(),
       autoProperties,
       customProperties,
       kind,

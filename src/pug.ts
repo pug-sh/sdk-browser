@@ -41,6 +41,7 @@ import {
   type BeforeSendFn,
   configureBeforeSend,
   type EventIdentity,
+  eventPageView,
   type JsonValue,
   type TrackFn,
   type TrackOptions,
@@ -65,6 +66,7 @@ import {
   safeStringify,
   setAutomationSuppressed,
 } from './utils.js'
+import { dropWaitingView, sendWaitingView } from './waiting-view.js'
 
 export interface PugConfig {
   readonly endpoint: string
@@ -633,6 +635,10 @@ export const setTrackingConsent = (consent: TrackingConsent): boolean => {
   }
   const wasTracking = state.trackingConsent.isTracking()
   const wasGranted = state.trackingConsent.isGranted()
+  // A page view from before the consent stays without identity. The other way round, track() goes by the new state.
+  if (consent === 'granted' && !wasGranted) {
+    sendWaitingView()
+  }
   let ok = state.trackingConsent.set(consent)
   const resolved = state.trackingConsent.getConsent()
   // Consent side effects run before apply(), matching init(). The order is defense in depth: the
@@ -807,6 +813,7 @@ export const reset = (): boolean => {
     reportNoState('reset', 'reset() called but SDK is not initialized.')
     return false
   }
+  sendWaitingView() // while it is still the outgoing user's
   let ok = true
   try {
     // Aggregated, not merely called: resetIdentity()'s failure arms log and return rather than
@@ -952,6 +959,9 @@ export const track: TrackFn = (kind: string, props?: Record<string, unknown>, op
     if (!event) {
       // toEvent logged the reason (error, or debug for a beforeSend drop)
       return
+    }
+    if (kind === eventPageView) {
+      dropWaitingView()
     }
     if (state.dryRun) {
       log.debug(`dryRun: would send "${kind}"`)

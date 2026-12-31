@@ -1,0 +1,375 @@
+/**
+ * @vitest-environment jsdom
+ * @vitest-environment-options { "url": "https://app.example.test/" }
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { Event as SentEvent } from '../gen/sdk/events/v1/events_pb.js'
+
+// Only the wire is faked, so these tests see what the server would get, in the order it was sent.
+const { sent } = vi.hoisted(() => ({ sent: [] as { by: 'request' | 'beacon'; events: SentEvent[] }[] }))
+vi.mock('../transport.js', () => {
+  const request = async (events: SentEvent[]) => {
+    sent.push({ by: 'request', events })
+    return { accepted: events.length, droppedByReason: {}, invalidEvents: [] }
+  }
+  const beacon = (events: SentEvent[]) => {
+    sent.push({ by: 'beacon', events })
+    return true
+  }
+  return { createTransport: () => ({ send: (event: SentEvent) => request([event]), sendBatch: request, beacon }) }
+})
+
+const { destroy, init, optInTracking, reset, setAutoCapture, setTrackingConsent, track } = await import('../pug.js')
+const { rotate } = await import('../session.js')
+
+const events = () => sent.flatMap(s => s.events)
+const views = () => events().filter(e => e.kind === 'page_view')
+const property = (event: SentEvent, name: string) => event.autoProperties[name]?.value.value
+const time = ({ occurTime }: SentEvent) => Number(occurTime!.seconds) * 1000 + occurTime!.nanos / 1e6
+/** Each page view as its address and title, such as '/about About'. */
+const pages = () =>
+  views().map(e => `${property(e, '$url')} ${property(e, '$pageTitle')}`.replace('https://app.example.test', ''))
+
+const start = (options = {}) =>
+  init('proj', { apiKey: 'key', trackingConsent: 'granted', autoCapture: { pageView: true }, ...options })
+
+/** Long enough for a view to get its title and for the queue to be sent. */
+const settle = () => vi.advanceTimersByTimeAsync(10_000)
+
+/** A link, in a router that sets the title right after the address. */
+const link = (path: string, title: string) => {
+  history.pushState(null, '', path)
+  document.title = title
+}
+
+/** Changes the address without the SDK, as the browser does before it fires popstate. */
+const setAddress = (path: string) => History.prototype.replaceState.call(history, null, '', path)
+const goBackTo = (path: string) => {
+  setAddress(path)
+  window.dispatchEvent(new PopStateEvent('popstate'))
+}
+
+const hideTab = () => {
+  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+  document.dispatchEvent(new Event('visibilitychange'))
+}
+const leavePage = () => window.dispatchEvent(new Event('pagehide'))
+
+beforeEach(() => {
+  vi.useFakeTimers()
+  vi.spyOn(console, 'warn').mockImplementation(() => {})
+  localStorage.clear()
+  sent.length = 0
+  setAddress('/')
+  document.title = 'Home'
+})
+
+afterEach(() => {
+  destroy()
+  vi.restoreAllMocks()
+  vi.useRealTimers()
+})
+
+describe('an address that changes on the same page sends no page view', () => {
+  it.each<[string, string, () => void]>([
+    ['replaceState, again and again', '/', () => [1, 2, 3].forEach(y => history.replaceState({ y }, ''))],
+    ['another query, replaced', '/list', () => history.replaceState(null, '', '?sort=price')],
+    ['another query, pushed', '/list', () => history.pushState(null, '', '?sort=price')],
+    ['an anchor, and back from it', '/', () => ['/#plans', '/'].forEach(goBackTo)],
+    ['a slash at the end', '/about', () => history.replaceState(null, '', '/about/')],
+    ['a hash router that starts', '/', () => history.replaceState(null, '', '/#/')],
+    ['a query in a hash route', '/#/list', () => goBackTo('/#/list?page=2')],
+  ])('%s', async (_name, from, act) => {
+    setAddress(from)
+    start()
+    act()
+    await settle()
+
+    expect(pages()).toEqual([`${from} Home`])
+  })
+})
+
+describe('a move to another page sends a page view', () => {
+  it('by a link, also back to a page seen before', async () => {
+    start()
+    link('/about', 'About')
+    await settle()
+    link('/', 'Home')
+    await settle()
+
+    expect(pages()).toEqual(['/ Home', '/about About', '/ Home'])
+  })
+
+  it('by back and forward', async () => {
+    start()
+    link('/about', 'About')
+    await settle()
+    goBackTo('/')
+    document.title = 'Home'
+    await settle()
+    goBackTo('/about')
+    document.title = 'About'
+    await settle()
+
+    expect(pages()).toEqual(['/ Home', '/about About', '/ Home', '/about About'])
+  })
+
+  it('by replaceState, as in a redirect', async () => {
+    start()
+    history.replaceState(null, '', '/login')
+    document.title = 'Log in'
+    await settle()
+
+    expect(pages()).toEqual(['/ Home', '/login Log in'])
+  })
+
+  it.each(['/#/about', '/#!/about'])('to the hash route %s', async route => {
+    start()
+    goBackTo(route)
+    document.title = 'About'
+    await settle()
+
+    expect(pages()).toEqual(['/ Home', `${route} About`])
+  })
+
+  it('once per page, however quickly they follow', async () => {
+    start()
+    link('/a', 'A')
+    link('/b', 'B')
+    goBackTo('/a')
+    document.title = 'A'
+    await settle()
+
+    expect(pages()).toEqual(['/ Home', '/a A', '/b B', '/a A'])
+  })
+
+  it('unless the browser refuses the address, which stays an error of the page', async () => {
+    start()
+
+    expect(() => history.pushState(null, '', 'https://other.example.test/')).toThrow()
+
+    await settle()
+    expect(pages()).toEqual(['/ Home'])
+  })
+})
+
+describe('the page view of a move', () => {
+  it.each<[string, (path: string) => void]>([
+    ['a link', path => history.pushState(null, '', path)],
+    ['back', goBackTo],
+  ])('after %s has the title that the router sets later', async (_name, move) => {
+    start()
+    move('/about')
+    setTimeout(() => {
+      document.title = 'About'
+    }, 300)
+    await settle()
+
+    expect(pages()).toEqual(['/ Home', '/about About'])
+  })
+
+  it('has the last of the titles, not the first', async () => {
+    start()
+    link('/shoes', 'Loading')
+    setTimeout(() => {
+      document.title = 'Red shoes'
+    }, 300)
+    await settle()
+
+    expect(pages()).toEqual(['/ Home', '/shoes Red shoes'])
+  })
+
+  it('is sent when the title stays the same', async () => {
+    start()
+    history.pushState(null, '', '/about')
+    await settle()
+
+    expect(pages()).toEqual(['/ Home', '/about Home'])
+  })
+
+  it('has the time of the move', async () => {
+    start()
+    await settle()
+    const moved = Date.now()
+    link('/about', 'About')
+    await settle()
+
+    expect(time(views()[1])).toBe(moved)
+  })
+
+  it('has the address of the move, without its secrets, when the page tidies it up', async () => {
+    start()
+    history.pushState(null, '', '/sale?utm_source=mail&token=SECRET')
+    history.replaceState(null, '', '/sale')
+    document.title = 'Sale'
+    await settle()
+
+    expect(pages()).toEqual(['/ Home', '/sale?utm_source=mail&token=redacted Sale'])
+    expect(property(views()[1], '$utmSource')).toBe('mail')
+  })
+
+  // The server sorts by time, then by ID.
+  it('sorts before an event tracked right after the move, and still gets its title', async () => {
+    start()
+    history.pushState(null, '', '/thanks')
+    track('bought')
+    document.title = 'Thanks'
+    await settle()
+
+    const sorted = events().sort((a, b) => time(a) - time(b) || (a.eventId < b.eventId ? -1 : 1))
+    expect(sorted.map(e => e.kind)).toEqual(['page_view', 'page_view', 'bought'])
+    expect(pages()).toEqual(['/ Home', '/thanks Thanks'])
+  })
+})
+
+describe('a page view that still waits for its title', () => {
+  it('gives way to one that the site sends by hand for the same page', async () => {
+    start()
+    link('/about', 'About')
+    track('page_view', { sentBy: 'hand' })
+    await settle()
+
+    expect(pages()).toEqual(['/ Home', '/about About'])
+    expect(views()[1].customProperties.sentBy.value.value).toBe('hand')
+  })
+
+  it('does not give way to one for the next page', async () => {
+    const sendByHand = () => track('page_view')
+    window.addEventListener('popstate', sendByHand) // ahead of the SDK's own listener
+    start()
+    link('/about', 'About')
+    goBackTo('/')
+    window.removeEventListener('popstate', sendByHand)
+    await settle()
+
+    expect(pages()).toContain('/about About')
+  })
+
+  it.each([
+    ['closed', leavePage],
+    ['hidden', hideTab],
+  ])('goes with the page when it is %s', async (_name, leave) => {
+    start()
+    await settle()
+    link('/about', 'About')
+    leave()
+
+    expect(sent.at(-1)).toMatchObject({ by: 'beacon', events: [{ kind: 'page_view' }] })
+    expect(pages()).toEqual(['/ Home', '/about About'])
+  })
+
+  // A request that starts while the page closes is cut off, and only the beacon gets through.
+  it('leaves by beacon with the whole queue, also when it fills that up', () => {
+    start({ batch: { maxSize: 3 } })
+    track('viewed')
+    link('/about', 'About')
+    leavePage()
+
+    expect(sent.map(s => s.by)).toEqual(['beacon'])
+    expect(events().map(e => e.kind)).toEqual(['page_view', 'viewed', 'page_view'])
+  })
+
+  it.each<[string, () => void]>([
+    ['destroy()', destroy],
+    ['page views being switched off', () => setAutoCapture({ click: true })],
+  ])('is sent once at %s', async (_name, stop) => {
+    start()
+    link('/about', 'About')
+    stop()
+    await settle()
+
+    expect(pages()).toEqual(['/ Home', '/about About'])
+  })
+
+  it.each([
+    ['cookieless', 'granted', [true, true]],
+    ['cookieless', 'denied', [true]],
+    ['granted', 'cookieless', [false, true]],
+    ['granted', 'denied', [false]],
+  ] as const)('goes by the stricter consent when that changes from %s to %s', async (from, to, cookieless) => {
+    start({ trackingConsent: from })
+    await settle()
+    link('/about', 'About')
+    setTrackingConsent(to)
+    await settle()
+
+    expect(views().map(e => e.cookieless)).toEqual(cookieless)
+  })
+
+  it.each(['granted', 'cookieless'] as const)('waits on when consent is set to %s again', async consent => {
+    start({ trackingConsent: consent })
+    history.pushState(null, '', '/about')
+    setTrackingConsent(consent)
+    document.title = 'About'
+    await settle()
+
+    expect(pages()).toEqual(['/ Home', '/about About'])
+  })
+
+  it.each<[string, () => void]>([
+    ['reset()', reset],
+    ['rotate()', rotate],
+  ])('belongs to the visitor and session before %s', async (_name, change) => {
+    start()
+    link('/about', 'About')
+    change()
+    track('later')
+    await settle()
+
+    const [first, second, later] = events()
+    expect(pages()).toEqual(['/ Home', '/about About'])
+    expect([second.distinctId, second.sessionId]).toEqual([first.distinctId, first.sessionId])
+    expect([later.distinctId, later.sessionId]).not.toEqual([first.distinctId, first.sessionId])
+  })
+})
+
+describe('tracking that starts sends a page view at once', () => {
+  it('at init()', () => {
+    start()
+    leavePage()
+
+    expect(pages()).toEqual(['/ Home'])
+  })
+
+  it.each<[string, object, () => void]>([
+    ['after destroy() and init()', {}, () => [destroy, start].forEach(f => f())],
+    ['after consent was given', { trackingConsent: 'denied' }, optInTracking],
+    ['without identity', { trackingConsent: 'denied' }, () => setTrackingConsent('cookieless')],
+    ['after setAutoCapture()', {}, () => [{}, { pageView: true } as const].forEach(setAutoCapture)],
+  ])('%s, also on a page that was sent before', async (_name, options, restart) => {
+    start(options)
+    await settle()
+    const before = views().length
+    restart()
+    leavePage()
+
+    expect(pages().slice(before)).toEqual(['/ Home'])
+  })
+})
+
+describe('when another library has patched the history on top of the SDK', () => {
+  afterEach(() => {
+    destroy()
+    Reflect.deleteProperty(history, 'pushState')
+    Reflect.deleteProperty(history, 'replaceState')
+  })
+
+  it('the wrappers left behind are silent after destroy(), and count each move once after the next init()', async () => {
+    start()
+    for (const method of ['pushState', 'replaceState'] as const) {
+      const below = history[method]
+      history[method] = function (this: History, ...args: Parameters<typeof history.pushState>) {
+        below.apply(this, args)
+      }
+    }
+    destroy()
+    link('/unseen', 'Unseen')
+    await settle()
+    expect(pages()).toEqual(['/ Home'])
+
+    start()
+    link('/about', 'About')
+    await settle()
+    expect(pages()).toEqual(['/ Home', '/unseen Unseen', '/about About'])
+  })
+})

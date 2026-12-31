@@ -4,6 +4,7 @@ import { type PersistentStore, resolveStore } from './persistence.js'
 import { safely } from './safely.js'
 import type { GrantedGate } from './tracking-consent.js'
 import { isAutomationSuppressed, isStorageAvailable, makeStorageKey } from './utils.js'
+import { sendWaitingView } from './waiting-view.js'
 
 interface StoredState {
   readonly sessionId: string
@@ -322,7 +323,10 @@ const rotateSession = (): void => {
   }
 }
 
-export const rotate = safely('rotate()', rotateSession)
+export const rotate = safely('rotate()', () => {
+  sendWaitingView() // while the session it belongs to lasts
+  rotateSession()
+})
 
 export const resolveSessionId = (): string => {
   try {
