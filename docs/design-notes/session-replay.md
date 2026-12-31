@@ -349,6 +349,9 @@ frame.
 
 ## Known limits
 
+- A recording begins with the session's first event. On the first page that is often the page view, which
+  [waits for its title](page-view.md#the-first-page-waits-as-well): a second, or up to five while the page loads. What
+  the visitor does in that time is not in the recording, unless it is tracked and so begins it.
 - With a single tab open, a full page load starts a new session: the old page leaves the
   [tab registry](session.md#the-tab-registry) before the new one looks. Each page of a multi-page site is
   then a recording of its own, and a trigger does not carry over to the next page. In cross-subdomain mode,

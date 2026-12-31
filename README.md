@@ -103,6 +103,8 @@ All standard events (page views, clicks, scrolls, forms, rage clicks, dead click
 
 A page view is sent at `init()` and whenever the path changes, or the route in `#/about`. A new query or anchor on the same page doesn't count. If your pages differ only by the query, send those views yourself with `track('page_view')`.
 
+Each view waits a second for the page's title, and up to five while the page is still loading. A `track('page_view')` of your own for the same page replaces it during that time.
+
 To capture only some of them, pass an `autoCapture` object. It is an **allowlist**: name the trackers you want and every other one stays off. Pass `false` to disable automatic capture entirely.
 
 ```ts

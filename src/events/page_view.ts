@@ -1,7 +1,7 @@
 import { log } from '../logger.js'
 import { safely } from '../safely.js'
 import { keepSessionAlive } from '../session.js'
-import { eventPageView, Move, type TrackFn } from '../track.js'
+import { Arrival, eventPageView, type TrackFn } from '../track.js'
 import { currentPage, holdView, sendWaitingView } from '../waiting-view.js'
 
 // Stored at module level so they survive across init/destroy cycles. This enables
@@ -19,17 +19,17 @@ let wrapReplace: typeof history.replaceState | null = null
 let onAddress: (() => void) | null = null
 
 export const setupPageViewTracking = (track: TrackFn) => {
-  track(eventPageView)
-  let page = currentPage()
+  let page: string | null = null
 
   const followAddress = safely('Following the address', () => {
     if (currentPage() !== page) {
       page = currentPage()
       keepSessionAlive()
-      const move = new Move()
-      holdView(() => track(eventPageView, undefined, move))
+      const arrival = new Arrival()
+      holdView(() => track(eventPageView, undefined, arrival))
     }
   })
+  followAddress() // the page that tracking starts on
 
   // capture originals on first init
   if (origPush === null) {
