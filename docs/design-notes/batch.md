@@ -224,7 +224,8 @@ In `beforeunload` Firefox still waits for the page, so the queue leaves there. W
 It comes on top of the other two events and replaces neither:
 
 - Safari on iOS doesn't fire it, and no browser does when the visitor only goes to another tab or app.
-- The page may stay, after a download for instance. Then its queue has left a little earlier.
+- The page may stay, after a download for instance. Then its queue has left a little earlier. If the browser refused it,
+  the timer sends it instead, since no other event may come to do that.
 - While a batch is on its way, the rest waits for `pagehide`. What leaves beside a batch stays in the queue too, and
   that can grow until then. The same event would be in two different batches, and the rollups count it twice.
 

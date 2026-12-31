@@ -122,6 +122,24 @@ describe('createBatchedTransport on a page being left', () => {
     expect(kindsOf(sendBatch)).toEqual([['b']])
   })
 
+  // The refused events are back in the queue, and no other event may come to send them.
+  it.each([
+    ['beforeunload', fireBeforeUnload],
+    ['pagehide', firePagehide],
+  ])('sends the queue later when the browser refuses it in %s and the page stays', async (_name, leave) => {
+    const warn = vi.spyOn(log, 'warn').mockImplementation(() => {})
+    beacon.mockReturnValue(false)
+    sendBatch.mockResolvedValue(okResponse(1))
+    const t = createBatchedTransport(ENDPOINT, KEY, freshProject(), { maxWaitMs: 50 })
+    await t.send(evt('a'))
+    leave()
+    expect(sendBatch).not.toHaveBeenCalled()
+
+    await vi.advanceTimersByTimeAsync(50)
+    expect(kindsOf(sendBatch)).toEqual([['a']])
+    warn.mockRestore()
+  })
+
   // Beside a batch on its way, what leaves stays in the queue too. By pagehide that can have grown, and the same event
   // in two different batches counts twice.
   it('keeps the rest for pagehide while a batch is on its way', async () => {
@@ -387,7 +405,7 @@ describe('cookieless queue routing', () => {
     t.destroy()
 
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('remain in the persisted queue'))
-    expect(error).toHaveBeenCalledWith(expect.stringContaining('cannot be recovered'))
+    expect(error).toHaveBeenCalledWith(expect.stringContaining('1 cookieless events were dropped'))
   })
 })
 
@@ -413,7 +431,7 @@ describe('cookieless loss reporting and flush fairness', () => {
     warnSpy.mockClear()
     firePagehide()
 
-    expect(errSpy).toHaveBeenCalledWith(expect.stringContaining('2 cookieless events'))
+    expect(errSpy).toHaveBeenCalledWith(expect.stringContaining('2 cookieless events are lost if the page closes'))
     // The consented queue contributed nothing, so nothing should claim to be recoverable.
     expect(warnSpy).not.toHaveBeenCalledWith(expect.stringContaining('remain in the persisted queue'))
     errSpy.mockRestore()
