@@ -5,6 +5,7 @@ import { GrpcCode, RpcError } from './rpc.js'
 import { safely } from './safely.js'
 import { createTransport } from './transport.js'
 import { isStorageAvailable, makeStorageKey, safeStringify } from './utils.js'
+import { sendWaitingView } from './waiting-view.js'
 
 interface SendOptions {
   readonly immediate?: boolean
@@ -220,6 +221,8 @@ export const createBatchedTransport = (
   // Bumped by every purgeQueue(), so a late beacon failure can tell whether the queues were emptied
   // on purpose (consent withdrawn, logout) since its events left them.
   let purgeCount = 0
+  // A flush that starts while the page goes away is cut off with it, so what comes in then leaves by beacon.
+  let isLeaving = false
 
   /**
    * Reports a failed `sendBeacon` at the level each queue's outcome warrants — `beacon()` returns
@@ -393,6 +396,9 @@ export const createBatchedTransport = (
     if (state === 'destroyed') {
       return
     }
+    isLeaving = true
+    sendWaitingView()
+    isLeaving = false
     clearTimer()
     if (state === 'flushing') {
       // In-flight flush owns the locked events. Best-effort beacon the
@@ -473,7 +479,7 @@ export const createBatchedTransport = (
         return
       }
       storageFor(event).push(event)
-      if (totalSize() >= maxSize) {
+      if (totalSize() >= maxSize && !isLeaving) {
         flush()
       } else {
         scheduleFlush()

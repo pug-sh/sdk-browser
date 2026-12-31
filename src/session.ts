@@ -4,6 +4,7 @@ import { type PersistentStore, resolveStore } from './persistence.js'
 import { safely } from './safely.js'
 import type { GrantedGate } from './tracking-consent.js'
 import { isAutomationSuppressed, isStorageAvailable, makeStorageKey } from './utils.js'
+import { sendWaitingView } from './waiting-view.js'
 
 interface StoredState {
   readonly sessionId: string
@@ -52,7 +53,7 @@ let isGrantedFn: GrantedGate | null = null
 
 /**
  * Gates the *deliberate* device writes — rotate(), resetIdentity(), the tab registry. Not every
- * write: resolveSessionId()'s activity persist is ungated, safe only because track() branches on
+ * write: resolveSessionId()'s activity persist is ungated, safe only because its callers look at the
  * consent first. An absent gate reads as *withheld*, like everywhere else in the gate chain.
  * @see docs/design-notes/session.md#fail-closed
  */
@@ -322,7 +323,10 @@ const rotateSession = (): void => {
   }
 }
 
-export const rotate = safely('rotate()', rotateSession)
+export const rotate = safely('rotate()', () => {
+  sendWaitingView() // while the session it belongs to lasts
+  rotateSession()
+})
 
 export const resolveSessionId = (): string => {
   try {
@@ -353,6 +357,13 @@ export const resolveSessionId = (): string => {
   } catch (err) {
     log.warn('Failed to resolve session ID:', err)
     return state?.sessionId ?? fallbackSessionId
+  }
+}
+
+/** For a move, since its page view is sent a second later, when the session could have run out. */
+export const keepSessionAlive = (): void => {
+  if (mayWriteToDevice()) {
+    resolveSessionId()
   }
 }
 

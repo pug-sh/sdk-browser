@@ -37,8 +37,8 @@ Consent became runtime-mutable with `setTrackingConsent`, so gating only at conf
 
 Contrast `configureProfile`, which only needs the gate for its init-time refresh.
 
-`resolveSessionId()`'s activity persist is **ungated**, and is safe only because `track()` branches on
-consent before reaching it.
+`resolveSessionId()`'s activity persist is **ungated**, and is safe only because both callers look at the consent before
+reaching it: `track()` branches on it, and `keepSessionAlive()`, which a move to another page calls, asks the gate.
 
 `configureSession` assigns `fallbackSessionId` *before* its head guard — see
 [`tracking-consent.md`](tracking-consent.md#the-head-guards) for why.

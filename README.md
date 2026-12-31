@@ -101,6 +101,8 @@ destroy()
 
 All standard events (page views, clicks, scrolls, forms, rage clicks, dead clicks) are captured automatically after `init()`.
 
+A page view is sent at `init()` and whenever the path changes, or the route in `#/about`. A new query or anchor on the same page doesn't count. If your pages differ only by the query, send those views yourself with `track('page_view')`.
+
 To capture only some of them, pass an `autoCapture` object. It is an **allowlist**: name the trackers you want and every other one stays off. Pass `false` to disable automatic capture entirely.
 
 ```ts
@@ -494,6 +496,8 @@ init('your-project-id', {
 A runnable demo of these controls lives in [`examples/privacy/`](./examples/privacy/).
 
 ### Session replay
+
+Session replay isn't available yet: the dashboard has no setting to turn it on.
 
 Session replay records what visitors see and do, so you can play it back in the dashboard. It is off until you turn it on:
 

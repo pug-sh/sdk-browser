@@ -315,7 +315,7 @@ Each module exports `setup*Tracking(track: TrackFn)` returning a cleanup functio
 
 | Module | Events | Notes |
 | --- | --- | --- |
-| `page_view.ts` | `page_view` | Patches `history.pushState`/`replaceState`, listens to `popstate`. If another library patches on top, cleanup silences the orphaned wrapper instead of breaking the chain. |
+| `page_view.ts` | `page_view` | Patches `history.pushState`/`replaceState`, listens to `popstate`, and sends a view when the path or a hash router's route changed. The view waits a second for the new title in `waiting-view.ts`, which core sends early where needed. If another library patches on top, cleanup silences the orphaned wrapper instead of breaking the chain. [Design note](docs/design-notes/page-view.md) |
 | `click.ts` | `click` | Capture-phase; tag, id, class, coordinates, own text via `getSafeElementText` (50 chars), where a link goes via `getSafeLinkTarget` |
 | `scroll.ts` | `scroll` | Throttled 2s; samples depth at timer expiry; cleanup clears pending timer |
 | `form.ts` | `form_start`, `form_submit` | `WeakSet` dedupe. `action`/`id`/`name` reads are `typeof`-guarded: `[LegacyOverrideBuiltIns]` means a control named after any of them shadows the IDL attribute with the element itself |
