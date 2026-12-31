@@ -66,7 +66,7 @@ with it. With consent, a view in the queue is stored, and would have been sent o
 | What happens | The waiting view |
 | --- | --- |
 | the next move | is sent first |
-| the page is closed or hidden | leaves with the beacon |
+| the page is left, closed or hidden | leaves with the beacon |
 | `destroy()`, or page views are switched off | is sent |
 | `reset()`, `rotate()` | is sent first, for the visitor and the session before |
 | consent is given | is sent first, without identity |

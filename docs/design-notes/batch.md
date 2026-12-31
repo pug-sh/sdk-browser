@@ -210,6 +210,32 @@ preflight on keepalive requests from Chrome 81, and Firefox supports keepalive f
 remains only where `Request` has no `keepalive`; it still fails against the wildcard origin there,
 which is no worse than before.
 
+### The queue leaves in `beforeunload` already
+
+When a tab is closed, Firefox stops the page's scripts. A listener with more to do than a call or two ends in the middle
+of its work, without its `catch` or `finally`, and ours for `pagehide` is one. The one for `visibilitychange` still runs
+after it, but finds the queue locked, or a waiting page view taken out and gone. In Firefox 162, 4 of 70 closed tabs
+lost their queue that way, and all 70 a page view that was still waiting for its title. With Firefox's
+`dom.abort_script_on_child_shutdown` switched off, nothing was lost.
+
+In `beforeunload` Firefox still waits for the page, so the queue leaves there. WebKit needs that too: it fires neither
+`pagehide` nor `visibilitychange` on a page that is left before its `load` event.
+
+It comes on top of the other two events and replaces neither:
+
+- Safari on iOS doesn't fire it, and no browser does when the visitor only goes to another tab or app.
+- The page may stay, after a download for instance. Then its queue has left a little earlier.
+- While a batch is on its way, the rest waits for `pagehide`. What leaves beside a batch stays in the queue too, and
+  that can grow until then. The same event would be in two different batches, and the rollups count it twice.
+
+Chromium doesn't get the listener. It lost nothing in `pagehide`, and with the listener it asks the page first when
+the visitor goes back, reloads or types an address: from a page that was busy for 600 ms, the request left 560 ms
+later than without. Firefox asks in any case. We know Chromium by its `navigator.userAgentData`. A page without HTTPS
+doesn't have that, so there Chromium gets the listener too, and the wait with it.
+
+A page with this listener still comes back from the back/forward cache, in Firefox 162 as in Safari's WebKit. Firefox
+up to 119 can load it again instead.
+
 ### A beacon that fails after it was accepted
 
 `sendBeacon` refused synchronously, so a refused batch was rolled back before anything was committed.

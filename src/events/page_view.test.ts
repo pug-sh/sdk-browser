@@ -62,6 +62,7 @@ const setVisibility = (visibility: DocumentVisibilityState) => {
 }
 const hideTab = () => setVisibility('hidden')
 const leavePage = () => window.dispatchEvent(new Event('pagehide'))
+const startLeaving = () => window.dispatchEvent(new Event('beforeunload'))
 
 /** How far the page is. `readyState` is 'interactive' both before DOMContentLoaded and after it. */
 const setLoading = (readyState: DocumentReadyState, isContentLoaded: boolean) => {
@@ -400,6 +401,7 @@ describe('a page view that still waits for its title', () => {
   })
 
   it.each([
+    ['about to be left', startLeaving],
     ['closed', leavePage],
     ['hidden', hideTab],
   ])('goes with the page when it is %s', async (_name, leave) => {

@@ -456,8 +456,24 @@ export const createBatchedTransport = (
     }
   })
 
+  /**
+   * Firefox stops the scripts of a closing tab, often in the middle of `pagehide`, and WebKit doesn't fire that event on a
+   * page that is still loading. While a batch is on its way, the rest waits for `pagehide`: it would stay queued here, and
+   * could leave again in another batch.
+   * @see docs/design-notes/batch.md#the-queue-leaves-in-beforeunload-already
+   */
+  const onBeforeUnload = () => {
+    if (state === 'idle') {
+      beaconFlush()
+    }
+  }
+
   document.addEventListener('visibilitychange', onVisibilityChange)
   window.addEventListener('pagehide', beaconFlush)
+  // Chromium has neither problem, and would wait for a busy page before it goes back, reloads or follows a typed address.
+  if (!navigator.userAgentData) {
+    window.addEventListener('beforeunload', onBeforeUnload)
+  }
 
   return {
     send: async (event: Event, options?: SendOptions) => {
@@ -558,6 +574,7 @@ export const createBatchedTransport = (
       cookielessStorage.dispose()
       document.removeEventListener('visibilitychange', onVisibilityChange)
       window.removeEventListener('pagehide', beaconFlush)
+      window.removeEventListener('beforeunload', onBeforeUnload)
 
       // An in-flight flush owns that queue's lock, so lock() returns [] and we beacon its *unlocked
       // tail* instead — never committing it, since committing under a held lock would splice that
