@@ -72,10 +72,10 @@ const settled = async (call: Promise<unknown>) => {
   return result
 }
 const BODY = new Uint8Array([1, 2, 3])
-const send = (more: { signal?: AbortSignal; timeoutMs?: number } = {}) => {
-  const { timeoutMs, ...init } = more
+const send = (more: { signal?: AbortSignal; timeoutMs?: number; path?: string } = {}) => {
+  const { timeoutMs, path = 'a.v1.B/C', ...init } = more
   return settled(
-    connectFetch(endpoints, 'key', 'a.v1.B/C', { method: 'POST', body: BODY, ...init }, async () => 'sent', timeoutMs),
+    connectFetch(endpoints, 'key', path, { method: 'POST', body: BODY, ...init }, async () => 'sent', timeoutMs),
   )
 }
 
@@ -145,6 +145,29 @@ describe('a call with a second address', () => {
 
     expect(await send()).toMatchObject({ name: 'RpcError', code: 9 })
     expect(asked()).toEqual(BOTH)
+  })
+
+  describe('that begins at the second one', () => {
+    beforeEach(async () => {
+      servers[OWN] = dead
+      await send()
+      asked()
+    })
+
+    // Or a damaged batch, which Pug's server refuses before it can put its name in, would be sent forever.
+    it("goes by the code there, with Pug's name or without, and does not ask the first one", async () => {
+      servers[PUG] = refuses('invalid_argument')
+
+      expect(await send()).toMatchObject({ name: 'RpcError', code: 3 })
+      expect(asked()).toEqual([PUG])
+    })
+
+    it('is to be tried again when there is no answer and the first one refuses without a name', async () => {
+      servers = { [OWN]: refuses('unauthenticated'), [PUG]: dead }
+
+      expect(await send()).toMatchObject({ name: 'RpcError', code: 14 })
+      expect(asked()).toEqual([PUG, OWN])
+    })
   })
 
   it('is to be tried again when the first one refused without a name and the second one does not answer', async () => {
@@ -266,10 +289,13 @@ describe('there is no second try', () => {
     expect(asked()).toEqual(BOTH.toReversed())
   })
 
-  it('for a call that its caller aborts, which says nothing about the address', async () => {
+  it.each([
+    ['protobuf', 'a.v1.B/C'],
+    ['JSON', 'a.v1.B/C?encoding=json'],
+  ])('for a call for %s that its caller aborts, which says nothing about the address', async (_name, path) => {
     servers[OWN] = hangs
     const caller = new AbortController()
-    const call = send({ signal: caller.signal })
+    const call = send({ signal: caller.signal, path })
     caller.abort()
 
     expect(await call).toMatchObject({ name: 'AbortError' })
@@ -283,6 +309,13 @@ describe('there is no second try', () => {
     const read = () => Promise.reject(new RangeError('premature EOF'))
 
     expect(await settled(connectFetch(endpoints, 'key', 'a.v1.B/C', {}, read))).toBeInstanceOf(RangeError)
+    expect(asked()).toEqual([OWN])
+  })
+
+  it("for an error of the page's own fetch, such as one that reads every answer as JSON, since Pug has the events", async () => {
+    servers[OWN] = () => Promise.reject(new SyntaxError('Unexpected token'))
+
+    expect(await send()).toBeInstanceOf(SyntaxError)
     expect(asked()).toEqual([OWN])
   })
 })
@@ -302,6 +335,15 @@ describe('a call that asks for JSON', () => {
   it.each([
     ['a page', page(200)],
     ['an empty answer without a type', () => new Response(new Uint8Array())],
+    ['a page that says it is JSON', page(200, 'application/json')],
+    ['an empty answer that says it is JSON', page(200, 'application/json', '')],
+    [
+      'the same in Safari, which has an error of its own for it',
+      () =>
+        Object.assign(new Response('', { headers: { 'content-type': 'application/json' } }), {
+          json: () => Promise.reject(new DOMException('The string did not match the expected pattern.', 'SyntaxError')),
+        }),
+    ],
   ] as [string, Server][])(
     'goes on to the second address after %s, with the mark added to its query',
     async (_n, own) => {
@@ -311,6 +353,13 @@ describe('a call that asks for JSON', () => {
       expect(fetchMock.mock.lastCall?.[0]).toBe(`${PUG}/a.v1.B/Get?encoding=json&message=%7B%7D&fallback=1`)
     },
   )
+
+  it('fails for good without a second address when the JSON cannot be read, as it always has', async () => {
+    endpoints = createEndpoints(OWN)
+    servers[OWN] = page(200, 'application/json')
+
+    expect(await get()).toBeInstanceOf(SyntaxError)
+  })
 })
 
 describe('without a second address', () => {
@@ -394,6 +443,18 @@ describe('the send of a closing page', () => {
     await farewell()
 
     expect(asked()).toEqual([OWN, OWN])
+    expect(onRejected).not.toHaveBeenCalled()
+  })
+
+  it("is not given back after a refusal at the second address either, with Pug's name or without", async () => {
+    servers[OWN] = dead
+    await send()
+    asked()
+    servers[PUG] = refuses('invalid_argument')
+    await farewell()
+    await farewell()
+
+    expect(asked()).toEqual([PUG, PUG])
     expect(onRejected).not.toHaveBeenCalled()
   })
 
@@ -495,6 +556,9 @@ describe('init() with fallbackEndpoint', () => {
   const kinds = ({ body }: RequestInit) =>
     fromBinary(BatchCreateRequestSchema, body as Uint8Array).events.map(({ kind }) => kind)
   const leave = () => window.dispatchEvent(new window.Event('pagehide'))
+  /** What the next page finds. */
+  const stored = (): string[] =>
+    JSON.parse(localStorage.getItem('__pug_proj_queue__') ?? '[]').map(({ kind }: Event) => kind)
   /** Properties of this size in all. A longer text would be cut. */
   const kilobytes = (n: number) =>
     Object.fromEntries(Array.from({ length: n }, (_, i) => [`text${i}`, 'x'.repeat(1000)]))
@@ -542,12 +606,25 @@ describe('init() with fallbackEndpoint', () => {
       expect(requests()[0].keepalive).toBeUndefined()
     })
 
-    it('goes without keepalive when it is too large for that', async () => {
+    it('is kept for the next page when it is too large to outlive one that closes', async () => {
+      servers[OWN] = hangs
       start()
       track('a', kilobytes(70))
-      await vi.advanceTimersByTimeAsync(0)
+      await vi.advanceTimersByTimeAsync(100)
+      leave()
 
-      expect(requests()).toHaveLength(1)
+      expect(stored()).toEqual(['a'])
+      // Or it would arrive twice.
+      expect(asked()).toEqual([])
+    })
+
+    it('waits as usual when it is too large to outlive the page, and then goes without keepalive', async () => {
+      start()
+      track('a', kilobytes(70))
+
+      expect(await askedDuring(4999)).toEqual([])
+      await vi.advanceTimersByTimeAsync(1)
+      expect(requests().map(kinds)).toEqual([['a']])
       expect(requests()[0].keepalive).toBeUndefined()
     })
 

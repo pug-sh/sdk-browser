@@ -182,7 +182,7 @@ init('your-project-id', {
 
 Whatever gets no answer from Pug at the first address goes to the second one right away: events, `identify()` and recordings. An error page of your own server counts as no answer too. The SDK then stays with the address that answered last until that one fails. A batch that reaches Pug at both counts once.
 
-- With a second address, the first event of a page goes out at once instead of after `batch.maxWaitMs`, so that the SDK soon knows which address answers. A page that closes before that has one try, at the first address. So while your address is down, visits of up to a few seconds can be lost.
+- With a second address, the first event of a page goes out at once instead of after `batch.maxWaitMs`, so that the SDK soon knows which address answers. A page that closes before that has one try, at the first address. So while your address is down, visits of up to a few seconds can be lost. If the script came from `cdn.pugs.dev`, that one try goes to the second address instead.
 - If your site has a Content Security Policy, allow both addresses in `connect-src`.
 - Requests to the second address have `fallback=1` in their URL.
 - On the one-tag install, set `data-endpoint` and `data-fallback-endpoint`.

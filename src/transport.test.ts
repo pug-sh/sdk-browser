@@ -2,6 +2,7 @@ import { create } from '@bufbuild/protobuf'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createEndpoints } from './endpoints.js'
 import { type Event, EventSchema, EventsService } from './gen/sdk/events/v1/events_pb.js'
+import { log } from './logger.js'
 
 // send/sendBatch are thin wrappers over unaryCall; mock it so we can assert the delegation
 // (endpoint, api key, method descriptor, request message) without a real fetch.
@@ -115,6 +116,32 @@ describe('beacon with keepalive fetch', () => {
     expect(createTransport(ENDPOINT, KEY).beacon([evt()])).toBe(true)
     // An unhandled rejection would fail the run here.
     await new Promise(resolve => setTimeout(resolve, 0))
+  })
+
+  it('takes a batch that cannot be serialized for one that cannot outlive the page, and does not throw', () => {
+    const broken = {
+      get kind() {
+        throw new Error('broken')
+      },
+    } as unknown as Event
+
+    expect(createTransport(ENDPOINT, KEY).canOutlivePage([broken])).toBe(false)
+  })
+
+  it.each([
+    [
+      'throws',
+      () => {
+        throw new Error('blocked')
+      },
+    ],
+    ['returns nothing', () => undefined],
+  ])("has the whole budget again after the page's own fetch %s", (_name, broken) => {
+    fetchMock.mockImplementationOnce(broken as () => never)
+    vi.spyOn(log, 'error').mockImplementationOnce(() => {})
+
+    expect(createTransport(ENDPOINT, KEY).beacon([evt('x'.repeat(40_000))])).toBe(false)
+    expect(createTransport(ENDPOINT, KEY).beacon([evt('y'.repeat(40_000))])).toBe(true)
   })
 })
 

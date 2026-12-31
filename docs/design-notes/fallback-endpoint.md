@@ -23,18 +23,25 @@ the batch for good, or an empty 200, which it took for a delivery. With a second
 | --- | --- | --- |
 | a 2xx with the type the call asked for: protobuf, or JSON for the settings of session replay | Pug | done |
 | a refusal in JSON that names `pug.sh` in its details | Pug | the call fails with its code, and there is no second try |
-| a refusal with one of Connect's codes, but without that name | a stranger | the other address is asked. If that one refuses with a code as well, the call goes by it |
-| anything else: no connection, a time-out, a page, a 2xx of another type | nobody | the other address is asked. If nothing comes from there either, the events stay queued |
+| a refusal with one of Connect's codes, at the second address | Pug, with its name or without | the same |
+| a refusal with one of Connect's codes, at the first address and without that name | a stranger | the second address is asked. If Pug doesn't answer there, the events stay queued |
+| anything else: no connection, a time-out, a page, a 2xx of another type, JSON that can't be read | nobody | the other address is asked. If Pug doesn't answer there either, the events stay queued |
 
 **Why a code isn't enough at the first address.** The site's own server may speak Connect too. When its proxy is over
-its limit, the server behind it answers, and an `unauthenticated` from there would drop every batch for good.
+its limit, the server behind it answers, and an `unauthenticated` from there would drop every batch for good. So a
+stranger never decides, not even when it is asked last: calls that begin at the second address go on to the first when
+Pug is away for a moment.
 
 **Why the name isn't asked for at the second one.** The library that Pug's server uses refuses a request that is too
 large or damaged before the server's own code can put the name in. If such a batch only counted as unanswered, it would
-be sent forever.
+be sent forever, and hold up everything behind it.
 
 The name stands in a `google.rpc.ErrorInfo`, base64-encoded in `details[].value`. The same detail has a readable `debug`
 field, but the library adds that only when it can, so it isn't read.
+
+**Why only JSON that can't be read is "nobody".** Any server may call its pages JSON, but protobuf comes from Pug. An
+answer in it that can't be read would be the same again, and the events have arrived. A `SyntaxError` in such a call
+comes from a page that has replaced `fetch` and reads every answer as JSON. A second try would count the events twice.
 
 Without a second address all of this is as it was: any 2xx without a type counts, and so does a code from anywhere.
 
@@ -52,7 +59,7 @@ if it has an event every second. Asking both each time would double that during 
 stay on sites for years. `identify()` is the exception. It is never repeated, so it always asks both.
 
 A stranger is not nobody. During an outage a stranger's refusal still leads on to the other address in the same call,
-because only the second refusal may drop a batch that is damaged.
+because only a refusal there may drop a batch that is damaged.
 
 ## The first batch goes out at once
 
@@ -60,8 +67,9 @@ A closing page has one try and doesn't learn what came of it. So the SDK has to 
 `isUndecided()` sends the first batch without the usual wait of `maxWaitMs`. On most pages that is the first page view.
 
 - It needs `keepalive`. A page that closes in that moment would cut a normal request off, and lose a visit that counts
-  today. Where the browser has no `keepalive`, the first batch waits as usual.
-- A batch that doesn't fit the 64 KiB that browsers allow for such requests goes without.
+  today. Where the browser has no `keepalive`, the first batch waits as usual. So does one that doesn't fit the 64 KiB
+  that browsers allow for such requests. It stays in the queue meanwhile, and a closing page does with it what it does
+  without a second address.
 - It is "undecided" as long as Pug isn't known to answer and an address is left to try. A call that gets no answer tries
   both, which ends it. Otherwise a failing batch would be sent again without any wait, over and over.
 
@@ -93,6 +101,8 @@ refuse the whole call.
 
 - **Remembering the address for the next page.** It would be a write to the device, which `'cookieless'` rules out, and
   every page would have to find out anyway when the address works again.
+- **A large first batch at once, with a copy on disk.** Firefox stops the requests of a page that is being left while its
+  scripts still run. So the second address got the batch at that moment, and then once more from the next page.
 - **A request that only asks whether the address works.** It would cost every page one more request. The first batch
   answers the same question.
 - **A time-out for a closing page's send.** On a hidden page whose address hangs, its events wait until the browser gives

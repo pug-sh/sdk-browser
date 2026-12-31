@@ -4,6 +4,7 @@ import { BatchCreateRequestSchema, type Event, EventsService } from './gen/sdk/e
 import { log } from './logger.js'
 import {
   connectHeaders,
+  fitsKeepalive,
   type Reply,
   readReply,
   releaseKeepalive,
@@ -14,10 +15,12 @@ import {
 
 const BATCH_CREATE = 'sdk.events.v1.EventsService/BatchCreate'
 
+const serialize = (events: Event[]) => toBinary(BatchCreateRequestSchema, create(BatchCreateRequestSchema, { events }))
+
 export const createTransport = (endpoints: Endpoints, apiKey: string) => {
   // With one address there is nowhere else to go, so any answer counts as delivered.
-  const whoAnswered = async (res: Response): Promise<Reply> =>
-    endpoints.hasFallback ? readReply(res, BATCH_CREATE, true) : { from: 'pug' }
+  const whoAnswered = async (res: Response, isSecond: boolean): Promise<Reply> =>
+    endpoints.hasFallback ? readReply(res, BATCH_CREATE, true, isSecond) : { from: 'pug' }
 
   return {
     send: (event: Event) =>
@@ -37,6 +40,14 @@ export const createTransport = (endpoints: Endpoints, apiKey: string) => {
         undefined,
         endpoints.isUndecided(),
       ),
+    /** Whether a request with these events outlives the page. A page that closes cuts any other one off. */
+    canOutlivePage: (events: Event[]): boolean => {
+      try {
+        return fitsKeepalive(serialize(events).byteLength)
+      } catch {
+        return false // sendBatch() reports what is wrong with them
+      }
+    },
     /**
      * Hands the batch to the browser so it survives the page closing. Returns whether the browser
      * accepted it, not whether it was delivered. `onRejected` runs if an accepted keepalive request
@@ -44,13 +55,15 @@ export const createTransport = (endpoints: Endpoints, apiKey: string) => {
      * address that includes an answer that isn't Pug's.
      */
     beacon: (events: Event[], onRejected?: () => void) => {
+      let reserved = 0
       try {
-        const bytes = toBinary(BatchCreateRequestSchema, create(BatchCreateRequestSchema, { events }))
+        const bytes = serialize(events)
         const address = endpoints.farewell()
         if (supportsKeepalive()) {
           if (!reserveKeepalive(bytes.byteLength)) {
             return false
           }
+          reserved = bytes.byteLength
           // Not sendBeacon: it always sends cookies, and the SDK endpoints answer CORS with a wildcard
           // origin, so the browser blocks its preflight. A keepalive fetch can omit credentials.
           fetch(address.url(BATCH_CREATE), {
@@ -60,7 +73,7 @@ export const createTransport = (endpoints: Endpoints, apiKey: string) => {
             headers: connectHeaders(apiKey),
             body: bytes,
           })
-            .then(whoAnswered)
+            .then(res => whoAnswered(res, address.isSecond))
             .catch((error: unknown) => ({ from: 'nobody' as const, error }))
             .then(({ from, error }) => {
               address.note(from, error)
@@ -80,6 +93,8 @@ export const createTransport = (endpoints: Endpoints, apiKey: string) => {
         const blob = new Blob([bytes], { type: 'application/proto' })
         return navigator.sendBeacon(address.url(`${BATCH_CREATE}?api_key=${encodeURIComponent(apiKey)}`), blob)
       } catch (err) {
+        // The page's own fetch can throw at once, and then there is no request that gives the bytes back.
+        releaseKeepalive(reserved)
         log.error('beacon serialization/send failed:', err)
         return false
       }

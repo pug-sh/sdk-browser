@@ -2,7 +2,7 @@ import type { Endpoints } from './endpoints.js'
 import type { BatchCreateResponse, Event } from './gen/sdk/events/v1/events_pb.js'
 import { log } from './logger.js'
 import { createDefaultQueueStorage, createMemoryQueueStorage } from './queue-storage.js'
-import { GrpcCode, RpcError, supportsKeepalive } from './rpc.js'
+import { GrpcCode, RpcError } from './rpc.js'
 import { safely } from './safely.js'
 import { createTransport } from './transport.js'
 import { isStorageAvailable, makeStorageKey, safeStringify } from './utils.js'
@@ -296,20 +296,22 @@ export const createBatchedTransport = (
     }
   }
 
-  const scheduleFlush = () => {
+  const scheduleFlush = (mayBeEarly = true) => {
     if (timer !== null || state === 'destroyed') {
       return
     }
-    // At once while it is open which address answers, since a closing page has one try and must know. Not without
-    // keepalive: a page that closes in that moment would cut the request off.
-    const wait = endpoints.isUndecided() && supportsKeepalive() ? 0 : maxWaitMs
-    timer = setTimeout(() => {
-      timer = null
-      flush()
-    }, wait)
+    // At once while it is open which address answers, since a closing page has one try and must know.
+    const isEarly = mayBeEarly && endpoints.isUndecided()
+    timer = setTimeout(
+      () => {
+        timer = null
+        flush(isEarly)
+      },
+      isEarly ? 0 : maxWaitMs,
+    )
   }
 
-  const flush = () => {
+  const flush = (isEarly = false) => {
     if (state !== 'idle') {
       return
     }
@@ -347,8 +349,6 @@ export const createBatchedTransport = (
       return
     }
 
-    state = 'flushing'
-
     // Only a queue that contributed holds a lock; committing or rolling back the other would act on
     // a lock it does not own. Mirrors the guarded form in destroy().
     const settle = (outcome: 'commit' | 'rollback') => {
@@ -360,6 +360,14 @@ export const createBatchedTransport = (
       }
     }
 
+    // A page that closes now would cut this request off. So the batch waits, as it does without a second address.
+    if (isEarly && !inner.canOutlivePage(batch)) {
+      settle('rollback')
+      scheduleFlush(false)
+      return
+    }
+
+    state = 'flushing'
     inner
       .sendBatch(batch)
       .then(res => {

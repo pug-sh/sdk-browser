@@ -29,6 +29,8 @@ export const createEndpoints = (endpoint: string, fallbackEndpoint?: string | un
   let hasWarned = false
 
   const addresses = bases.map((base, i) => ({
+    /** This one is Pug's own, so a refusal from here counts without Pug's name as well. */
+    isSecond: i > 0,
     /** The mark lets the server count what comes this way. A header it doesn't know would fail the preflight. */
     url: (path: string): string => `${base}/${path}${i ? `${path.includes('?') ? '&' : '?'}fallback=1` : ''}`,
     note: (who: Answerer, reason?: unknown): void => {

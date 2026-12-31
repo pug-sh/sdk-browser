@@ -112,7 +112,7 @@ const namesPug = (details: unknown): boolean => {
   }
 }
 
-const readRefusal = async (res: Response, path: string): Promise<Reply> => {
+const readRefusal = async (res: Response, path: string, isSecond: boolean): Promise<Reply> => {
   try {
     // Connect unary errors are JSON: { code: "<string>", message: "<text>" }. A non-Connect JSON
     // body (proxy/CDN) has no known string code and falls back to the HTTP status.
@@ -120,7 +120,7 @@ const readRefusal = async (res: Response, path: string): Promise<Reply> => {
     const code = typeof body.code === 'string' ? CONNECT_CODE_TO_NUMBER[body.code] : undefined
     const message = typeof body.message === 'string' ? body.message : `HTTP ${res.status}`
     return {
-      from: code ? (namesPug(body.details) ? 'pug' : 'stranger') : 'nobody',
+      from: code ? (isSecond || namesPug(body.details) ? 'pug' : 'stranger') : 'nobody',
       error: new RpcError(message, code ?? codeFromHttpStatus(res.status)),
     }
   } catch (err) {
@@ -130,17 +130,24 @@ const readRefusal = async (res: Response, path: string): Promise<Reply> => {
   }
 }
 
+const wantsJson = (path: string): boolean => path.includes('encoding=json')
+
 /**
  * Tells who gave this answer. A 2xx that isn't what the call asked for is somebody else's page (a captive portal, a CDN
  * health page): fromBinary would fail on it with a cryptic wire-format error, and an upload, which reads no body, would
  * take it for success. With another address to ask, an answer has to say what it is, or a server that answers everything
  * with an empty 200 would swallow events unnoticed.
  */
-export const readReply = async (res: Response, path: string, hasFallback: boolean): Promise<Reply> => {
+export const readReply = async (
+  res: Response,
+  path: string,
+  hasFallback: boolean,
+  isSecond: boolean,
+): Promise<Reply> => {
   if (!res.ok) {
-    return readRefusal(res, path)
+    return readRefusal(res, path, isSecond)
   }
-  const isJson = path.includes('encoding=json')
+  const isJson = wantsJson(path)
   const type = res.headers.get('content-type') ?? ''
   const isAsAsked = type.includes(isJson ? 'json' : 'proto') || (!hasFallback && (isJson || !type))
   return isAsAsked ? { from: 'pug' } : { from: 'nobody', error: new Error(`RPC ${path}: got content-type "${type}"`) }
@@ -164,9 +171,13 @@ export const supportsKeepalive = () => typeof Request !== 'undefined' && 'keepal
 // the budget too; only a rejection can catch those.
 let keepaliveBytesInFlight = 0
 
+/** Whether the browser can keep a request with `bytes` more alive once the page is gone. */
+export const fitsKeepalive = (bytes: number): boolean =>
+  supportsKeepalive() && keepaliveBytesInFlight + bytes <= KEEPALIVE_BODY_LIMIT
+
 /** Reserves `bytes` of the page's keepalive budget; false when they don't fit. */
 export const reserveKeepalive = (bytes: number): boolean => {
-  if (!supportsKeepalive() || keepaliveBytesInFlight + bytes > KEEPALIVE_BODY_LIMIT) {
+  if (!fitsKeepalive(bytes)) {
     return false
   }
   keepaliveBytesInFlight += bytes
@@ -193,7 +204,7 @@ export const connectFetch = async <T>(
   read: (res: Response) => Promise<T>,
   timeoutMs: number = DEFAULT_TIMEOUT_MS,
 ): Promise<T> => {
-  const ask = async (url: string): Promise<Reply & { readonly result?: T }> => {
+  const ask = async (url: string, isSecond: boolean): Promise<Reply & { readonly result?: T }> => {
     const controller = new AbortController()
     const abort = () => controller.abort()
     const timer = setTimeout(abort, timeoutMs)
@@ -204,7 +215,7 @@ export const connectFetch = async <T>(
     }
     try {
       const res = await fetch(url, { ...init, headers: connectHeaders(apiKey), signal: controller.signal })
-      const reply = await readReply(res, path, endpoints.hasFallback)
+      const reply = await readReply(res, path, endpoints.hasFallback, isSecond)
       return reply.error ? reply : { ...reply, result: await read(res) }
     } catch (err) {
       // A timeout aborts the controller; a network-level rejection throws TypeError. Both are
@@ -215,6 +226,11 @@ export const connectFetch = async <T>(
       }
       if (err instanceof TypeError) {
         return { from: 'nobody', error: new RpcError('network request failed', GrpcCode.Unavailable, err) }
+      }
+      // What calls itself JSON and isn't came from somebody else. Safari has a DOMException for it, so the name counts.
+      // In a call that asks for protobuf this is an error of the page's own fetch, and Pug may have the events already.
+      if (wantsJson(path) && (err as Error).name === 'SyntaxError') {
+        return { from: 'nobody', error: err }
       }
       // Anything else repeats identically on every retry, so surface it raw and let batch.ts drop it
       // rather than loop every ~5s forever. This is the edge @connectrpc/connect-web classified for us.
@@ -227,7 +243,7 @@ export const connectFetch = async <T>(
 
   let reply!: Awaited<ReturnType<typeof ask>>
   for (const address of endpoints.inOrder(timeoutMs !== ONE_SHOT_TIMEOUT_MS)) {
-    reply = await ask(address.url(path))
+    reply = await ask(address.url(path), address.isSecond)
     address.note(reply.from, reply.error)
     if (reply.from === 'pug') {
       break
@@ -236,8 +252,8 @@ export const connectFetch = async <T>(
   if (!reply.error) {
     return reply.result as T
   }
-  // With two addresses a page says nothing about the events, so they stay queued, also after two 404 pages.
-  throw endpoints.hasFallback && reply.from === 'nobody'
+  // With two addresses a page or a stranger says nothing about the events, so they stay queued, also after two 404s.
+  throw endpoints.hasFallback && reply.from !== 'pug'
     ? new RpcError('no answer from Pug', GrpcCode.Unavailable, reply.error)
     : reply.error
 }
