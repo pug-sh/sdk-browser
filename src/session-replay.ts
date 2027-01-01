@@ -146,8 +146,12 @@ export const createSessionReplay = (
   return {
     /** Told of every event sent with full consent, since any can start a session or trigger its recording. */
     onTrack: async (kind: string, sessionId: string): Promise<void> => {
-      // An event speaks for its own session only, which a reset() can have ended, even in `beforeSend`.
+      // An event speaks for its own session only, which a reset() can have ended, even in `beforeSend`. A passive one
+      // can come while there is none.
       const isCurrent = () => allowed()?.sessionId === sessionId
+      if (!isCurrent()) {
+        return
+      }
 
       if (settings?.sessionId !== sessionId) {
         settings = { sessionId, answer: fetchSettings(sessionId) }
