@@ -77,7 +77,7 @@
   "author": "pug.sh",
   "license": "MIT",
   "devDependencies": {
-    "@biomejs/biome": "2.6.9",
+    "@biomejs/biome": "2.6.12",
     "@bufbuild/protoc-gen-es": "^2.12.1",
     "@rrweb/record": "2.4.2",
     "@rrweb/types": "2.4.2",
@@ -85,7 +85,7 @@
     "fflate": "0.8.4",
     "jsdom": "^31.0.0",
     "knip": "^6.32.2",
-    "pkg-pr-new": "^0.0.95",
+    "pkg-pr-new": "^0.0.96",
     "typescript": "^7.0.2",
     "vitest": "^5.0.0"
   },
