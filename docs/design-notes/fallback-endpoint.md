@@ -103,6 +103,10 @@ In Safari and Firefox, and in Chrome when the tab is closed, the first request i
 The events stay on disk for the next page. They count twice if the address was only slow, took more than a second and
 still got them. Giving them up whenever it hangs would be worse.
 
+An address that refuses the connection is another matter. The queue leaves
+[in `beforeunload` already](batch.md#the-queue-leaves-in-beforeunload-already), which gives Safari the time to hear the
+refusal: a visit that ends after 0.3 seconds still reaches the second address.
+
 ## Consent
 
 A second try is a new transmission. When consent is reduced while the first one is under way, `callOffRepeats()` keeps
