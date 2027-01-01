@@ -37,8 +37,9 @@ Consent became runtime-mutable with `setTrackingConsent`, so gating only at conf
 
 Contrast `configureProfile`, which only needs the gate for its init-time refresh.
 
-`resolveSessionId()`'s activity persist is **ungated**, and is safe only because both callers look at the consent before
-reaching it: `track()` branches on it, and `keepSessionAlive()`, which a move to another page calls, asks the gate.
+`resolveSessionId()`'s activity persist is **ungated**, and is safe only because its callers look at the consent before
+reaching it. `track()` branches on it before it calls `deferSessionId()`, whose function no longer gets there once a
+`beforeSend` has withdrawn the consent. `keepSessionAlive()`, which a move to another page calls, asks the gate.
 
 `configureSession` assigns `fallbackSessionId` *before* its head guard — see
 [`tracking-consent.md`](tracking-consent.md#the-head-guards) for why.
@@ -47,7 +48,8 @@ reaching it: `track()` branches on it, and `keepSessionAlive()`, which a move to
 
 ## When a session ends
 
-30 minutes after its last event or a day after it began, in every storage mode; `init({ session })` changes both.
+30 minutes after its last event that isn't [passive](#passive-events) or a day after it began, in every storage mode;
+`init({ session })` changes both.
 `rotate()`, `reset()` and a withdrawn consent end it at once. Closing the tab or the browser does not end it.
 
 Up to 0.1.16 it also ended once every tab was closed. Each tab wrote itself into a list in `localStorage` and took
@@ -63,6 +65,45 @@ whatever the consent is: leaving `'granted'` is meant to delete all we have stor
 A marker in `sessionStorage` could tell a page load from a reopened browser. It was not worth adding: the idle timeout
 already ends the session of a visitor who left, so the rule could only split the session of one who closes the browser
 and is back within 30 minutes. That session now goes on.
+
+---
+
+## Passive events
+
+Some events come while the visitor isn't there: a message arrives in a tab left open, a payment fails at the provider, a
+sync runs on a timer. If each of them kept the session going, somebody who opens the page at 10:00, gets messages at
+10:25 and 10:50, and is back at 11:10 would have made one visit of 70 minutes instead of two short ones. The server
+can't tell later, since both halves carry one id. So a passive event begins no session and keeps none going.
+
+Which well-known events are passive stands in the protos, in the option `(common.events.v1.passive)`. The generator puts
+the web's into `passive-events.generated.ts`, a file of its own because the one with the types never reaches the bundle.
+With `$passive` a call, or the `beforeSend`, says it for any event, and its word wins over that list.
+
+### Why the id comes from a function
+
+Whether an event is passive is settled once `beforeSend` has run. But the hook can also end the session, as with a
+`reset()` on sign-out, and the event still belongs to the one before. So `deferSessionId()` notes before the hook which
+session is running, without writing anything, and `toEvent()` calls the function it returns after the hook. For an event
+that isn't passive, that is `resolveSessionId()`, so storage is read twice.
+
+`timesEnded` tells that function whether somebody has called `rotate()`, `reset()` or `destroy()` or withdrawn the
+consent meanwhile. Then it only hands out the id from before. Calling `resolveSessionId()` would give the event the next
+visitor's session, or store a new one right after a withdrawal has deleted it.
+
+An event that the hook drops still keeps the session going, because the visitor is there whether we hear of it or not.
+
+### Outside a session
+
+The server refuses an event without a session id, and the id of the last session would put the event into a visit that
+has been over for hours. So a passive event gets its own event id there. A server that doesn't know passive events yet
+shows it as a session with one event.
+
+### Page views begin or prolong one before the hook sees them
+
+An automatic page view waits for its title, so the session counts from the moment the visitor came
+([`page-view.md`](page-view.md)). When the hook marks it as passive a second later, that is done, and undoing it would
+mean to write an older time over what another tab may have written since. A page that moves on by itself has to send its
+own page views instead, which the README says.
 
 ---
 

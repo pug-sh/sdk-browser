@@ -27,7 +27,7 @@ the offending state **by name**, and throwing would replace that with a generic 
 
 ### The cookieless arm skips both resolvers
 
-In `getConsent() === 'cookieless'`, `track()` skips `resolveSessionId()` / `resolveDistinctId()`
+In `getConsent() === 'cookieless'`, `track()` skips `deferSessionId()` / `resolveDistinctId()`
 entirely and builds the event via `toEvent`'s `{ cookieless: true }` identity arm. `identify()` warns
 once per `init()` and drops.
 

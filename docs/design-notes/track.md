@@ -7,7 +7,8 @@
 ## <a id="event-identity"></a>The `EventIdentity` union
 
 Either `{ cookieless: true }` (the server derives identity; the ids are omitted from the wire
-entirely) or `{ sessionId, distinctId }`.
+entirely) or `{ sessionId, distinctId }`. There `sessionId` is a function, which `toEvent` calls after `beforeSend`,
+because only then it is settled whether the event is passive ([`session.md`](session.md#why-the-id-comes-from-a-function)).
 
 Edition-2023 explicit presence makes omission distinguishable from a sent-empty string — the proto's
 `string.uuid` rule rejects an empty `session_id`; `distinct_id` carries no field rule and is covered
@@ -35,7 +36,8 @@ silently accepting `{ cookieless: false }` and emitting `cookieless: true` for i
 
 There is **one runtime path for all events**. Well-known event names are a compile-time typing
 affordance only; `toEvent` consults no schema, so well-known and custom events populate
-`customProperties` identically via `jsValueToPropertyValue`.
+`customProperties` identically via `jsValueToPropertyValue`. At runtime a name decides two things only: `page_view` alone
+carries `$pageTitle`, and a [passive](session.md#passive-events) event leaves the session as it is.
 
 | JS value | proto |
 |---|---|
@@ -53,6 +55,19 @@ enforced as a code-point count.
 
 Every other drop is logged at the call site with the property key for grep-ability, since `track()`
 never throws and undiagnosed drops would mask real user bugs.
+
+### Names that start with `$`
+
+The protos forbid them among an event's own properties, and a server can refuse the whole event for one. Up to 0.1.17
+they were sent as given, so a single `$plan` cost the event. Now the property is left out with a warning, and the event
+goes out.
+
+`$passive` is the exception. It is sent among the auto-properties, where every server keeps a name that it doesn't know.
+Only a boolean counts: `'false'` from a form or a config file is truthy, and would make an event passive that isn't.
+When a `beforeSend` has put one into each bag, the one in `autoProperties` counts, as it does on the server.
+
+Nothing is sent when nobody has set it, not even for a well-known event that is passive. The server knows those by their
+name, and goes by its own list, which may be newer than ours.
 
 ### Why a Duration is checked here, not left to the server
 

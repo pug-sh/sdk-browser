@@ -53,6 +53,21 @@ a session on an open page is not in its recording, since it comes before the set
 The event also sets off the session's snapshot, because on a page where nothing moves nothing else would. It does not
 while the visitor is away, or a page that sends events on a timer would be recorded with nobody there.
 
+### When only passive events come in
+
+A [passive event](session.md#passive-events) begins no session and keeps none going, so nothing that it does is a visit
+to record:
+
+- **No session is running:** the event carries its own id, which is no session's, so `onTrack()` stops right there. The
+  settings are not read, and no recorder is loaded. Without that check, each such event would ask for the settings
+  again, since they are kept for one session at a time.
+- **A session is running:** the event counts like any other. It gets the session recorded if the project's share has
+  picked it, and it can be the event that the project starts recordings on, such as `payment_failed`. But the session
+  still ends 30 minutes after the last event that isn't passive, and the recording with it. Mostly it has paused long
+  before, since that takes five minutes without input.
+- **The visitor is back:** moving the mouse begins no session, so nothing is recorded yet. The next event that isn't
+  passive begins one, with settings and a recording of its own.
+
 ## Why the share is worked out from the session id
 
 Drawing a random number needs the result stored, or a session's pages and tabs disagree about it. The last

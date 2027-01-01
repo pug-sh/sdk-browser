@@ -18,6 +18,7 @@ non-negative duration · `Duration` = `{ seconds, nanos }` with a `bigint` `seco
 
 **Passive events** can come while the visitor isn't there, so they begin no session and keep none
 going: `chat_message_received`, `invoice_failed`, `invoice_paid`, `notification_received`, `order_refunded`, `payment_failed`, `payment_succeeded`, `refund_failed`, `subscription_renewed`, `subscription_trial_will_end`, `support_ticket_resolved`, `trial_converted`.
+The [README](./README.md#passive-events) says how to make one of them count, and how to mark your own.
 
 ## Ad
 

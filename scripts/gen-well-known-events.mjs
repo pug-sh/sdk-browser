@@ -261,6 +261,7 @@ non-negative duration · \`Duration\` = \`{ seconds, nanos }\` with a \`bigint\`
 
 **Passive events** can come while the visitor isn't there, so they begin no session and keep none
 going: ${passiveEvents.map(k => `\`${k}\``).join(', ')}.
+The [README](./README.md#passive-events) says how to make one of them count, and how to mark your own.
 
 ${docSections}
 `
