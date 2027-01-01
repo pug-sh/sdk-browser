@@ -1,1 +1,1 @@
-src/well-known-events.generated.ts linguist-generated=true
+src/*.generated.ts linguist-generated=true
