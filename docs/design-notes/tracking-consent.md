@@ -30,7 +30,7 @@ The controller exposes two deliberately different predicates:
 
 | gate | means | guards |
 |---|---|---|
-| `isGranted()` | full consent only | identity-storage writes: `configureProfile`'s expiry refresh, `rotate()`, `resetIdentity()`, the tab registry |
+| `isGranted()` | full consent only | identity-storage writes: `configureProfile`'s expiry refresh, `rotate()`, `resetIdentity()` |
 | `isTracking()` | granted **or** cookieless | automatic listener attachment; answers `isTrackingEnabled()` |
 
 `isTracking()` gates **neither** `track()` nor `identify()`. `identify()` requires `isGranted()`, and

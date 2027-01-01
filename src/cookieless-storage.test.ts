@@ -167,11 +167,9 @@ describe('cookieless storage silence', () => {
     expect(sent.every(e => e.sessionId === '' && e.distinctId === '')).toBe(true)
   })
 
-  // C2: the purge on leaving 'granted' removed the session key but left the tab registry — still
-  // holding the tabId → timestamp pair written while consent was granted — and left the pagehide
-  // reaper attached, so the SDK wrote to the device *again* on the way out, while advertising that
-  // it stores nothing. configureSession's isGranted check guards creation only, and consent became
-  // runtime-mutable when setTrackingConsent shipped.
+  // C2: the purge on leaving 'granted' has to reach everything stored until then, and nothing may write to the
+  // device afterwards, not even as the page goes away. A list of the open tabs once got both wrong: it stayed, and
+  // was written again on the way out.
   it('granted → cookieless purges identity and stays silent through pagehide', async () => {
     vi.useFakeTimers()
     init('proj-transition', { apiKey: 'k', trackingConsent: 'granted' })
@@ -248,35 +246,20 @@ describe('cookieless storage silence', () => {
 
     expect(localStorage.getItem(makeStorageKey(p, 'session'))).toBeNull()
     expect(localStorage.getItem(makeStorageKey(p, 'profile'))).toBeNull()
-    // Weak on its own: destroy() above already dropped this key via the purge:false path, so this
-    // passes whether or not the purge touches the registry. The two cases below are the real guard.
-    expect(localStorage.getItem(makeStorageKey(p, 'tabs'))).toBeNull()
   })
 
-  // The purge must not depend on THIS page having armed the registry. When consent resolves
-  // non-granted at init(), armTabRegistry() returns before setting tabsStorage/tabsKey/tabId — so a
-  // purge keyed on those handles silently does nothing in exactly the state that runs the purge,
-  // and reports success. A prior tab killed without pagehide leaves the key behind for this to find.
-  it('purges a tab registry this page never armed', () => {
-    const p = 'proj-stale-tabs'
-    localStorage.setItem(makeStorageKey(p, 'consent'), persisted('denied'))
-    localStorage.setItem(makeStorageKey(p, 'profile'), persisted('anon-0190abc'))
-    localStorage.setItem(makeStorageKey(p, 'tabs'), JSON.stringify({ deadtab: Date.now() }))
+  // Nothing reads that list any more, and no opt-out would find it.
+  it.each(['granted', 'cookieless', 'denied'] as const)(
+    'takes the list of open tabs that 0.1.16 has left off the device, whatever the consent (%s)',
+    consent => {
+      const tabs = makeStorageKey('proj-left-tabs', 'tabs')
+      localStorage.setItem(tabs, JSON.stringify({ deadtab: Date.now() }))
 
-    init(p, { apiKey: 'k', trackingConsent: { initial: 'granted', persist: true } })
+      init('proj-left-tabs', { apiKey: 'k', trackingConsent: consent, autoCapture: false })
 
-    expect(localStorage.getItem(makeStorageKey(p, 'profile'))).toBeNull()
-    expect(localStorage.getItem(makeStorageKey(p, 'tabs'))).toBeNull()
-  })
-
-  it('purges an unarmed tab registry through a runtime transition too', () => {
-    const p = 'proj-stale-tabs-runtime'
-    localStorage.setItem(makeStorageKey(p, 'tabs'), JSON.stringify({ deadtab: Date.now() }))
-    init(p, { apiKey: 'k', trackingConsent: 'cookieless' })
-
-    expect(optOutTracking()).toBe(true)
-    expect(localStorage.getItem(makeStorageKey(p, 'tabs'))).toBeNull()
-  })
+      expect(localStorage.getItem(tabs)).toBeNull()
+    },
+  )
 
   // The init-time purge is gated on the resolved consent actually having come FROM STORAGE, not
   // merely on persist:true. Nothing is written to the consent key until an explicit set(), so a
@@ -558,30 +541,34 @@ describe('cookieless storage silence', () => {
     track('page_view')
     await vi.advanceTimersByTimeAsync(10_000)
 
-    // Naming the keys matters: `localStorage.length > 0` was satisfied by the tab registry alone, so
-    // a regression that stopped persisting identity under granted consent left the canary green.
-    expect(localStorage.getItem(makeStorageKey('proj-control', 'session'))).not.toBeNull()
-    expect(localStorage.getItem(makeStorageKey('proj-control', 'profile'))).not.toBeNull()
+    // Naming the keys matters: any other one would satisfy `localStorage.length > 0`, so a regression
+    // that stopped persisting identity under granted consent would leave the canary green.
+    expect(storedKeys().sort()).toEqual([
+      makeStorageKey('proj-control', 'profile'),
+      makeStorageKey('proj-control', 'session'),
+    ])
   })
 })
 
-describe('tab registry re-arm guard', () => {
-  // armTabRegistry()'s `if (tabId) return` guard exists solely for a re-grant after a grant. G->G is
-  // covered in pug.test.ts, but that file mocks ./session.js wholesale so it never reaches the real
-  // function — deleting the guard left the whole suite green. This exercises the real module.
-  it('does not add a second tab entry when consent is granted twice', async () => {
+describe('sessions over page loads', () => {
+  it('sends the events of four pages opened one after the other in one tab with one session', async () => {
     vi.useFakeTimers()
-    const p = 'proj-rearm'
-    const tabsKey = makeStorageKey(p, 'tabs')
+    for (let page = 0; page < 4; page++) {
+      init('proj-pages', { apiKey: 'k', trackingConsent: 'granted', autoCapture: false })
+      track('opened')
+      await vi.advanceTimersByTimeAsync(10_000)
+      window.dispatchEvent(new Event('pagehide'))
+      destroy()
+    }
 
-    init(p, { apiKey: 'k', trackingConsent: 'denied', autoCapture: false })
-    optInTracking()
-    expect(Object.keys(JSON.parse(localStorage.getItem(tabsKey) ?? '{}'))).toHaveLength(1)
-
-    optInTracking() // granted -> granted: the guard's only purpose
-    expect(Object.keys(JSON.parse(localStorage.getItem(tabsKey) ?? '{}'))).toHaveLength(1)
+    const sent = sentEvents() as Array<{ sessionId: string }>
+    expect(sent).toHaveLength(4)
+    expect(sent[0].sessionId).not.toBe('')
+    expect(new Set(sent.map(e => e.sessionId)).size).toBe(1)
   })
+})
 
+describe('consent granted twice', () => {
   // The mirror of "keeps the cookieless queue across a consent re-assert that changes nothing".
   // That case pinned the cookieless half; the granted half lived only in its comment, and a
   // regression making granted->granted run the identity purge + queue drop was invisible to the

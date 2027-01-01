@@ -354,10 +354,6 @@ frame.
   What happens until then is not in the recording, and that includes the click behind the trigger. The first event is
   often the page view, which [waits for its title](page-view.md#the-first-page-waits-as-well): a second, or up to five
   while the page loads.
-- With a single tab open, a full page load starts a new session: the old page leaves the
-  [tab registry](session.md#the-tab-registry) before the new one looks. Each page of a multi-page site is
-  then a recording of its own, and a trigger does not carry over to the next page. In cross-subdomain mode,
-  which has no registry, sessions do carry over.
 - Consent is withdrawn in one tab. Another that is open goes on recording until it is told as well.
 - What is inside a `<canvas>`, a cross-origin iframe or a closed shadow root is not recorded. A marker inside a
   closed shadow root does not cover what is slotted into it.
