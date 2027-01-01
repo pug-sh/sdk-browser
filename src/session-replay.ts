@@ -1,11 +1,12 @@
 import { isPermanentError } from './batch.js'
+import type { Endpoints } from './endpoints.js'
 import { RecordingTrigger } from './gen/common/v1/recording_pb.js'
 import type { GetRecordingSettingsResponse } from './gen/sdk/recordings/v1/recordings_pb.js'
 import { log } from './logger.js'
 import { resolveDistinctId } from './profile.js'
 import { loadRecorder } from './replay/load.js'
 import type * as RecorderModule from './replay/recorder.js'
-import { connectFetch, requireProtobuf } from './rpc.js'
+import { connectFetch } from './rpc.js'
 import { currentSession, setReplayTrigger } from './session.js'
 import type { GrantedGate } from './tracking-consent.js'
 import { getSafeLinkTarget, scrubResolvedUrl } from './utils.js'
@@ -52,7 +53,7 @@ const isInShare = (sessionId: string, share: number): boolean =>
  * @see docs/design-notes/session-replay.md
  */
 export const createSessionReplay = (
-  endpoint: string,
+  endpoints: Endpoints,
   apiKey: string,
   isGranted: GrantedGate,
   maskUrl?: ((url: string) => string) | undefined,
@@ -80,7 +81,7 @@ export const createSessionReplay = (
     try {
       // Read as JSON: the message's descriptor would cost the bundle more than everything else here.
       const answer = await connectFetch(
-        endpoint,
+        endpoints,
         apiKey,
         `${SERVICE}GetRecordingSettings?connect=v1&encoding=json&message=%7B%7D`,
         {},
@@ -196,11 +197,11 @@ export const createSessionReplay = (
               throw new Error('consent was withdrawn')
             }
             await connectFetch(
-              endpoint,
+              endpoints,
               apiKey,
               `${SERVICE}UploadRecordingChunk`,
               { method: 'POST', body, keepalive, signal: (uploads ??= new AbortController()).signal },
-              async res => requireProtobuf(res, 'UploadRecordingChunk'),
+              async () => {},
               UPLOAD_TIMEOUT_MS,
             )
           },

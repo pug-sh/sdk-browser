@@ -31,6 +31,7 @@ const OPTIONS = [
   'dryRun',
   'endpoint',
   'excludeAutomatedBrowsers',
+  'fallbackEndpoint',
   'maxAgeDays',
   'redactUrlParams',
   'session',

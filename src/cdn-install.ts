@@ -164,7 +164,7 @@ type InitFn = (projectId: string, options: { apiKey: string }) => void
 
 /**
  * One-tag install: initializes from the script tag's data attributes when the page used
- * `<script src=... data-project-id=... data-api-key=... [data-endpoint=...] [data-options='{…}']>`
+ * `<script src=... data-project-id=... data-api-key=... [data-endpoint=...] [data-fallback-endpoint=...] [data-options='{…}']>`
  * instead of the loader snippet. Returns whether init ran. Silent only for a missing or non-`<script>`
  * element, or one with NO auto-init attribute (the loader-snippet case); any present-but-empty or
  * partial set is one-tag intent with a broken config (e.g. a failed server-side template interpolation)
@@ -179,8 +179,9 @@ export const autoInitFromScript = (script: Element | null | undefined, initFn: I
   const projectId = script.getAttribute('data-project-id')
   const apiKey = script.getAttribute('data-api-key')
   const rawOptions = script.getAttribute('data-options')
-  const rawEndpoint = script.getAttribute('data-endpoint')
-  if (projectId === null && apiKey === null && rawOptions === null && rawEndpoint === null) {
+  const endpoint = script.getAttribute('data-endpoint')
+  const fallbackEndpoint = script.getAttribute('data-fallback-endpoint')
+  if ([projectId, apiKey, rawOptions, endpoint, fallbackEndpoint].every(value => value === null)) {
     return false
   }
   if (!projectId || !apiKey) {
@@ -208,8 +209,13 @@ export const autoInitFromScript = (script: Element | null | undefined, initFn: I
   }
 
   try {
-    // Flat attributes win over data-options keys; an empty data-endpoint counts as absent.
-    initFn(projectId, { ...extra, apiKey, ...(rawEndpoint ? { endpoint: rawEndpoint } : {}) })
+    // Flat attributes win over data-options keys; an empty address counts as absent.
+    initFn(projectId, {
+      ...extra,
+      apiKey,
+      ...(endpoint ? { endpoint } : {}),
+      ...(fallbackEndpoint ? { fallbackEndpoint } : {}),
+    })
     return true
   } catch (err) {
     log.error('Auto-init failed:', err)

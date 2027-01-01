@@ -56,6 +56,7 @@ export const createMemoryQueueStorage = (maxQueueSize: number) => {
     dispose: () => {},
     // Shares the shape with the localStorage queue; there is no disk to sync to.
     sync: () => {},
+    takeOffDisk: () => {},
     // Consent teardown. Nothing to confirm — this queue never reaches the device — but it shares the
     // shape so callers can purge both without asking which is which.
     purge: (): QueuePurgeResult => {
@@ -111,17 +112,22 @@ const createLocalStorageQueueStorage = (key: string, maxQueueSize: number) => {
     buffer = []
   }
 
-  const persist = () => {
+  let locked = 0
+  let isOffDisk = false
+
+  const write = (choose: () => JsonValue[]) => {
     try {
-      if (buffer.length === 0) {
+      const events = choose()
+      if (events.length === 0) {
         localStorage.removeItem(key)
       } else {
-        localStorage.setItem(key, JSON.stringify(buffer.map(e => toJson(EventSchema, e))))
+        localStorage.setItem(key, JSON.stringify(events))
       }
     } catch (err) {
       log.warn('localStorage write failed, events may be lost:', err)
     }
   }
+  const persist = () => write(() => buffer.slice(isOffDisk ? locked : 0).map(e => toJson(EventSchema, e)))
 
   let persistTimer: ReturnType<typeof setTimeout> | null = null
   const debouncedPersist = () => {
@@ -133,8 +139,6 @@ const createLocalStorageQueueStorage = (key: string, maxQueueSize: number) => {
       persist()
     }, 1000)
   }
-
-  let locked = 0
 
   return {
     push: (event: Event) => {
@@ -153,6 +157,7 @@ const createLocalStorageQueueStorage = (key: string, maxQueueSize: number) => {
       if (locked > 0) {
         return []
       }
+      isOffDisk = false
       locked = Math.min(Math.max(0, Math.trunc(limit)), buffer.length)
       return buffer.slice(0, locked)
     },
@@ -162,7 +167,27 @@ const createLocalStorageQueueStorage = (key: string, maxQueueSize: number) => {
       persist()
     },
     peekUnlocked: () => buffer.slice(locked),
-    rollback: () => (locked = 0),
+    rollback: () => {
+      locked = 0
+      if (isOffDisk) {
+        persist()
+      }
+    },
+    /**
+     * Takes the locked events off the disk, once their request outlives the page: the next page would send them again.
+     * They stay in the buffer, and a rollback writes them back. What another page has stored is left alone.
+     *
+     * `rest` is what a page being left sends besides. It goes to the same address, so it leaves the disk if they did.
+     * @see docs/design-notes/fallback-endpoint.md#a-page-that-is-left-while-its-first-batch-waits
+     */
+    takeOffDisk: (rest?: Event[]) => {
+      if (locked === 0 || (rest && !isOffDisk)) {
+        return
+      }
+      isOffDisk = true
+      const taken = (rest ?? buffer.slice(0, locked)).map(({ eventId }) => eventId)
+      write(() => JSON.parse(localStorage.getItem(key) ?? '[]').filter((e: Event) => !taken.includes(e.eventId)))
+    },
     dispose: () => {
       if (persistTimer !== null) {
         clearTimeout(persistTimer)

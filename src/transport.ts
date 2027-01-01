@@ -1,63 +1,91 @@
 import { create, toBinary } from '@bufbuild/protobuf'
+import type { Endpoints } from './endpoints.js'
 import { BatchCreateRequestSchema, type Event, EventsService } from './gen/sdk/events/v1/events_pb.js'
 import { log } from './logger.js'
-import { connectHeaders, unaryCall } from './rpc.js'
+import {
+  connectHeaders,
+  fitsKeepalive,
+  type Reply,
+  readReply,
+  releaseKeepalive,
+  reserveKeepalive,
+  supportsKeepalive,
+  unaryCall,
+} from './rpc.js'
 
-// Browsers refuse keepalive bodies, and sendBeacon payloads, above 64 KiB in flight per page.
-const KEEPALIVE_BODY_LIMIT = 64 * 1024
+const BATCH_CREATE = 'sdk.events.v1.EventsService/BatchCreate'
 
-const supportsKeepalive = () => typeof Request !== 'undefined' && 'keepalive' in Request.prototype
+const serialize = (events: Event[]) => toBinary(BatchCreateRequestSchema, create(BatchCreateRequestSchema, { events }))
 
-export const createTransport = (endpoint: string, apiKey: string) => {
-  const batchCreateUrl = `${endpoint.replace(/\/$/, '')}/sdk.events.v1.EventsService/BatchCreate`
-  // Our own pending keepalive bodies. The browser's budget is shared and rejects asynchronously, after
-  // the caller has already committed its queue, so a batch our own requests would push over the limit
-  // is refused here instead, while the caller can still roll it back. Other scripts' requests share
-  // the budget too; only `onRejected` can catch those.
-  let keepaliveBytesInFlight = 0
+export const createTransport = (endpoints: Endpoints, apiKey: string) => {
+  // With one address there is nowhere else to go, so any answer counts as delivered.
+  const whoAnswered = async (res: Response, isSecond: boolean): Promise<Reply> =>
+    endpoints.hasFallback ? readReply(res, BATCH_CREATE, true, isSecond) : { from: 'pug' }
 
   return {
     send: (event: Event) =>
       unaryCall(
-        endpoint,
+        endpoints,
         apiKey,
         EventsService.method.batchCreate,
         create(BatchCreateRequestSchema, { events: [event] }),
       ),
-    sendBatch: (events: Event[]) =>
-      unaryCall(endpoint, apiKey, EventsService.method.batchCreate, create(BatchCreateRequestSchema, { events })),
+    /**
+     * The one that finds out which address answers outlives the page, which may close before it knows. `onSecondTry`
+     * runs when that one goes on to the other address.
+     */
+    sendBatch: (events: Event[], onSecondTry: () => void) =>
+      unaryCall(
+        endpoints,
+        apiKey,
+        EventsService.method.batchCreate,
+        create(BatchCreateRequestSchema, { events }),
+        undefined,
+        endpoints.isUndecided() ? onSecondTry : undefined,
+      ),
+    /** Whether a request with these events outlives the page. A page that closes cuts any other one off. */
+    canOutlivePage: (events: Event[]): boolean => {
+      try {
+        return fitsKeepalive(serialize(events).byteLength)
+      } catch {
+        return false // sendBatch() reports what is wrong with them
+      }
+    },
     /**
      * Hands the batch to the browser so it survives the page closing. Returns whether the browser
      * accepted it, not whether it was delivered. `onRejected` runs if an accepted keepalive request
-     * then fails without reaching the server, while the page is still alive to run it.
+     * then fails without reaching the server, while the page is still alive to run it. With a second
+     * address that includes an answer that isn't Pug's.
      */
     beacon: (events: Event[], onRejected?: () => void) => {
+      let reserved = 0
       try {
-        const bytes = toBinary(BatchCreateRequestSchema, create(BatchCreateRequestSchema, { events }))
+        const bytes = serialize(events)
+        const address = endpoints.farewell()
         if (supportsKeepalive()) {
-          if (keepaliveBytesInFlight + bytes.byteLength > KEEPALIVE_BODY_LIMIT) {
+          if (!reserveKeepalive(bytes.byteLength)) {
             return false
           }
-          keepaliveBytesInFlight += bytes.byteLength
+          reserved = bytes.byteLength
           // Not sendBeacon: it always sends cookies, and the SDK endpoints answer CORS with a wildcard
           // origin, so the browser blocks its preflight. A keepalive fetch can omit credentials.
-          fetch(batchCreateUrl, {
+          fetch(address.url(BATCH_CREATE), {
             method: 'POST',
             keepalive: true,
             credentials: 'omit',
             headers: connectHeaders(apiKey),
             body: bytes,
           })
-            .then(
-              () => undefined,
-              (err: unknown) => {
-                log.debug('keepalive flush failed:', err)
+            .then(res => whoAnswered(res, address.isSecond))
+            .catch((error: unknown) => ({ from: 'nobody' as const, error }))
+            .then(({ from, error }) => {
+              address.note(from, error)
+              if (from !== 'pug') {
+                log.debug('keepalive flush failed:', error)
                 onRejected?.()
-              },
-            )
-            .finally(() => {
-              keepaliveBytesInFlight -= bytes.byteLength
+              }
             })
+            .finally(() => releaseKeepalive(bytes.byteLength))
             .catch((err: unknown) => log.error('handling a failed keepalive flush failed:', err))
           return true
         }
@@ -66,8 +94,10 @@ export const createTransport = (endpoint: string, apiKey: string) => {
         }
         // sendBeacon cannot carry headers, so the API key rides a query param.
         const blob = new Blob([bytes], { type: 'application/proto' })
-        return navigator.sendBeacon(`${batchCreateUrl}?api_key=${encodeURIComponent(apiKey)}`, blob)
+        return navigator.sendBeacon(address.url(`${BATCH_CREATE}?api_key=${encodeURIComponent(apiKey)}`), blob)
       } catch (err) {
+        // The page's own fetch can throw at once, and then there is no request that gives the bytes back.
+        releaseKeepalive(reserved)
         log.error('beacon serialization/send failed:', err)
         return false
       }

@@ -5,6 +5,7 @@
 // only executing this file as a script installs the global.
 import { autoInitFromScript, installPug, type PugStub, replayQueue, type StubMethod } from './cdn-install.js'
 import { readCurrentScript } from './current-script.js'
+import { noteScript } from './endpoints.js'
 import {
   destroy,
   getTrackingConsent,
@@ -64,10 +65,12 @@ const api = {
 safely('Installing the SDK', () => {
   const installed = typeof window === 'undefined' ? null : installPug(window as { pug?: PugStub }, api)
   if (installed) {
+    const script = readCurrentScript()
+    noteScript((script as HTMLScriptElement | null)?.src)
     const hasQueuedInit = installed.pending.some(call => Array.isArray(call) && call[0] === 'init')
     // Auto-init (one-tag install) runs before replay so queued track/consent calls land after
     // init instead of being dropped; an explicit queued init always beats data attributes.
-    const autoInited = !hasQueuedInit && autoInitFromScript(readCurrentScript(), init)
+    const autoInited = !hasQueuedInit && autoInitFromScript(script, init)
     replayQueue(installed.pending, installed.dispatch, autoInited)
   }
 })()

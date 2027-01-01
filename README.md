@@ -157,6 +157,7 @@ optOutTracking()
 |---|---|---|---|
 | `apiKey` | `string` | | **Required.** API key. |
 | `endpoint` | `string` | `https://api.pugs.dev` | Backend base URL. |
+| `fallbackEndpoint` | `string` | | Where to send while `endpoint` gives no answer from Pug. For sites whose `endpoint` is an address of their own. See [A second address](#a-second-address). |
 | `batch` | `BatchOptions` | | Batching overrides (`maxSize`, `maxWaitMs`, `maxQueueSize`). |
 | `debug` | `boolean` | `false` | Logs internal activity (each event tracked, plus the consent-denied and `dryRun` drops) to `console.debug`. Turn it on when events aren't arriving. Warnings and errors are always logged regardless, so this can only widen what you see. See [Debugging](#debugging). |
 | `dryRun` | `boolean` | `false` | Builds events as normal but never sends them, and records no sessions. Does not change consent, or what `isTrackingEnabled()` reports. |
@@ -169,6 +170,27 @@ optOutTracking()
 | `maxAgeDays` | `number` | `365` | How long the SDK's stored identifiers are kept. The deadline is **absolute**: stamped at first write, never extended by later visits. See [Retention](#retention). |
 | `redactUrlParams` | `readonly string[] \| false` | built-in list | Query and fragment params whose values are replaced with `redacted` in `$url`, `$referrer`, `$utm*` and a form's `action`. See [Privacy controls](#privacy-controls). |
 | `beforeSend` | `(event) => event \| null \| void` | | Redact, rewrite or drop any event before it's sent: mask URLs, strip PII from properties. See [Privacy controls](#privacy-controls). |
+
+#### A second address
+
+If you send events through an address of your own, for example a proxy on your domain, name Pug's address as the second one:
+
+```ts
+init('your-project-id', {
+  apiKey: 'your-api-key',
+  endpoint: 'https://data.example.com',
+  fallbackEndpoint: 'https://api.pugs.dev',
+})
+```
+
+Whatever gets no answer from Pug at the first address goes to the second one right away: events, `identify()` and recordings. An error page of your own server counts as no answer too. The SDK then stays with the address that answered last until that one fails. A batch that reaches Pug at both counts once.
+
+- With a second address, the first event of a page goes out at once instead of after `batch.maxWaitMs`, so that the SDK soon knows which address answers. A page that closes before that has one try, at the first address. So while your address is down, visits of up to a few seconds can be lost. If the script came from `cdn.pugs.dev`, that one try goes to the second address instead.
+- If your site has a Content Security Policy, allow both addresses in `connect-src`.
+- Requests to the second address have `fallback=1` in their URL.
+- On the one-tag install, set `data-endpoint` and `data-fallback-endpoint`.
+
+There is no default. If you host Pug yourself, name your own server.
 
 #### Automated browsers
 
@@ -555,7 +577,7 @@ It is called for every address of a page: the page's own, and those that links, 
 
 #### What it costs the page
 
-The recorder, built on [rrweb](https://github.com/rrweb-io/rrweb), is a separate download of about 38 KB gzipped, made only for a session that is recorded. The npm package loads it with a dynamic `import()`, which Vite, webpack, Rollup and Next.js put into a file of its own. A bundler that does not split code, such as esbuild without its `splitting` option, puts it into your main file instead, where every visitor downloads it. The CDN build fetches `pug-replay.min.js` from beside `pug.min.js`, so allow both files in your Content Security Policy. If you host the SDK yourself, serve both, unchanged and from the same release. A page that loads `pug.min.js` with a `nonce` gets the recorder with that nonce. If it loads `pug.min.js` with an `integrity` hash or from a relative URL, the recorder is held to its own hash.
+The recorder, built on [rrweb](https://github.com/rrweb-io/rrweb), is a separate download of about 38 KB gzipped, made only for a session that is recorded. The npm package loads it with a dynamic `import()`, which Vite, webpack, Rollup and Next.js put into a file of its own. A bundler that does not split code, such as esbuild without its `splitting` option, puts it into your main file instead, where every visitor downloads it. A bundler option that puts all packages into one file does the same, for example a `manualChunks` in Vite that returns `'vendor'` for everything in `node_modules`. Leave `@pug-sh/browser/dist/replay/` out of it. The CDN build fetches `pug-replay.min.js` from beside `pug.min.js`, so allow both files in your Content Security Policy. If you host the SDK yourself, serve both, unchanged and from the same release. A page that loads `pug.min.js` with a `nonce` gets the recorder with that nonce. If it loads `pug.min.js` with an `integrity` hash or from a relative URL, the recorder is held to its own hash.
 
 A recording begins with a snapshot of the whole page, which blocks it for a moment: on a desktop computer, about 30 ms for a page of 1,000 elements and half a second for one of 40,000. Phones take longer. After five minutes without input from the visitor the recording pauses, and it goes on when they are back. Browsers do not give back every CSS value that is set with a variable, so the recorder may request a style sheet of yours a second time, normally from the browser's cache. If your Content Security Policy limits `connect-src`, allow your style sheets there too. Otherwise the browser logs an error and reports a violation, and recordings lack such values.
 

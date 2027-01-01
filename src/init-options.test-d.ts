@@ -26,6 +26,7 @@ declare const count: number | undefined
 const options: InitOptions = {
   apiKey: 'k',
   endpoint: undefined,
+  fallbackEndpoint: undefined,
   batch: { maxSize: count, maxWaitMs: count, maxQueueSize: count },
   dryRun: flag,
   excludeAutomatedBrowsers: flag,

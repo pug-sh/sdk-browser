@@ -1,6 +1,8 @@
 import { create } from '@bufbuild/protobuf'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createEndpoints } from './endpoints.js'
 import { type Event, EventSchema, EventsService } from './gen/sdk/events/v1/events_pb.js'
+import { log } from './logger.js'
 
 // send/sendBatch are thin wrappers over unaryCall; mock it so we can assert the delegation
 // (endpoint, api key, method descriptor, request message) without a real fetch.
@@ -9,7 +11,8 @@ vi.mock('./rpc.js', async importOriginal => ({ ...(await importOriginal<typeof i
 
 const { createTransport } = await import('./transport.js')
 
-const ENDPOINT = 'https://api.example.com'
+const BASE = 'https://api.example.com'
+const ENDPOINT = createEndpoints(BASE)
 // Includes reserved characters so the ?api_key= encoding is actually exercised.
 const KEY = 'k/e y+?&='
 const evt = (kind = 'e'): Event => create(EventSchema, { kind })
@@ -34,7 +37,7 @@ describe('send / sendBatch delegate to unaryCall', () => {
   })
 
   it('sendBatch() posts every event in one BatchCreate', () => {
-    createTransport(ENDPOINT, KEY).sendBatch([evt('a'), evt('b'), evt('c')])
+    createTransport(ENDPOINT, KEY).sendBatch([evt('a'), evt('b'), evt('c')], () => {})
 
     const [, , method, message] = unaryCall.mock.calls[0]
     expect(method).toBe(EventsService.method.batchCreate)
@@ -61,12 +64,12 @@ describe('beacon with keepalive fetch', () => {
   })
 
   it('posts the batch with keepalive, without credentials, and the key as a header', () => {
-    const ok = createTransport(`${ENDPOINT}/`, KEY).beacon([evt()])
+    const ok = createTransport(createEndpoints(`${BASE}/`), KEY).beacon([evt()])
 
     expect(ok).toBe(true)
     const [url, init] = fetchMock.mock.calls[0]
     // Cookies would fail the preflight against the endpoints' wildcard CORS, so they must be omitted.
-    expect(url).toBe(`${ENDPOINT}/sdk.events.v1.EventsService/BatchCreate`)
+    expect(url).toBe(`${BASE}/sdk.events.v1.EventsService/BatchCreate`)
     expect(init).toMatchObject({
       method: 'POST',
       keepalive: true,
@@ -114,6 +117,32 @@ describe('beacon with keepalive fetch', () => {
     // An unhandled rejection would fail the run here.
     await new Promise(resolve => setTimeout(resolve, 0))
   })
+
+  it('takes a batch that cannot be serialized for one that cannot outlive the page, and does not throw', () => {
+    const broken = {
+      get kind() {
+        throw new Error('broken')
+      },
+    } as unknown as Event
+
+    expect(createTransport(ENDPOINT, KEY).canOutlivePage([broken])).toBe(false)
+  })
+
+  it.each([
+    [
+      'throws',
+      () => {
+        throw new Error('blocked')
+      },
+    ],
+    ['returns nothing', () => undefined],
+  ])("has the whole budget again after the page's own fetch %s", (_name, broken) => {
+    fetchMock.mockImplementationOnce(broken as () => never)
+    vi.spyOn(log, 'error').mockImplementationOnce(() => {})
+
+    expect(createTransport(ENDPOINT, KEY).beacon([evt('x'.repeat(40_000))])).toBe(false)
+    expect(createTransport(ENDPOINT, KEY).beacon([evt('y'.repeat(40_000))])).toBe(true)
+  })
 })
 
 describe('beacon without keepalive support falls back to sendBeacon', () => {
@@ -129,11 +158,11 @@ describe('beacon without keepalive support falls back to sendBeacon', () => {
     const sendBeacon = vi.fn(() => true)
     vi.stubGlobal('navigator', { sendBeacon })
 
-    const ok = createTransport(`${ENDPOINT}/`, KEY).beacon([evt()])
+    const ok = createTransport(createEndpoints(`${BASE}/`), KEY).beacon([evt()])
 
     expect(ok).toBe(true)
     const [url, blob] = sendBeacon.mock.calls[0]
-    expect(url).toBe(`${ENDPOINT}/sdk.events.v1.EventsService/BatchCreate?api_key=${encodeURIComponent(KEY)}`)
+    expect(url).toBe(`${BASE}/sdk.events.v1.EventsService/BatchCreate?api_key=${encodeURIComponent(KEY)}`)
     // The raw key contains reserved chars that must not appear un-encoded in the query.
     expect(url).not.toContain('k/e y')
     expect(blob).toBeInstanceOf(Blob)

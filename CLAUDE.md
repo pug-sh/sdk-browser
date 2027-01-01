@@ -195,7 +195,7 @@ page goes away: `pagehide` fires on every navigation, not only when a tab closes
 
 ### `src/session-replay.ts` + `src/replay/`: session replay ([design note](docs/design-notes/session-replay.md))
 
-`createSessionReplay(endpoint, apiKey, isGranted, maskUrl?)` decides which sessions are recorded; `replay/recorder.ts`
+`createSessionReplay(endpoints, apiKey, isGranted, maskUrl?)` decides which sessions are recorded; `replay/recorder.ts`
 records them with rrweb. **Off by default**: it needs a literal `sessionReplay: true` or `{ maskUrl }` with a function,
 the project's settings and `'granted'` consent.
 
@@ -237,7 +237,7 @@ the project's settings and `'granted'` consent.
 
 ### `src/batch.ts` + `src/queue-storage.ts` ([design note](docs/design-notes/batch.md))
 
-`createBatchedTransport(endpoint, apiKey, projectId, partialConfig?)`.
+`createBatchedTransport(endpoints, apiKey, projectId, partialConfig?)`.
 
 **Invariants:**
 
@@ -323,9 +323,25 @@ Each module exports `setup*Tracking(track: TrackFn)` returning a cleanup functio
 dead-click trackers count the pair once, the dead-click one taking the forward as the label's
 response; the click tracker keeps both.
 
+### `src/endpoints.ts`: the second address ([design note](docs/design-notes/fallback-endpoint.md))
+
+`createEndpoints(endpoint, fallbackEndpoint?)` knows at which address Pug answered last. Batches,
+`identify()` and session replay share one of these.
+
+**Invariants:**
+
+- The second address has no default, and there is never a third.
+- Without a second address, every answer means what it always has.
+- With one, an answer has to show that it is Pug's (`readReply` in `rpc.ts`). Only a refusal at the
+  second address counts without Pug's name. An SDK that takes any 2xx or any Connect code for one loses
+  events without a word.
+- `isUndecided()` ends after one call. Otherwise a failing batch would go out again without any wait.
+- Every drop of the queue calls `callOffRepeats()`. A second try after a withdrawal would send what the
+  visitor has just refused.
+
 ### `src/rpc.ts` / `src/transport.ts`
 
-`unaryCall(endpoint, apiKey, method, message, timeoutMs?)` is a hand-rolled Connect-protocol (binary)
+`unaryCall(endpoints, apiKey, method, message, timeoutMs?, onSecondTry?)` is a hand-rolled Connect-protocol (binary)
 unary client on `fetch`, replacing `@connectrpc/connect-web` to shrink the bundle. It is built on
 `connectFetch`, which session replay also uses. POSTs `toBinary(method.input, message)` to
 `{endpoint}/{service.typeName}/{method.name}` with `content-type: application/proto`,
@@ -336,7 +352,7 @@ body; drops and timeouts surface as `unavailable` / `deadline_exceeded` so the b
 Deliberately **not** every failure: a 2xx non-protobuf body and a `toBinary` bug surface raw, which
 `batch.ts` treats as permanent.
 
-`createTransport(endpoint, apiKey)` adds `beacon`, the page-hide and teardown send: binary protobuf as a
+`createTransport(endpoints, apiKey)` adds `beacon`, the page-hide and teardown send: binary protobuf as a
 `keepalive` fetch with `credentials: 'omit'` and the same `connectHeaders` as `unaryCall`. Where
 `Request` has no `keepalive` it falls back to `navigator.sendBeacon`, which cannot carry headers, so the
 API key rides a `?api_key=` query param. Why not `sendBeacon` everywhere? See the

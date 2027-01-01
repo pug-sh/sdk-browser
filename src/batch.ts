@@ -1,3 +1,4 @@
+import type { Endpoints } from './endpoints.js'
 import type { BatchCreateResponse, Event } from './gen/sdk/events/v1/events_pb.js'
 import { log } from './logger.js'
 import { createDefaultQueueStorage, createMemoryQueueStorage } from './queue-storage.js'
@@ -121,7 +122,7 @@ export const isPermanentError = (err: unknown) => {
 type TransportState = 'idle' | 'flushing' | 'destroyed'
 
 export const createBatchedTransport = (
-  endpoint: string,
+  endpoints: Endpoints,
   apiKey: string,
   projectId: string,
   partialConfig?: BatchOptions,
@@ -197,7 +198,7 @@ export const createBatchedTransport = (
   } satisfies Record<keyof BatchConfig, Validated>
   const storageKey = makeStorageKey(projectId, 'queue')
 
-  const inner = createTransport(endpoint, apiKey)
+  const inner = createTransport(endpoints, apiKey)
   // Decided once, here: recoverability is a property of the queue actually in use, not of a probe
   // at report time — a probe that healed after creation promised "will retry on next init()" about
   // a memory queue that dies with the page, and one that broke later condemned a disk-backed queue
@@ -302,17 +303,22 @@ export const createBatchedTransport = (
     }
   }
 
-  const scheduleFlush = () => {
+  const scheduleFlush = (mayBeEarly = true) => {
     if (timer !== null || state === 'destroyed') {
       return
     }
-    timer = setTimeout(() => {
-      timer = null
-      flush()
-    }, maxWaitMs)
+    // At once while it is open which address answers, since a closing page has one try and must know.
+    const isEarly = mayBeEarly && endpoints.isUndecided()
+    timer = setTimeout(
+      () => {
+        timer = null
+        flush(isEarly)
+      },
+      isEarly ? 0 : maxWaitMs,
+    )
   }
 
-  const flush = () => {
+  const flush = (isEarly = false) => {
     if (state !== 'idle') {
       return
     }
@@ -350,8 +356,6 @@ export const createBatchedTransport = (
       return
     }
 
-    state = 'flushing'
-
     // Only a queue that contributed holds a lock; committing or rolling back the other would act on
     // a lock it does not own. Mirrors the guarded form in destroy().
     const settle = (outcome: 'commit' | 'rollback') => {
@@ -363,8 +367,16 @@ export const createBatchedTransport = (
       }
     }
 
+    // A page that closes now would cut this request off. So the batch waits, as it does without a second address.
+    if (isEarly && !inner.canOutlivePage(batch)) {
+      settle('rollback')
+      scheduleFlush(false)
+      return
+    }
+
+    state = 'flushing'
     inner
-      .sendBatch(batch)
+      .sendBatch(batch, storage.takeOffDisk)
       .then(res => {
         reportDropped(res, batch)
         settle('commit')
@@ -414,9 +426,16 @@ export const createBatchedTransport = (
       const consentedTail = storage.peekUnlocked()
       const cookielessTail = cookielessStorage.peekUnlocked()
       const unlocked = [...consentedTail, ...cookielessTail]
+      if (unlocked.length === 0) {
+        return
+      }
       // The return value was discarded here, so a blocked sendBeacon lost the cookieless tail with
       // no diagnostic at all — the one branch that said nothing about the one loss that is permanent.
-      if (unlocked.length > 0 && !inner.beacon?.(unlocked)) {
+      // Accepted events leave the disk. If their request fails after all, sync() writes what is still in memory,
+      // and after a withdrawal that is nothing.
+      if (inner.beacon?.(unlocked, storage.sync)) {
+        storage.takeOffDisk(consentedTail)
+      } else {
         // To disk before the report, so "remain in the persisted queue" is true when printed.
         storage.sync()
         reportBeaconLoss(consentedTail.length, cookielessTail.length, 'on page hide')

@@ -250,10 +250,13 @@ flush, so that refusal takes the existing rollback-and-report path. What the cou
 script's keepalive requests or a dropped connection, reaches the caller through `beacon`'s `onRejected`:
 
 - the page-hide flush puts the events back on their queues, syncs, and schedules a normal flush, since
-  the page is evidently still alive;
+  the page is evidently still alive. While another batch is under way they are still queued, and only
+  the sync is needed;
 - unless a `purgeQueue()` ran since the beacon (`purgeCount`): after a consent withdrawal or a logout
   the events must not return to the device, so they are reported lost instead;
 - `destroy()` and `reset()` only report, as their events are leaving the device by design.
+
+With a [second address](fallback-endpoint.md), an answer that isn't Pug's is such a failure as well.
 
 Holding the batch until the fetch settled was rejected. On an ordinary page close the page is gone
 before it settles, so every consented page-hide batch would stay on disk and be sent again on the next
