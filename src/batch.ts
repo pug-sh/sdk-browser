@@ -424,7 +424,9 @@ export const createBatchedTransport = (
       }
       // The return value was discarded here, so a blocked sendBeacon lost the cookieless tail with
       // no diagnostic at all — the one branch that said nothing about the one loss that is permanent.
-      if (inner.beacon?.(unlocked)) {
+      // Accepted events leave the disk. If their request fails after all, sync() writes what is still in memory,
+      // and after a withdrawal that is nothing.
+      if (inner.beacon?.(unlocked, storage.sync)) {
         storage.takeOffDisk(consentedTail)
       } else {
         // To disk before the report, so "remain in the persisted queue" is true when printed.

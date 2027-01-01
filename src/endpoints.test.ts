@@ -730,19 +730,21 @@ describe('init() with fallbackEndpoint', () => {
 
   describe('a page that is left while its first batch waits for an answer', () => {
     let waitingRequests: (() => void)[]
+    const waits: Server = () =>
+      new Promise((_resolve, reject) => {
+        waitingRequests.push(() => reject(new TypeError('Failed to fetch')))
+      })
     const waiting = async (props = {}, more = {}) => {
       waitingRequests = []
-      servers = {
-        [OWN]: () =>
-          new Promise((_resolve, reject) => {
-            waitingRequests.push(() => reject(new TypeError('Failed to fetch')))
-          }),
-        [PUG]: hangs,
-      }
+      servers = { [OWN]: waits, [PUG]: hangs }
       start(more)
       track('a', props)
       // After a second the queue is on disk as well.
       await vi.advanceTimersByTimeAsync(1500)
+    }
+    const hide = () => {
+      vi.spyOn(document, 'visibilityState', 'get').mockReturnValueOnce('hidden')
+      document.dispatchEvent(new window.Event('visibilitychange'))
     }
     /** After `pagehide` Chrome ends the requests of such a page. Its scripts still run, and see it hidden last. */
     const leaveInChrome = async () => {
@@ -752,8 +754,7 @@ describe('init() with fallbackEndpoint', () => {
         end()
       }
       await vi.advanceTimersByTimeAsync(0)
-      vi.spyOn(document, 'visibilityState', 'get').mockReturnValueOnce('hidden')
-      document.dispatchEvent(new window.Event('visibilitychange'))
+      hide()
     }
 
     it('leaves nothing for the next page once the batch is on its way to the second address', async () => {
@@ -778,6 +779,34 @@ describe('init() with fallbackEndpoint', () => {
       expect(requests().map(kinds)).toEqual([['a'], ['b'], ['a'], ['b']])
       expect(asked()).toEqual([OWN, OWN, PUG, PUG])
       expect(stored()).toEqual([])
+    })
+
+    describe('when it is only hidden, and the request fails with what came after the batch', () => {
+      beforeEach(async () => {
+        await waiting()
+        waitingRequests[0]()
+        track('b')
+        await vi.advanceTimersByTimeAsync(1500)
+        expect(stored()).toEqual(['b'])
+        servers[PUG] = waits
+        hide()
+        expect(stored()).toEqual([])
+      })
+
+      it('has that on disk again at once', async () => {
+        waitingRequests[1]()
+        await vi.advanceTimersByTimeAsync(0)
+
+        expect(stored()).toEqual(['b'])
+      })
+
+      it('has nothing on disk after a withdrawal in the meantime', async () => {
+        setTrackingConsent('denied')
+        waitingRequests[1]()
+        await vi.advanceTimersByTimeAsync(0)
+
+        expect(localStorage.getItem('__pug_proj_queue__')).toBeNull()
+      })
     })
 
     it('leaves everything for the next page while only the first address was asked', async () => {

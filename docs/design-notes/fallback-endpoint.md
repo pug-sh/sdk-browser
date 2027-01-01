@@ -93,9 +93,11 @@ disk and sent them again, together with its own. For the server that is another 
 more on every page after that.
 
 Now `takeOffDisk()` takes them off the disk when the second try begins, if that request outlives the page. They stay in
-memory. If the page is still there, or comes back, and this try fails too, they are written back and sent again. What
-was queued behind the batch goes the same way: Chrome hides the page last of all, and by then the second address is the
-current one.
+memory. If the page is still there, or comes back, and this try gets no answer either, they are written back and sent
+again. A batch that Pug refuses for good is dropped, as always.
+
+What was queued behind the batch goes the same way: Chrome hides the page last of all, and by then the second address is
+the current one. If that request fails while the page is only hidden, those events are written back too.
 
 In Safari and Firefox, and in Chrome when the tab is closed, the first request isn't ended, so there is no second try.
 The events stay on disk for the next page. They count twice if the address was only slow, took more than a second and
