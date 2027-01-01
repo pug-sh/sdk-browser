@@ -56,11 +56,24 @@ const goBackTo = (path: string) => {
   window.dispatchEvent(new PopStateEvent('popstate'))
 }
 
-const hideTab = () => {
-  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+const setVisibility = (visibility: DocumentVisibilityState) => {
+  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue(visibility)
   document.dispatchEvent(new Event('visibilitychange'))
 }
+const hideTab = () => setVisibility('hidden')
 const leavePage = () => window.dispatchEvent(new Event('pagehide'))
+const startLeaving = () => window.dispatchEvent(new Event('beforeunload'))
+
+/** How far the page is. `readyState` is 'interactive' both before DOMContentLoaded and after it. */
+const setLoading = (readyState: DocumentReadyState, isContentLoaded: boolean) => {
+  vi.spyOn(document, 'readyState', 'get').mockReturnValue(readyState)
+  const timing = { domContentLoadedEventStart: isContentLoaded ? 1 : 0 }
+  Object.defineProperty(performance, 'timing', { configurable: true, value: timing })
+}
+const finishLoading = () => document.dispatchEvent(new Event('DOMContentLoaded', { bubbles: true }))
+
+/** As the server sorts them: by time, then by ID. */
+const inOrder = () => events().sort((a, b) => time(a) - time(b) || (a.eventId < b.eventId ? -1 : 1))
 
 beforeEach(() => {
   vi.useFakeTimers()
@@ -73,6 +86,7 @@ beforeEach(() => {
 
 afterEach(() => {
   destroy()
+  Reflect.deleteProperty(performance, 'timing')
   vi.restoreAllMocks()
   vi.useRealTimers()
 })
@@ -174,10 +188,10 @@ describe('the page view of a move', () => {
     expect(pages()).toEqual(['/ Home', '/about About'])
   })
 
-  it('waits a second of its own, also soon after another', async () => {
+  it.each([900, 4900])('waits a second of its own, also %d ms after another', async ms => {
     start()
     link('/a', 'A')
-    await vi.advanceTimersByTimeAsync(900)
+    await vi.advanceTimersByTimeAsync(ms)
     history.pushState(null, '', '/b')
     setTitleLater('B')
     await settle()
@@ -223,7 +237,6 @@ describe('the page view of a move', () => {
     expect(property(views()[1], '$utmSource')).toBe('mail')
   })
 
-  // The server sorts by time, then by ID.
   it('sorts before an event tracked right after the move, and still gets its title', async () => {
     start()
     history.pushState(null, '', '/thanks')
@@ -231,9 +244,136 @@ describe('the page view of a move', () => {
     document.title = 'Thanks'
     await settle()
 
-    const sorted = events().sort((a, b) => time(a) - time(b) || (a.eventId < b.eventId ? -1 : 1))
-    expect(sorted.map(e => e.kind)).toEqual(['page_view', 'page_view', 'bought'])
+    expect(inOrder().map(e => e.kind)).toEqual(['page_view', 'page_view', 'bought'])
     expect(pages()).toEqual(['/ Home', '/thanks Thanks'])
+  })
+})
+
+describe('the first page view', () => {
+  it.each([0, 900])('gives way to one that the site sends by hand %d ms after init()', async ms => {
+    start()
+    await vi.advanceTimersByTimeAsync(ms)
+    track('page_view', { sentBy: 'hand' })
+    await settle()
+
+    expect(pages()).toEqual(['/ Home'])
+    expect(views()[0].customProperties.sentBy.value.value).toBe('hand')
+  })
+
+  it('counts beside one that is sent by hand after the wait', async () => {
+    start()
+    await vi.advanceTimersByTimeAsync(1100)
+    track('page_view')
+    await settle()
+
+    expect(pages()).toEqual(['/ Home', '/ Home'])
+  })
+
+  it('has the title that the page sets after init()', async () => {
+    start()
+    setTitleLater('Shop')
+    await settle()
+
+    expect(pages()).toEqual(['/ Shop'])
+  })
+
+  it('has the time of init() and its address, also when the page tidies that up', async () => {
+    setAddress('/sale?utm_source=mail')
+    const started = Date.now()
+    start()
+    history.replaceState(null, '', '/sale')
+    await settle()
+
+    expect(pages()).toEqual(['/sale?utm_source=mail Home'])
+    expect(time(views()[0])).toBe(started)
+  })
+
+  it('sorts before an event tracked right after init()', async () => {
+    start()
+    track('signed_up')
+    await settle()
+
+    expect(inOrder().map(e => e.kind)).toEqual(['page_view', 'signed_up'])
+  })
+
+  it('is sent once when init() is called twice', async () => {
+    start()
+    start()
+    await settle()
+
+    expect(pages()).toEqual(['/ Home'])
+  })
+
+  it.each([
+    ['cookieless', 'granted', [true]],
+    ['cookieless', 'denied', []],
+    ['granted', 'cookieless', [true]],
+    ['granted', 'denied', []],
+  ] as const)('goes by the stricter consent when that changes from %s to %s', async (from, to, cookieless) => {
+    start({ trackingConsent: from })
+    setTrackingConsent(to)
+    await settle()
+
+    expect(views().map(e => e.cookieless)).toEqual(cookieless)
+  })
+})
+
+// The script that sets the title can still be on its way.
+describe('the first page view waits a second for its title, five at most', () => {
+  it.each<[string, DocumentReadyState, boolean, number | null, number]>([
+    ['on a page that has loaded', 'complete', true, null, 1000],
+    ['while only images load', 'interactive', true, null, 1000],
+    ['from DOMContentLoaded on, while the HTML loads', 'loading', false, 300, 1300],
+    ['from DOMContentLoaded on, while scripts load', 'interactive', false, 3000, 4000],
+    ['less when DOMContentLoaded comes late', 'interactive', false, 4500, 5000],
+    ['without DOMContentLoaded when that never comes', 'loading', false, null, 5000],
+  ])('%s', async (_name, readyState, isContentLoaded, loadsAfter, sentAfter) => {
+    const started = Date.now()
+    setLoading(readyState, isContentLoaded)
+    // Read when the view is sent, so it says when that was.
+    vi.spyOn(document, 'title', 'get').mockImplementation(() => `${Date.now() - started} ms`)
+    start()
+    if (loadsAfter !== null) {
+      setTimeout(finishLoading, loadsAfter)
+    }
+    await settle()
+
+    expect(pages()).toEqual([`/ ${sentAfter} ms`])
+  })
+
+  it('and leaves nothing behind that cuts the next wait short', async () => {
+    setLoading('loading', false)
+    start()
+    track('page_view')
+    setLoading('complete', true)
+    finishLoading()
+    await vi.advanceTimersByTimeAsync(800)
+    history.pushState(null, '', '/about')
+    setTitleLater('About')
+    await settle()
+
+    expect(pages()).toEqual(['/ Home', '/about About'])
+  })
+})
+
+describe('a page that loads in the background, in a tab behind or before the visitor asks for it', () => {
+  it.each([500, 60_000])('counts once when it is shown %d ms after init()', async ms => {
+    hideTab()
+    start()
+    await vi.advanceTimersByTimeAsync(ms)
+    setVisibility('visible')
+    await settle()
+    leavePage()
+
+    expect(pages()).toEqual(['/ Home'])
+  })
+
+  it('counts once when it is closed unseen', () => {
+    hideTab()
+    start()
+    leavePage()
+
+    expect(pages()).toEqual(['/ Home'])
   })
 })
 
@@ -261,6 +401,7 @@ describe('a page view that still waits for its title', () => {
   })
 
   it.each([
+    ['about to be left', startLeaving],
     ['closed', leavePage],
     ['hidden', hideTab],
   ])('goes with the page when it is %s', async (_name, leave) => {
@@ -281,7 +422,7 @@ describe('a page view that still waits for its title', () => {
     leavePage()
 
     expect(sent.map(s => s.by)).toEqual(['beacon'])
-    expect(events().map(e => e.kind)).toEqual(['page_view', 'viewed', 'page_view'])
+    expect(inOrder().map(e => e.kind)).toEqual(['page_view', 'viewed', 'page_view'])
   })
 
   it.each<[string, () => void]>([
@@ -339,9 +480,12 @@ describe('a page view that still waits for its title', () => {
 })
 
 // It ends 30 minutes after the last activity.
-describe('a session that would end between a move and its page view', () => {
+describe('a session that would end while a page view waits', () => {
+  const HALF_A_SECOND_BEFORE = 30 * 60_000 - 500
+
   const moveHalfASecondBefore = async () => {
-    await vi.advanceTimersByTimeAsync(30 * 60_000 - 500)
+    await vi.advanceTimersByTimeAsync(1000) // until the first page view, the last activity so far
+    await vi.advanceTimersByTimeAsync(HALF_A_SECOND_BEFORE)
     link('/about', 'About')
     await settle()
   }
@@ -351,6 +495,19 @@ describe('a session that would end between a move and its page view', () => {
     await moveHalfASecondBefore()
 
     expect(pages()).toEqual(['/ Home', '/about About'])
+    expect(views()[1].sessionId).toBe(views()[0].sessionId)
+  })
+
+  // Shared between subdomains, since the page load of a single tab starts a new session otherwise.
+  it('is kept alive by a page load', async () => {
+    start({ crossSubdomainTracking: true })
+    destroy()
+    await vi.advanceTimersByTimeAsync(HALF_A_SECOND_BEFORE)
+    start({ crossSubdomainTracking: true })
+    await settle()
+    setTrackingConsent('denied') // takes the cookie away again
+
+    expect(pages()).toEqual(['/ Home', '/ Home'])
     expect(views()[1].sessionId).toBe(views()[0].sessionId)
   })
 
@@ -365,7 +522,7 @@ describe('a session that would end between a move and its page view', () => {
   })
 })
 
-describe('tracking that starts sends a page view at once', () => {
+describe('tracking that starts sends a page view', () => {
   it('at init()', () => {
     start()
     leavePage()

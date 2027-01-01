@@ -3,7 +3,7 @@ import { log } from './logger.js'
 import { type PersistentStore, resolveStore } from './persistence.js'
 import { safely } from './safely.js'
 import type { GrantedGate } from './tracking-consent.js'
-import { isAutomationSuppressed, isStorageAvailable, makeStorageKey } from './utils.js'
+import { isAutomationSuppressed, makeStorageKey } from './utils.js'
 import { sendWaitingView } from './waiting-view.js'
 
 interface StoredState {
@@ -26,8 +26,6 @@ const DEFAULT_CONFIG = {
   storageKey: '',
 }
 
-const HEARTBEAT_INTERVAL_MS = 10_000
-
 // In cross-subdomain mode the session rides a cookie the browser attaches to every request, so
 // persisting lastActivityTime per event would rewrite it constantly. Only the persisted timestamp
 // lags; in-memory stays exact and session-id changes still persist immediately.
@@ -37,22 +35,14 @@ let config = { ...DEFAULT_CONFIG }
 
 let state: StoredState | null = null
 let store: PersistentStore | null = null
-// Tab registry stays on raw localStorage: tab liveness is origin-local bookkeeping and must never
-// ride a cookie (chatty writes on a header-bearing channel, and meaningless on other subdomains).
-let tabsStorage: Storage | null = null
-let tabsKey = ''
-let tabId = ''
-let lastHeartbeat = 0
 let lastPersistMs = 0
 let fallbackSessionId = ''
-let onPageHide: (() => void) | null = null
 // Retained at module scope because consent became runtime-mutable with setTrackingConsent(): gating
 // only at configure time would guard creation and leave every later write open.
-let sessionProjectId = ''
 let isGrantedFn: GrantedGate | null = null
 
 /**
- * Gates the *deliberate* device writes — rotate(), resetIdentity(), the tab registry. Not every
+ * Gates the *deliberate* device writes, such as those of rotate() and resetIdentity(). Not every
  * write: resolveSessionId()'s activity persist is ungated, safe only because its callers look at the
  * consent first. An absent gate reads as *withheld*, like everywhere else in the gate chain.
  * @see docs/design-notes/session.md#fail-closed
@@ -79,7 +69,6 @@ export const configureSession = (
   if (!store) {
     log.warn('Storage unavailable; session state will not persist.')
   }
-  sessionProjectId = projectId
   isGrantedFn = isGranted
   config.storageKey = makeStorageKey(projectId, 'session')
 
@@ -98,141 +87,12 @@ export const configureSession = (
     }
   }
 
-  armTabRegistry({ detectClosedTabs: true })
-}
-
-/**
- * Registers this tab in the origin-local liveness registry and attaches the pagehide reaper.
- * `detectClosedTabs` runs the "no live tabs survived → rotate" heuristic, which only makes sense at
- * init() — on a mid-page re-grant this tab is demonstrably alive, so running it would rotate a live
- * session.
- */
-const armTabRegistry = ({ detectClosedTabs }: { detectClosedTabs: boolean }): void => {
-  // Tab liveness is origin-local, so with a shared session an init on one subdomain with no live
-  // tabs there would rotate a session still active on a sibling. Idle/max timeout only in that mode.
-  if (store?.crossSubdomain) {
-    return
-  }
-
-  // A device write, so it needs full consent. setTrackingConsent() re-arms on a later grant.
-  if (!mayWriteToDevice()) {
-    return
-  }
-
-  // Already armed (a re-grant, or a redundant call) — the entry and listener stand.
-  if (tabId) {
-    return
-  }
-
-  tabsStorage = isStorageAvailable() ? localStorage : null
-  tabsKey = makeStorageKey(sessionProjectId, 'tabs')
-  tabId = Math.random().toString(36).slice(2)
-
-  // Per-tab timestamps in localStorage, pruned on init. If none survive, all tabs were closed →
-  // rotate. Self-heals from crashed tabs, since stale entries are pruned automatically.
-  if (tabsStorage) {
-    try {
-      let tabs: Record<string, number> = {}
-      try {
-        tabs = JSON.parse(tabsStorage.getItem(tabsKey) ?? '{}')
-      } catch {
-        // corrupted — start fresh
-      }
-
-      const now = Date.now()
-      const alive: Record<string, number> = {}
-      for (const [id, ts] of Object.entries(tabs)) {
-        if (typeof ts === 'number' && now - ts < config.idleTimeoutMs) {
-          alive[id] = ts
-        }
-      }
-
-      const allTabsWereClosed = Object.keys(alive).length === 0
-      alive[tabId] = now
-      lastHeartbeat = now
-      tabsStorage.setItem(tabsKey, JSON.stringify(alive))
-
-      if (detectClosedTabs && allTabsWereClosed) {
-        const existing = read()
-        if (existing) {
-          rotateSession()
-        }
-      }
-
-      onPageHide = () => {
-        try {
-          if (!tabsStorage) {
-            return
-          }
-          const current: Record<string, number> = JSON.parse(tabsStorage.getItem(tabsKey) ?? '{}')
-          delete current[tabId]
-          tabsStorage.setItem(tabsKey, JSON.stringify(current))
-        } catch {
-          // storage may be unavailable during unload
-        }
-      }
-      window.addEventListener('pagehide', onPageHide)
-    } catch (err) {
-      log.warn('Tab tracking initialization failed:', err)
-    }
-  }
-}
-
-/**
- * Detaches the pagehide reaper and forgets this tab's registry identity, so no later write path can
- * recreate an entry. `purge` removes the whole registry key (a privacy teardown wiping the device);
- * without it only this tab's own entry is dropped (an ordinary teardown — sibling tabs live on).
- */
-const releaseTabRegistry = ({ purge }: { purge: boolean }): boolean => {
-  if (onPageHide) {
-    window.removeEventListener('pagehide', onPageHide)
-    onPageHide = null
-  }
-  let released = true
+  // Up to 0.1.16 this was a list of the open tabs. Nothing reads it any more, and no opt-out would find it.
   try {
-    if (purge) {
-      // Derive the key rather than key off the handles: armTabRegistry() returns early whenever
-      // consent withholds it, which is exactly the state a purge runs in, so keying on those made
-      // the removal a silent no-op that reported success.
-      // @see docs/design-notes/session.md#registry-purge
-      const storage = tabsStorage ?? (isStorageAvailable() ? localStorage : null)
-      const key = tabsKey || (sessionProjectId ? makeStorageKey(sessionProjectId, 'tabs') : '')
-      if (storage && key) {
-        storage.removeItem(key)
-        released = storage.getItem(key) === null
-      }
-      // Unavailable storage leaves `released` true — a store that cannot be read cannot be verified
-      // either, and the registry holds timestamps, never identifiers.
-    } else if (tabsStorage && tabsKey && tabId) {
-      const tabs: Record<string, number> = JSON.parse(tabsStorage.getItem(tabsKey) ?? '{}')
-      delete tabs[tabId]
-      if (Object.keys(tabs).length === 0) {
-        tabsStorage.removeItem(tabsKey)
-      } else {
-        tabsStorage.setItem(tabsKey, JSON.stringify(tabs))
-      }
-    }
-  } catch (err) {
-    log.warn('Failed to update tab registry:', err)
-    released = false
+    localStorage.removeItem(makeStorageKey(projectId, 'tabs'))
+  } catch {
+    // no storage, no list
   }
-  tabsStorage = null
-  tabsKey = ''
-  tabId = ''
-  lastHeartbeat = 0
-  return released
-}
-
-/**
- * Re-arms the tab registry after consent is granted mid-page. Called by setTrackingConsent() —
- * without it the liveness heuristic stays dead for the rest of the page's life, and the README's
- * recommended consent-first flow (init() before the banner is answered) never arms it at all.
- */
-export const onConsentGranted = (): void => {
-  if (!config.storageKey) {
-    return
-  }
-  armTabRegistry({ detectClosedTabs: false })
 }
 
 const read = (): StoredState | null => {
@@ -273,20 +133,6 @@ const write = (s: StoredState): boolean => {
   const persisted = store.setItem(config.storageKey, JSON.stringify(s))
   if (persisted) {
     lastPersistMs = Date.now()
-  }
-  // Debounced heartbeat — only update if enough time has passed.
-  if (tabsStorage && tabId && tabsKey) {
-    try {
-      const now = Date.now()
-      if (now - lastHeartbeat > HEARTBEAT_INTERVAL_MS) {
-        const tabs: Record<string, number> = JSON.parse(tabsStorage.getItem(tabsKey) ?? '{}')
-        tabs[tabId] = now
-        tabsStorage.setItem(tabsKey, JSON.stringify(tabs))
-        lastHeartbeat = now
-      }
-    } catch (err) {
-      log.warn('Failed to update tab registry:', err)
-    }
   }
   return persisted
 }
@@ -360,7 +206,7 @@ export const resolveSessionId = (): string => {
   }
 }
 
-/** For a move, since its page view is sent a second later, when the session could have run out. */
+/** For a page view that waits for its title: by the time it's sent, the session could have run out. */
 export const keepSessionAlive = (): void => {
   if (mayWriteToDevice()) {
     resolveSessionId()
@@ -435,13 +281,6 @@ export const clearSession = (): boolean => {
     log.error('Failed to clear the session from storage — it may resurface on the next page load.')
     cleared = false
   }
-  // The whole registry key, not just this tab's entry — a device wipe, not a tab teardown. Left
-  // behind, it survived carrying the tabId → timestamp pair written under granted consent, with the
-  // reaper still attached to write again on the way out.
-  if (!releaseTabRegistry({ purge: true })) {
-    log.error('Failed to clear the tab registry from storage — it may resurface on the next page load.')
-    cleared = false
-  }
   state = null
   lastPersistMs = 0
   return cleared
@@ -450,13 +289,11 @@ export const clearSession = (): boolean => {
 export const destroySession = (): void => {
   // Teardown, not logout: the persisted session stays so a later init() resumes it. In
   // cross-subdomain mode removing it would end sessions site-wide from one page's teardown;
-  // reset() and clearSession() are the deliberate discards. Only this tab's registry entry goes.
-  releaseTabRegistry({ purge: false })
+  // reset() and clearSession() are the deliberate discards.
   state = null
   store = null
   lastPersistMs = 0
   fallbackSessionId = ''
-  sessionProjectId = ''
   isGrantedFn = null
   config = { ...DEFAULT_CONFIG }
 }

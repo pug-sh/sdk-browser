@@ -17,7 +17,6 @@ import { makeStorageKey } from './utils.js'
 
 const PROJECT_ID = 'test-project'
 const SESSION_KEY = makeStorageKey(PROJECT_ID, 'session')
-const TABS_KEY = makeStorageKey(PROJECT_ID, 'tabs')
 
 // jsdom's localStorage is incomplete — provide a working mock
 const createMockStorage = (): Storage => {
@@ -57,6 +56,23 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
+/** The next page in the same tab: the old one hears pagehide, and only what is stored reaches the new one. */
+const loadPage = () => {
+  window.dispatchEvent(new Event('pagehide'))
+  destroySession()
+  configureSession(PROJECT_ID, undefined, undefined, GRANTED)
+}
+
+/** Gives the session of an event that comes so many minutes from now. */
+const eventsOverTime = () => {
+  const start = Date.now()
+  const clock = vi.spyOn(Date, 'now')
+  return (minutes: number): string => {
+    clock.mockReturnValue(start + minutes * 60 * 1000)
+    return resolveSessionId()
+  }
+}
+
 describe('configureSession', () => {
   it('sets storage key', () => {
     const id = resolveSessionId()
@@ -80,11 +96,28 @@ describe('configureSession', () => {
 
   it('applies valid config', () => {
     destroySession()
-    configureSession(PROJECT_ID, { idleTimeoutMinutes: 5, maxSessionMinutes: 60 }, undefined, GRANTED)
-    const id1 = resolveSessionId()
-    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 6 * 60 * 1000)
-    const id2 = resolveSessionId()
-    expect(id2).not.toBe(id1)
+    configureSession(PROJECT_ID, { idleTimeoutMinutes: 5, maxSessionMinutes: 12 }, undefined, GRANTED)
+    const eventAt = eventsOverTime()
+
+    const first = eventAt(0)
+    const second = eventAt(6)
+    expect(second).not.toBe(first)
+
+    expect([eventAt(10), eventAt(14), eventAt(18)]).toEqual([second, second, second])
+    expect(eventAt(19)).not.toBe(second) // 13 minutes after it began, and one after its last event
+  })
+
+  it('does not throw where the browser blocks storage', () => {
+    destroySession()
+    Object.defineProperty(globalThis, 'localStorage', {
+      get: () => {
+        throw new DOMException('denied', 'SecurityError')
+      },
+      configurable: true,
+    })
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    expect(() => configureSession(PROJECT_ID, undefined, undefined, GRANTED)).not.toThrow()
+    expect(warn).toHaveBeenCalledTimes(1) // that the session will not persist, and nothing about the old list
   })
 })
 
@@ -135,11 +168,13 @@ describe('resolveSessionId', () => {
     expect(id2).not.toBe(id1)
   })
 
-  it('rotates session on max duration', () => {
-    const id1 = resolveSessionId()
-    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 25 * 60 * 60 * 1000)
-    const id2 = resolveSessionId()
-    expect(id2).not.toBe(id1)
+  it('rotates session on max duration, however active the visitor is', () => {
+    const eventAt = eventsOverTime()
+    const id = eventAt(0)
+    for (let minutes = 20; minutes <= 24 * 60; minutes += 20) {
+      expect(eventAt(minutes)).toBe(id)
+    }
+    expect(eventAt(24 * 60 + 1)).not.toBe(id)
   })
 
   it('preserves deviceId across session rotations', () => {
@@ -212,16 +247,12 @@ describe('currentSession', () => {
 })
 
 describe('setReplayTrigger', () => {
-  it('stays with the session through its later events, pages and tabs', () => {
+  it('stays with the session through its later events and pages', () => {
     resolveSessionId()
     setReplayTrigger(3)
     expect(currentSession()?.replayTrigger).toBe(3)
 
-    // Forgets all but what is stored, and keeps another tab open so the session goes on.
-    const tabs = mockStorage.getItem(TABS_KEY) ?? ''
-    destroySession()
-    mockStorage.setItem(TABS_KEY, tabs)
-    configureSession(PROJECT_ID, undefined, undefined, GRANTED)
+    loadPage()
     resolveSessionId()
     expect(currentSession()?.replayTrigger).toBe(3)
   })
@@ -422,22 +453,6 @@ describe('destroySession', () => {
     expect(mockStorage.getItem(SESSION_KEY)).not.toBeNull()
   })
 
-  it('only removes own tab entry from tabs map', () => {
-    resolveSessionId()
-    const tabs = JSON.parse(mockStorage.getItem(TABS_KEY)!)
-    tabs['other-tab'] = Date.now()
-    mockStorage.setItem(TABS_KEY, JSON.stringify(tabs))
-    destroySession()
-    const remaining = JSON.parse(mockStorage.getItem(TABS_KEY)!)
-    expect(remaining['other-tab']).toBeTruthy()
-  })
-
-  it('removes tabs key entirely when last tab', () => {
-    resolveSessionId()
-    destroySession()
-    expect(mockStorage.getItem(TABS_KEY)).toBeNull()
-  })
-
   it('allows re-initialization after destroy', () => {
     resolveSessionId()
     destroySession()
@@ -445,69 +460,32 @@ describe('destroySession', () => {
     const id = resolveSessionId()
     expect(id).toBeTruthy()
   })
-
-  it('handles storage errors gracefully', () => {
-    resolveSessionId()
-    vi.spyOn(mockStorage, 'removeItem').mockImplementation(() => {
-      throw new Error('SecurityError')
-    })
-    const spy = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    expect(() => destroySession()).not.toThrow()
-    spy.mockRestore()
-  })
 })
 
-describe('tab detection', () => {
-  it('rotates session when all tabs were closed', () => {
-    const id1 = resolveSessionId()
-    mockStorage.removeItem(TABS_KEY)
-    destroySession()
-    configureSession(PROJECT_ID, undefined, undefined, GRANTED)
-    const id2 = resolveSessionId()
-    expect(id2).not.toBe(id1)
-  })
-
-  it('does not rotate when another tab is alive', () => {
-    const id1 = resolveSessionId()
-    // Save session and inject another alive tab before re-init
-    const savedSession = mockStorage.getItem(SESSION_KEY)!
-    const tabs = JSON.parse(mockStorage.getItem(TABS_KEY)!)
-    tabs['other-tab'] = Date.now()
-    mockStorage.setItem(TABS_KEY, JSON.stringify(tabs))
-    destroySession()
-    mockStorage.setItem(SESSION_KEY, savedSession)
-    // Keep the other tab entry
-    mockStorage.setItem(TABS_KEY, JSON.stringify({ 'other-tab': Date.now() }))
-    configureSession(PROJECT_ID, undefined, undefined, GRANTED)
-    const id2 = resolveSessionId()
-    expect(id2).toBe(id1)
-  })
-
-  it('prunes stale tabs older than idle timeout', () => {
-    const now = Date.now()
-    mockStorage.setItem(
-      SESSION_KEY,
-      persisted(JSON.stringify({ sessionId: 'old-session', deviceId: 'dev-1', startTime: now, lastActivityTime: now })),
-    )
-    mockStorage.setItem(TABS_KEY, JSON.stringify({ 'stale-tab': now - 31 * 60 * 1000 }))
-    destroySession()
-    configureSession(PROJECT_ID, undefined, undefined, GRANTED)
+describe('page loads', () => {
+  // A lone tab hears pagehide between any two pages. Up to 0.1.16 that counted as "every tab was closed", so on a
+  // site without client-side routing each page view was a session of its own.
+  it('keeps the session over several page loads in one tab', () => {
     const id = resolveSessionId()
-    expect(id).not.toBe('old-session')
+    for (let page = 0; page < 3; page++) {
+      loadPage()
+      expect(resolveSessionId()).toBe(id)
+    }
   })
 
-  it('registers pagehide listener', () => {
-    const spy = vi.spyOn(window, 'addEventListener')
-    destroySession()
-    configureSession(PROJECT_ID, undefined, undefined, GRANTED)
-    expect(spy).toHaveBeenCalledWith('pagehide', expect.any(Function))
-  })
+  it('starts a new session on a page that loads 31 minutes after the last event, not 29', () => {
+    const minutes = (n: number) => n * 60 * 1000
+    const now = Date.now()
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
+    const id = resolveSessionId()
 
-  it('removes pagehide listener on destroy', () => {
-    const spy = vi.spyOn(window, 'removeEventListener')
-    resolveSessionId()
-    destroySession()
-    expect(spy).toHaveBeenCalledWith('pagehide', expect.any(Function))
+    clock.mockReturnValue(now + minutes(29))
+    loadPage()
+    expect(resolveSessionId()).toBe(id)
+
+    clock.mockReturnValue(now + minutes(29 + 31))
+    loadPage()
+    expect(resolveSessionId()).not.toBe(id)
   })
 })
 
@@ -562,36 +540,12 @@ describe('cross-subdomain sessions', () => {
     expect(JSON.parse(store.map.get(SESSION_KEY)!).sessionId).toBe(id)
   })
 
-  it('skips the tab registry when the store is cross-subdomain', () => {
+  it.each([true, false])('continues the session that is stored (crossSubdomain: %s)', crossSubdomain => {
     destroySession()
-    configureSession(PROJECT_ID, undefined, createFakeStore(true), GRANTED)
-    resolveSessionId()
-    expect(mockStorage.getItem(TABS_KEY)).toBeNull()
-  })
-
-  it('does not register a pagehide listener when the store is cross-subdomain', () => {
-    destroySession()
-    const spy = vi.spyOn(window, 'addEventListener')
-    configureSession(PROJECT_ID, undefined, createFakeStore(true), GRANTED)
-    expect(spy).not.toHaveBeenCalledWith('pagehide', expect.any(Function))
-  })
-
-  it('continues a session started on a sibling subdomain even with no local tabs', () => {
-    destroySession()
-    const store = createFakeStore(true)
-    seedSession(store, 'shared-session')
-    // No tabs registry entries exist for this origin — under origin-scoped rules this
-    // would rotate; with a cross-subdomain session it must not.
+    const store = createFakeStore(crossSubdomain)
+    seedSession(store, 'stored-session')
     configureSession(PROJECT_ID, undefined, store, GRANTED)
-    expect(resolveSessionId()).toBe('shared-session')
-  })
-
-  it('still rotates on all-tabs-closed when the provided store is origin-scoped', () => {
-    destroySession()
-    const store = createFakeStore(false)
-    seedSession(store, 'old-session')
-    configureSession(PROJECT_ID, undefined, store, GRANTED)
-    expect(resolveSessionId()).not.toBe('old-session')
+    expect(resolveSessionId()).toBe('stored-session')
   })
 
   // A store whose writes are counted, so we can assert how often the session is persisted.
@@ -748,7 +702,7 @@ describe('consent gate', () => {
   // The untyped-caller shape the arity pin cannot reach: tests are transpile-only and production is
   // typechecked, so only the runtime guard decides what an omitted gate means. It must fail loud at
   // the head — quietly withheld (`?? false`, the previous shape) never planted an identifier, but
-  // granted-mode installs silently lost the tab registry and rotate()/resetIdentity() persistence
+  // granted-mode installs silently lost what rotate() and resetIdentity() store
   // for the page's life, and before that the fail-open `?? true` armed everything with full
   // permission. A TypeError at configure time is the one answer that cannot be misread.
   it('throws at configure time on an omitted gate instead of failing quietly (untyped caller)', () => {
@@ -757,8 +711,8 @@ describe('consent gate', () => {
       TypeError,
     )
 
-    // The failed configure armed nothing: no registry write happened.
-    expect(mockStorage.getItem(TABS_KEY)).toBeNull()
+    // The failed configure wrote nothing.
+    expect(mockStorage.length).toBe(0)
   })
 
   it('still stamps a usable sessionId after the guard throws (fallback assigned above it)', () => {

@@ -27,7 +27,6 @@ import {
   clearSession,
   configureSession,
   destroySession,
-  onConsentGranted,
   resetIdentity,
   resolveSessionId,
   type SessionConfig,
@@ -161,9 +160,6 @@ export interface InitOptions {
    *   when the browser rejects it or it does not cover the current host).
    *
    * Cookie lifetime comes from the top-level `maxAgeDays`, which bounds every storage mode.
-   *
-   * With cross-subdomain sessions, the "rotate when all tabs closed" heuristic is disabled — sessions
-   * end by idle/max timeout only, since tab liveness is unknowable across subdomains.
    */
   readonly crossSubdomainTracking?: CrossSubdomainConfig | undefined
   /**
@@ -179,15 +175,12 @@ export interface InitOptions {
    * Lowering it applies to existing visitors too: a stored deadline is clamped to the current
    * window on the next write, so tightening retention reaches the population that matters.
    *
-   * Not covered: the outbound event queue and the tab-liveness registry, which stay on raw
-   * `localStorage`. Neither is a path identity survives a withdrawal on — the registry is cleared by
-   * every consent teardown, and the queue by every teardown that *reduces* consent (leaving
-   * `'granted'`, or landing on `'denied'`); it survives only a transition that does neither — a
-   * re-assert of an unchanged cookieless state (identity-free events by construction), or a
-   * `'denied'` → `'cookieless'` thaw, where the entry to `'denied'` already emptied it. `reset()`
-   * additionally sends-and-drops the queue but leaves the registry, which holds per-tab timestamps
-   * and no identifiers (and whose stale entries are pruned by their own idle timeout). A queue that
-   * cannot reach the network is bounded by `batch.maxQueueSize`, not by this deadline.
+   * Not covered: the outbound event queue, which stays on raw `localStorage`. Identity does not
+   * survive a withdrawal in it: every teardown that *reduces* consent clears it (leaving `'granted'`,
+   * or landing on `'denied'`). It survives only a transition that does neither: a re-assert of an
+   * unchanged cookieless state (identity-free events by construction), or a `'denied'` to
+   * `'cookieless'` thaw, where the entry to `'denied'` already emptied it. `reset()` sends and drops
+   * it. A queue that cannot reach the network is bounded by `batch.maxQueueSize`, not by this deadline.
    */
   readonly maxAgeDays?: number | undefined
   /**
@@ -607,10 +600,10 @@ const purgeQueuedEvents = ({ send }: { send: boolean }): PurgeResult => {
 }
 
 /**
- * Drops every persisted identifier: anonymous ID, external ID, session, and the tab registry —
- * including the shared cookie in cross-subdomain mode, so the purge propagates to sibling
- * subdomains. Returns false when any removal could not be confirmed, which in cross-subdomain
- * mode means an identity cookie survived on the registrable domain and will resurface.
+ * Drops every persisted identifier: anonymous ID, external ID and session, including the shared
+ * cookie in cross-subdomain mode, so the purge propagates to sibling subdomains. Returns false when
+ * any removal could not be confirmed, which in cross-subdomain mode means an identity cookie
+ * survived on the registrable domain and will resurface.
  *
  * Idempotent in end state but not side-effect-free: it issues removals (cookie deletions when
  * cross-subdomain) and may log an error on an unconfirmed removal even when nothing was stored.
@@ -642,8 +635,8 @@ const purgePersistedIdentity = ({ dropQueue }: { dropQueue: boolean }): boolean 
  * covering the third state: 'cookieless' keeps events flowing with a server-derived,
  * daily-rotating anonymous identity and writes no identifiers to the device.
  *
- * Leaving 'granted' purges persisted identity (profile + session + tab registry, including the
- * cross-subdomain cookie) — no identifier may linger for a user who withdrew consent.
+ * Leaving 'granted' purges persisted identity (profile + session, including the cross-subdomain
+ * cookie): no identifier may linger for a user who withdrew consent.
  * Granting later mints a fresh identity lazily on the next event; pre-consent events
  * stay permanently anonymous (no retroactive linking).
  *
@@ -652,9 +645,7 @@ const purgePersistedIdentity = ({ dropQueue }: { dropQueue: boolean }): boolean 
  * identifier that could not be removed. After `init()` a valid state is always applied in memory, so
  * `false` means "applied, not fully durable" rather than "ignored" — only the pre-`init()` case and
  * an `excludeAutomatedBrowsers` bail are genuinely ignored, the first of which a banner racing
- * initialization is most likely to hit. A failed
- * tab-registry re-arm on entering `'granted'` warns without failing the call: it is neither
- * identity nor durability, and a later grant or `init()` re-arms it.
+ * initialization is most likely to hit.
  */
 export const setTrackingConsent = (consent: TrackingConsent): boolean => {
   if (!state) {
@@ -671,18 +662,8 @@ export const setTrackingConsent = (consent: TrackingConsent): boolean => {
   const resolved = state.trackingConsent.getConsent()
   // Consent side effects run before apply(), matching init(). The order is defense in depth: the
   // drop predicate below never purges on a transition that arms a tracker, but if that invariant
-  // ever loosens, purging after apply() would destroy the newly-armed tracker's synchronous
-  // page_view — the first event of every mid-page cookieless session — unsent.
-  if (resolved === 'granted') {
-    // Re-arm the tab-liveness registry configureSession() skipped while consent withheld it.
-    // Without this the "all tabs closed → rotate" heuristic stays dead for the page's life — and
-    // under the README's consent-first flow it would never arm at all.
-    try {
-      onConsentGranted()
-    } catch (err) {
-      log.warn('Failed to re-arm tab tracking after consent was granted:', err)
-    }
-  } else {
+  // ever loosens, purging after apply() would destroy what a newly-armed tracker has queued, unsent.
+  if (resolved !== 'granted') {
     let discarded = true
     try {
       state.sessionReplay?.stop(true)

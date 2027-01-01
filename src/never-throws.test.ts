@@ -60,6 +60,7 @@ describe('no public function throws, whatever the page passes', () => {
   })
 
   afterEach(async () => {
+    window.dispatchEvent(new Event('beforeunload'))
     window.dispatchEvent(new Event('pagehide'))
     await vi.runAllTimersAsync()
     sdk.destroy()
