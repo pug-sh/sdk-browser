@@ -88,6 +88,26 @@ wrap('purchase', { productId: 'sku_123', amount: 49, currency: 'USD' })
 // @ts-expect-error — amount is typed number, through the wrapper too
 wrap('purchase', { amount: '49' })
 
+// ── $passive takes true or false, on every event ─────────────────────────────────────────────────
+// The SDK drops any other value, with a warning in a console that nobody may see.
+
+declare const isAutomatic: boolean
+
+track('sync_done', { $passive: true })
+track('sync_done', { $passive: isAutomatic, items: 3 })
+track('payment_failed', { $passive: false, amount: 49 })
+wrap('sync_done', { $passive: true })
+wrap('payment_failed', { $passive: false })
+
+// @ts-expect-error $passive is a boolean on a custom event
+track('sync_done', { $passive: 'yes' })
+
+// @ts-expect-error and on a well-known one
+track('payment_failed', { $passive: 1 })
+
+// @ts-expect-error and through the wrapper
+wrap('sync_done', { $passive: 'yes' })
+
 // ── autoCapture is an allowlist, and `false` must stay unwritable ────────────────────────────────
 // `{ scroll: false }` reads as "everything except scroll" but enables nothing at all. The runtime
 // warning covers JS and CDN callers; these pin the compile-time half, which nothing else does —

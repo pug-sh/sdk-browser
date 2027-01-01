@@ -2,13 +2,13 @@ import { create, equals, fromJson, toBinary, toJson } from '@bufbuild/protobuf'
 import { DurationSchema, durationFromMs, timestampFromMs } from '@bufbuild/protobuf/wkt'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { EventSchema } from './gen/sdk/events/v1/events_pb.js'
-import { configureBeforeSend, type EventIdentity, toEvent } from './track.js'
+import { type BeforeSendFn, configureBeforeSend, type EventIdentity, toEvent } from './track.js'
 import { SDK_VERSION } from './version.js'
 
 const PROJECT_ID = 'test-project'
 const SESSION_ID = '01234567-0123-7123-8123-012345678901'
 const DISTINCT_ID = 'anon-01234567-0123-7123-8123-012345678901'
-const ID = { sessionId: SESSION_ID, distinctId: DISTINCT_ID }
+const ID: EventIdentity = { sessionId: () => SESSION_ID, distinctId: DISTINCT_ID }
 
 let warnSpy: ReturnType<typeof vi.spyOn>
 let errorSpy: ReturnType<typeof vi.spyOn>
@@ -486,10 +486,150 @@ describe('toEvent cookieless identity', () => {
   })
 
   it('builds a consented event exactly as before via the identity object', () => {
-    const event = toEvent(PROJECT_ID, 'click', { sessionId: 's-1', distinctId: 'anon-1' })
+    const event = toEvent(PROJECT_ID, 'click', { sessionId: () => 's-1', distinctId: 'anon-1' })
     expect(event?.cookieless).toBe(false)
     expect(event?.sessionId).toBe('s-1')
     expect(event?.distinctId).toBe('anon-1')
+  })
+})
+
+describe('property names that start with $', () => {
+  const warnings = () => warnSpy.mock.calls.map(([text]) => text)
+
+  afterEach(() => {
+    configureBeforeSend(undefined)
+  })
+
+  it.each<[string, string, EventIdentity]>([
+    ['a custom', 'sync_done', ID],
+    ['a well-known', 'purchase', ID],
+    ['a passive', 'payment_failed', ID],
+    ['a cookieless', 'sync_done', { cookieless: true }],
+  ])('sends $passive with the auto-properties of %s event', (_label, kind, identity) => {
+    for (const isPassive of [true, false]) {
+      const ev = toEvent(PROJECT_ID, kind, identity, { $passive: isPassive, items: 3 })
+      expect(ev!.autoProperties.$passive?.value).toEqual({ case: 'boolValue', value: isPassive })
+      expect(Object.keys(ev!.customProperties)).toEqual(['items'])
+    }
+    expect(warnSpy).not.toHaveBeenCalled()
+  })
+
+  // The server knows the passive kinds, and goes by its own list.
+  it.each(['sync_done', 'payment_failed'])('sends no $passive that nobody has set, as on %s', kind => {
+    const ev = toEvent(PROJECT_ID, kind, ID, { amount: 5 })
+    expect(Object.keys(ev!.autoProperties)).not.toContain('$passive')
+  })
+
+  it.each([
+    ['string', 'true'],
+    ['number', 1],
+    ['number', Number.NaN],
+    ['object', {}],
+    ['function', () => true],
+  ])('drops a $passive that is a %s, and keeps the event', (type, value) => {
+    const ev = toEvent(PROJECT_ID, 'sync_done', ID, { $passive: value, items: 3 })
+    expect(Object.keys(ev!.autoProperties)).not.toContain('$passive')
+    expect(Object.keys(ev!.customProperties)).toEqual(['items'])
+    expect(warnings()).toEqual([
+      `[Pug SDK] Property "$passive" on event "sync_done" was dropped: expected true or false, got ${type}`,
+    ])
+  })
+
+  it('drops every other name, and keeps the event', () => {
+    const ev = toEvent(PROJECT_ID, 'sync_done', ID, { $plan: 'pro', $: 1, plan: 'pro', us$: 5 })
+    expect(Object.keys(ev!.customProperties)).toEqual(['plan', 'us$'])
+    expect(Object.keys(ev!.autoProperties)).not.toContain('$plan')
+    expect(warnings()).toEqual([
+      `[Pug SDK] Property "$plan" on event "sync_done" was dropped: keys starting with '$' are reserved`,
+      `[Pug SDK] Property "$" on event "sync_done" was dropped: keys starting with '$' are reserved`,
+    ])
+  })
+
+  it.each([null, undefined])('says nothing about one that is %s', nothing => {
+    const ev = toEvent(PROJECT_ID, 'sync_done', ID, { $passive: nothing, $plan: nothing })
+    expect(Object.keys(ev!.autoProperties)).not.toContain('$passive')
+    expect(ev!.customProperties).toEqual({})
+    expect(warnSpy).not.toHaveBeenCalled()
+  })
+
+  it.each<[string, Record<string, unknown>, BeforeSendFn, boolean | undefined]>([
+    ['sets it', {}, e => void (e.customProperties.$passive = true), true],
+    ['changes it', { $passive: true }, e => void (e.customProperties.$passive = false), false],
+    ['takes it away', { $passive: true }, e => void delete e.customProperties.$passive, undefined],
+    // Its type has no room for a boolean there, but plain JavaScript can, and the server takes it from there first.
+    [
+      'sets it where it is sent',
+      { $passive: false },
+      e => void Object.assign(e.autoProperties, { $passive: true }),
+      true,
+    ],
+  ])('sends the $passive of a `beforeSend` that %s', (_label, props, hook, expected) => {
+    configureBeforeSend(hook)
+    const ev = toEvent(PROJECT_ID, 'sync_done', ID, props)
+    expect(ev!.autoProperties.$passive?.value.value).toBe(expected)
+    expect(ev!.customProperties).toEqual({})
+  })
+
+  it('goes by where `beforeSend` puts any other name', () => {
+    configureBeforeSend(e => {
+      e.autoProperties.$plan = 'pro'
+      e.customProperties.$seats = 5
+    })
+    const ev = toEvent(PROJECT_ID, 'sync_done', ID)
+    expect(ev!.autoProperties.$plan?.value.value).toBe('pro')
+    expect(ev!.customProperties).toEqual({})
+    expect(warnings()).toEqual([expect.stringContaining('"$seats"')])
+  })
+
+  it('does not change the objects it is given', () => {
+    const given = Object.freeze({ $passive: true, $plan: 'pro', items: 3 })
+    configureBeforeSend(e => ({ ...e, customProperties: given }))
+    const ev = toEvent(PROJECT_ID, 'sync_done', ID, given)
+    expect(ev!.autoProperties.$passive?.value.value).toBe(true)
+    expect(Object.keys(ev!.customProperties)).toEqual(['items'])
+  })
+})
+
+describe('the session of an event', () => {
+  const sessionId = vi.fn((_isPassive: boolean, _eventId: string) => SESSION_ID)
+  const identity = { sessionId, distinctId: DISTINCT_ID }
+  const asked = () => sessionId.mock.calls.map(([isPassive]) => isPassive)
+
+  beforeEach(() => {
+    sessionId.mockClear()
+  })
+
+  afterEach(() => {
+    configureBeforeSend(undefined)
+  })
+
+  it.each<[string, Record<string, unknown>, boolean]>([
+    ['sync_done', {}, false],
+    ['sync_done', { $passive: true }, true],
+    ['sync_done', { $passive: 'true' }, false],
+    ['payment_failed', {}, true],
+    ['payment_failed', { $passive: false }, false],
+    ['payment_failed', { $passive: 0 }, true],
+  ])('is asked for once, as of a passive event or not: %s with %j', (kind, props, isPassive) => {
+    const ev = toEvent(PROJECT_ID, kind, identity, props)
+    expect(sessionId).toHaveBeenCalledExactlyOnceWith(isPassive, ev!.eventId)
+    expect(ev!.sessionId).toBe(SESSION_ID)
+  })
+
+  it('goes by what `beforeSend` makes of the event', () => {
+    configureBeforeSend(e => void (e.customProperties.$passive = e.kind === 'sync_done'))
+    toEvent(PROJECT_ID, 'sync_done', identity, { $passive: false })
+    toEvent(PROJECT_ID, 'payment_failed', identity)
+    expect(asked()).toEqual([true, false])
+  })
+
+  // The visitor is there, whether the event is sent or not.
+  it('is asked for when `beforeSend` drops the event too', () => {
+    configureBeforeSend(() => null)
+    expect(toEvent(PROJECT_ID, 'sync_done', identity)).toBeNull()
+    expect(toEvent(PROJECT_ID, 'sync_done', identity, { $passive: true })).toBeNull()
+    expect(toEvent(PROJECT_ID, 'payment_failed', identity)).toBeNull()
+    expect(asked()).toEqual([false, true, true])
   })
 })
 

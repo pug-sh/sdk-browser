@@ -49,11 +49,17 @@ const narrowing: BeforeSendFn = event => {
   return event
 }
 
+// Whether an event is passive stands among the caller's properties, where the hook can change it.
+const marking: BeforeSendFn = event => {
+  event.customProperties.$passive = event.kind === 'sync_done'
+}
+
 void masking
 void removing
 void inPlace
 void dropping
 void narrowing
+void marking
 
 // ── Replacing a bag must not compile ─────────────────────────────────────────────────────────────
 // A hook that swapped a bag and returned nothing had its redaction silently discarded and the raw

@@ -73,7 +73,10 @@ describe('no public function throws, whatever the page passes', () => {
 
   it.each(functions)('%s()', async (_name, fn) => {
     for (const isRunning of [false, true]) {
-      for (const args of [[], ...ODD.flatMap(odd => [[odd], ['x', odd], ['x', { v: odd }], ['x', {}, odd]])]) {
+      for (const args of [
+        [],
+        ...ODD.flatMap(odd => [[odd], ['x', odd], ['x', { v: odd }], ['x', { $passive: odd }], ['x', {}, odd]]),
+      ]) {
         sdk.destroy()
         if (isRunning) {
           start()

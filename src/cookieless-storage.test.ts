@@ -568,6 +568,70 @@ describe('sessions over page loads', () => {
   })
 })
 
+describe('sessions and passive events', () => {
+  const sent = () =>
+    [...beacon.mock.calls, ...sendBatch.mock.calls].flatMap(
+      call => (call as unknown as [{ kind: string; sessionId: string; distinctId: string; eventId: string }[]])[0],
+    )
+
+  // Somebody comes at 10:00, gets messages at 10:25 and 10:50, and is back at 11:10.
+  it('counts two visits, where the messages in between would make it one', async () => {
+    vi.useFakeTimers()
+    init('proj-passive', { apiKey: 'k', trackingConsent: 'granted', autoCapture: false })
+    track('opened')
+    for (const [minutes, kind] of [
+      [25, 'chat_message_received'],
+      [25, 'chat_message_received'],
+      [20, 'opened'],
+    ] as const) {
+      await vi.advanceTimersByTimeAsync(minutes * 60_000)
+      track(kind)
+    }
+    await vi.advanceTimersByTimeAsync(10_000)
+
+    const [first, during, between, second] = sent()
+    expect(during.sessionId).toBe(first.sessionId)
+    expect(between.sessionId).toBe(between.eventId)
+    expect(second.sessionId).not.toBe(first.sessionId)
+  })
+
+  it('leaves an event with the visitor who signs out in its `beforeSend`', async () => {
+    vi.useFakeTimers()
+    init('proj-sign-out', {
+      apiKey: 'k',
+      trackingConsent: 'granted',
+      autoCapture: false,
+      beforeSend: ({ kind }) => {
+        if (kind === 'signed_out') {
+          reset()
+        }
+      },
+    })
+    track('opened')
+    track('signed_out')
+    track('opened')
+    await vi.advanceTimersByTimeAsync(10_000)
+
+    const [first, out, next] = sent()
+    expect(out).toMatchObject({ kind: 'signed_out', sessionId: first.sessionId, distinctId: first.distinctId })
+    expect(next.sessionId).not.toBe(first.sessionId)
+    expect(next.distinctId).not.toBe(first.distinctId)
+  })
+
+  it('stores no session for an event whose `beforeSend` withdraws the consent', () => {
+    const p = 'proj-hook-opts-out'
+    init(p, {
+      apiKey: 'k',
+      trackingConsent: 'granted',
+      autoCapture: false,
+      beforeSend: () => void optOutTracking(),
+    })
+    track('opted_out')
+
+    expect(localStorage.getItem(makeStorageKey(p, 'session'))).toBeNull()
+  })
+})
+
 describe('consent granted twice', () => {
   // The mirror of "keeps the cookieless queue across a consent re-assert that changes nothing".
   // That case pinned the cookieless half; the granted half lived only in its comment, and a

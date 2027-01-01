@@ -112,7 +112,7 @@ describe('wire round-trip (validate deps stripped)', () => {
   })
 
   it('toEvent() emits both identity fields for a consented event', () => {
-    const event = toEvent('proj-wire', 'page_view', { sessionId: 'sess-1', distinctId: 'anon-1' })
+    const event = toEvent('proj-wire', 'page_view', { sessionId: () => 'sess-1', distinctId: 'anon-1' })
     const back = fromBinary(EventSchema, toBinary(EventSchema, event as Event))
     expect(back.cookieless).toBe(false)
     expect(identityFieldsOnWire(back)).toEqual(['distinctId', 'sessionId'])

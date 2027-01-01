@@ -19,13 +19,13 @@
  */
 import type { EventIdentity } from './track.js'
 
-const sessionId = 's'
+const sessionId = () => 's'
 const distinctId = 'd'
 const ids = { sessionId, distinctId }
 
 // ── The two legal shapes must compile ────────────────────────────────────────────────────────────
 const cookieless: EventIdentity = { cookieless: true }
-const identified: EventIdentity = { sessionId: 'sess', distinctId: 'anon-1' }
+const identified: EventIdentity = { sessionId, distinctId: 'anon-1' }
 const identifiedFromSpread: EventIdentity = { ...ids }
 void cookieless
 void identified
@@ -35,7 +35,7 @@ void identifiedFromSpread
 // All four compiled before the `?: never` fences were added; the JSDoc claimed otherwise.
 
 // @ts-expect-error cookieless events must not carry identity (object literal)
-const withIdsLiteral: EventIdentity = { cookieless: true, sessionId: 's', distinctId: 'd' }
+const withIdsLiteral: EventIdentity = { cookieless: true, sessionId: () => 's', distinctId: 'd' }
 
 // @ts-expect-error cookieless events must not carry identity (spread)
 const withIdsSpread: EventIdentity = { cookieless: true, ...ids }
@@ -60,7 +60,7 @@ void withIdsPrebuilt
 const missingBoth: EventIdentity = {}
 
 // @ts-expect-error a non-cookieless identity must supply distinctId too
-const missingDistinct: EventIdentity = { sessionId: 'sess' }
+const missingDistinct: EventIdentity = { sessionId }
 
 // @ts-expect-error a non-cookieless identity must supply sessionId too
 const missingSession: EventIdentity = { distinctId: 'anon-1' }
@@ -69,11 +69,19 @@ void missingBoth
 void missingDistinct
 void missingSession
 
+// ── The session id must wait for `beforeSend` ────────────────────────────────────────────────────
+// Asking for it begins a session or keeps one going, and the hook can still make the event a passive one.
+
+// @ts-expect-error the session id comes from a function that toEvent calls after the hook
+const settledTooEarly: EventIdentity = { sessionId: 'sess', distinctId: 'anon-1' }
+
+void settledTooEarly
+
 // ── `cookieless: false` must not be a way in ─────────────────────────────────────────────────────
 // toEvent branches on the *value* (`identity.cookieless === true`), but the type is what stops a
 // `false` from reaching it and being read as a consented event with no ids.
 
 // @ts-expect-error cookieless is `true` or absent — never false
-const explicitlyFalse: EventIdentity = { cookieless: false, sessionId: 's', distinctId: 'd' }
+const explicitlyFalse: EventIdentity = { cookieless: false, sessionId, distinctId }
 
 void explicitlyFalse

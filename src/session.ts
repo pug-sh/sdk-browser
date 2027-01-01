@@ -40,11 +40,14 @@ let fallbackSessionId = ''
 // Retained at module scope because consent became runtime-mutable with setTrackingConsent(): gating
 // only at configure time would guard creation and leave every later write open.
 let isGrantedFn: GrantedGate | null = null
+// How often a session has ended otherwise than by time: see deferSessionId().
+let timesEnded = 0
 
 /**
  * Gates the *deliberate* device writes, such as those of rotate() and resetIdentity(). Not every
  * write: resolveSessionId()'s activity persist is ungated, safe only because its callers look at the
- * consent first. An absent gate reads as *withheld*, like everywhere else in the gate chain.
+ * consent first, and deferSessionId() at whether it was withdrawn since. An absent gate reads as
+ * *withheld*, like everywhere else in the gate chain.
  * @see docs/design-notes/session.md#fail-closed
  */
 const mayWriteToDevice = (): boolean => isGrantedFn?.() ?? false
@@ -171,6 +174,7 @@ const rotateSession = (): void => {
 
 export const rotate = safely('rotate()', () => {
   sendWaitingView() // while the session it belongs to lasts
+  timesEnded++
   rotateSession()
 })
 
@@ -204,6 +208,32 @@ export const resolveSessionId = (): string => {
     log.warn('Failed to resolve session ID:', err)
     return state?.sessionId ?? fallbackSessionId
   }
+}
+
+/** Gives an event its session id. Only an event that isn't passive begins a session or keeps one going. */
+export type DeferredSessionId = (isPassive: boolean, eventId: string) => string
+
+/**
+ * For an event on its way to `beforeSend`, which has a say in whether it is passive. So this only looks at the session
+ * that is running, and the function it returns settles the rest. A passive event outside a session gets its own id.
+ * @see docs/design-notes/session.md#passive-events
+ */
+export const deferSessionId = (): DeferredSessionId => {
+  const stored = read()
+  if (stored) {
+    // Of the same session, this page can know later activity than a cookie that is not written each time, and a trigger
+    // that storage had no room for.
+    state =
+      stored.sessionId === state?.sessionId
+        ? { ...state, ...stored, lastActivityTime: Math.max(state.lastActivityTime, stored.lastActivityTime) }
+        : stored
+  }
+  const running = currentSession()?.sessionId
+  const before = timesEnded
+  return (isPassive, eventId) =>
+    // A reset() or a withdrawn consent in the hook: the event still belongs to the session before, and nothing may be
+    // stored for it any more.
+    isPassive || before !== timesEnded ? (running ?? eventId) : resolveSessionId()
 }
 
 /** For a page view that waits for its title: by the time it's sent, the session could have run out. */
@@ -246,6 +276,7 @@ export const setReplayTrigger = (replayTrigger: number): void => {
  * reported success while the previous user's ids were still on the device.
  */
 export const resetIdentity = (): boolean => {
+  timesEnded++
   const now = Date.now()
   const next: StoredState = { sessionId: uuidv7(), startTime: now, lastActivityTime: now, deviceId: uuidv7() }
   state = next
@@ -275,6 +306,7 @@ export const resetIdentity = (): boolean => {
 // starts a fresh one. In cross-subdomain mode this removes the shared cookie, so the opt-out
 // propagates to sibling subdomains. @see docs/design-notes/session.md
 export const clearSession = (): boolean => {
+  timesEnded++
   let cleared = true
   // Error level: in cross-subdomain mode a failed removal means the shared cookie survived.
   if (store && !store.removeItem(config.storageKey)) {
@@ -290,6 +322,7 @@ export const destroySession = (): void => {
   // Teardown, not logout: the persisted session stays so a later init() resumes it. In
   // cross-subdomain mode removing it would end sessions site-wide from one page's teardown;
   // reset() and clearSession() are the deliberate discards.
+  timesEnded++
   state = null
   store = null
   lastPersistMs = 0
