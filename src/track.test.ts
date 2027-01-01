@@ -428,7 +428,7 @@ describe('opts.timestamp', () => {
   })
 })
 
-// Only the SDK's own `Move` carries an ID and an address.
+// Only the SDK's own `Arrival` carries an ID and an address.
 it('takes no ID and no address from the options of a page', () => {
   const options = { immediate: false, eventId: 'mine', url: new URL('https://other.example.test/') }
   const ev = toEvent(PROJECT_ID, 'my_event', { sessionId: SESSION_ID, distinctId: DISTINCT_ID }, undefined, options)

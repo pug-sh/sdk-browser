@@ -643,8 +643,7 @@ export const setTrackingConsent = (consent: TrackingConsent): boolean => {
   const resolved = state.trackingConsent.getConsent()
   // Consent side effects run before apply(), matching init(). The order is defense in depth: the
   // drop predicate below never purges on a transition that arms a tracker, but if that invariant
-  // ever loosens, purging after apply() would destroy the newly-armed tracker's synchronous
-  // page_view — the first event of every mid-page cookieless session — unsent.
+  // ever loosens, purging after apply() would destroy what a newly-armed tracker has queued, unsent.
   if (resolved === 'granted') {
     // Re-arm the tab-liveness registry configureSession() skipped while consent withheld it.
     // Without this the "all tabs closed → rotate" heuristic stays dead for the page's life — and

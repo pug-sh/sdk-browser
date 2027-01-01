@@ -236,7 +236,14 @@ export const createBatchedTransport = (
    * that fails leaves the key on disk and the events really do retry, which is why `terminal` is
    * passed `consented.ok` rather than a literal true.
    */
-  const reportBeaconLoss = (consentedCount: number, cookielessCount: number, phase: string, terminal = false): void => {
+  const reportBeaconLoss = (
+    consentedCount: number,
+    cookielessCount: number,
+    phase: 'on page hide' | 'during reset' | 'during destroy()',
+    terminal = false,
+  ): void => {
+    // After a page hide the page can still be there, and its timer sends the events after all.
+    const lost = phase === 'on page hide' ? 'are lost if the page closes' : 'were dropped'
     if (consentedCount > 0) {
       if (terminal) {
         log.error(
@@ -250,13 +257,13 @@ export const createBatchedTransport = (
         )
       } else {
         log.error(
-          `sendBeacon failed ${phase}; ${consentedCount} events were dropped — the queue is memory-only, so it cannot be recovered.`,
+          `sendBeacon failed ${phase}; ${consentedCount} events ${lost}: the queue is memory-only, so it cannot be recovered.`,
         )
       }
     }
     if (cookielessCount > 0) {
       log.error(
-        `sendBeacon failed ${phase}; ${cookielessCount} cookieless events were dropped — the cookieless queue is memory-only and cannot be recovered.`,
+        `sendBeacon failed ${phase}; ${cookielessCount} cookieless events ${lost}: the cookieless queue is memory-only and cannot be recovered.`,
       )
     }
   }
@@ -447,6 +454,8 @@ export const createBatchedTransport = (
       // would die with the page while the report below promised they were queued.
       storage.sync()
       reportBeaconLoss(a.length, b.length, 'on page hide')
+      // The page can stay, after a download for instance, and no other event may come to send the queue.
+      scheduleFlush()
     }
   })
 
@@ -456,8 +465,24 @@ export const createBatchedTransport = (
     }
   })
 
+  /**
+   * Firefox stops the scripts of a closing tab, often in the middle of `pagehide`, and WebKit doesn't fire that event on a
+   * page that is still loading. While a batch is on its way, the rest waits for `pagehide`: it would stay queued here, and
+   * could leave again in another batch.
+   * @see docs/design-notes/batch.md#the-queue-leaves-in-beforeunload-already
+   */
+  const onBeforeUnload = () => {
+    if (state === 'idle') {
+      beaconFlush()
+    }
+  }
+
   document.addEventListener('visibilitychange', onVisibilityChange)
   window.addEventListener('pagehide', beaconFlush)
+  // Chromium has neither problem, and would wait for a busy page before it goes back, reloads or follows a typed address.
+  if (!navigator.userAgentData) {
+    window.addEventListener('beforeunload', onBeforeUnload)
+  }
 
   return {
     send: async (event: Event, options?: SendOptions) => {
@@ -558,6 +583,7 @@ export const createBatchedTransport = (
       cookielessStorage.dispose()
       document.removeEventListener('visibilitychange', onVisibilityChange)
       window.removeEventListener('pagehide', beaconFlush)
+      window.removeEventListener('beforeunload', onBeforeUnload)
 
       // An in-flight flush owns that queue's lock, so lock() returns [] and we beacon its *unlocked
       // tail* instead — never committing it, since committing under a held lock would splice that

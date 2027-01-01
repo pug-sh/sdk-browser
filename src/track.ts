@@ -296,10 +296,10 @@ export type EventIdentity =
   | { readonly cookieless?: never; readonly sessionId: string; readonly distinctId: string }
 
 /**
- * What a page view that waits for its title keeps of the move, and passes to `track()` as its options. A class, so that
- * no options of a page's own are taken for it.
+ * What a page view that waits for its title keeps of the moment when the visitor came, and passes to `track()` as its
+ * options. A class, so that no options of a page's own are taken for it.
  */
-export class Move implements TrackOptions {
+export class Arrival implements TrackOptions {
   readonly eventId = uuidv7()
   readonly timestamp = Date.now()
   readonly url = new URL(window.location.href)
@@ -312,8 +312,8 @@ export const toEvent = (
   props?: Record<string, unknown>,
   opts?: TrackOptions,
 ): Event | null => {
-  const move = opts instanceof Move ? opts : null
-  const { href, search } = move?.url ?? window.location
+  const arrival = opts instanceof Arrival ? opts : null
+  const { href, search } = arrival?.url ?? window.location
   // Built plain, hooked, then converted — so beforeSend sees values, not PropertyValue oneofs.
   const rawAutoProperties: Record<string, string> = {
     $projectId: projectId,
@@ -352,7 +352,7 @@ export const toEvent = (
   let event: Event
   try {
     event = create(EventSchema, {
-      eventId: move?.eventId ?? uuidv7(),
+      eventId: arrival?.eventId ?? uuidv7(),
       autoProperties,
       customProperties,
       kind,

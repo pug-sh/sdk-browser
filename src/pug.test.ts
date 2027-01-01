@@ -1130,8 +1130,8 @@ describe('cookieless mode', () => {
   })
 
   it('does not purge the queue on a transition that arms capture, so the transition page_view survives', async () => {
-    // The real page-view tracker fires its initial page_view synchronously inside setup, and the
-    // transport enqueues synchronously. Two eras of the same protection: originally the purge ran
+    // Stands in for a tracker that sends an event while it is set up, which the transport enqueues
+    // synchronously. Two eras of the same protection: originally the purge ran
     // on every non-granted resolve, so it had to run *before* apply() or it destroyed exactly that
     // event. The drop predicate now scopes the purge to consent reductions (leaving granted, or
     // landing on denied) — and no reduction arms a tracker, so on this transition the purge must
