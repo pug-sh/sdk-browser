@@ -112,7 +112,7 @@ cross-subdomain mode, and may log on an unconfirmed one.
 
 Auto-capture reconciles only **after** the consent effects, matching `init()`'s order. Defense in
 depth now, since no consent-reducing transition arms a tracker — but if the drop predicate ever
-loosens, purging after `apply()` would destroy the newly-armed tracker's synchronous `page_view`.
+loosens, purging after `apply()` would destroy what a newly-armed tracker has queued.
 
 ### <a id="dropqueue"></a>The `dropQueue` predicate
 

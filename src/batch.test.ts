@@ -42,6 +42,9 @@ const freshProject = () => `proj-${projectCounter++}`
 // bare `new Event('pagehide')` calls a shadowed identifier with no runtime value — it works only via
 // that erasure, and CodeQL reads it as invoking undefined. `window.Event` names the DOM constructor.
 const firePagehide = () => window.dispatchEvent(new window.Event('pagehide'))
+const fireBeforeUnload = () => window.dispatchEvent(new window.Event('beforeunload'))
+
+const kindsOf = (send: typeof beacon) => (send.mock.calls as [Event[]][]).map(([events]) => events.map(e => e.kind))
 
 beforeEach(() => {
   vi.useFakeTimers()
@@ -59,7 +62,10 @@ afterEach(() => {
 })
 
 describe('createBatchedTransport on a page being left', () => {
-  it('keeps what fails there from the page', () => {
+  it.each([
+    ['beforeunload', fireBeforeUnload],
+    ['pagehide', firePagehide],
+  ])('keeps what fails in %s from the page', (_name, leave) => {
     const onError = vi.fn()
     window.addEventListener('error', onError)
     const error = vi.spyOn(log, 'error').mockImplementation(() => {})
@@ -69,7 +75,7 @@ describe('createBatchedTransport on a page being left', () => {
     const t = createBatchedTransport(ENDPOINT, KEY, freshProject())
     void t.send(evt('a'))
     beacon.mockImplementationOnce(fail)
-    firePagehide()
+    leave()
     const visibility = vi.spyOn(document, 'visibilityState', 'get').mockImplementation(fail)
     document.dispatchEvent(new window.Event('visibilitychange'))
     window.removeEventListener('error', onError)
@@ -78,6 +84,86 @@ describe('createBatchedTransport on a page being left', () => {
     expect(error).toHaveBeenCalledTimes(2)
     visibility.mockRestore()
     error.mockRestore()
+  })
+
+  // Firefox stops the scripts of a closing tab in the middle of pagehide, so what waits for that event can be lost.
+  it('sends the queue in beforeunload already, and only once', async () => {
+    const t = createBatchedTransport(ENDPOINT, KEY, freshProject())
+    await t.send(evt('a'))
+    fireBeforeUnload()
+    expect(kindsOf(beacon)).toEqual([['a']])
+
+    firePagehide()
+    expect(kindsOf(beacon)).toEqual([['a']])
+  })
+
+  // Chromium loses nothing in pagehide. With a listener for beforeunload, it would keep the visitor of a busy page waiting.
+  it('sends nothing in beforeunload in Chromium', async () => {
+    Object.defineProperty(navigator, 'userAgentData', { configurable: true, value: {} })
+    const t = createBatchedTransport(ENDPOINT, KEY, freshProject())
+    Reflect.deleteProperty(navigator, 'userAgentData')
+    await t.send(evt('a'))
+    fireBeforeUnload()
+    expect(beacon).not.toHaveBeenCalled()
+
+    firePagehide()
+    expect(kindsOf(beacon)).toEqual([['a']])
+  })
+
+  it('goes on collecting when the page stays after all, as with a download', async () => {
+    sendBatch.mockResolvedValue(okResponse(1))
+    const t = createBatchedTransport(ENDPOINT, KEY, freshProject(), { maxWaitMs: 50 })
+    await t.send(evt('a'))
+    fireBeforeUnload()
+    await t.send(evt('b'))
+    await vi.advanceTimersByTimeAsync(50)
+
+    expect(kindsOf(beacon)).toEqual([['a']])
+    expect(kindsOf(sendBatch)).toEqual([['b']])
+  })
+
+  // The refused events are back in the queue, and no other event may come to send them.
+  it.each([
+    ['beforeunload', fireBeforeUnload],
+    ['pagehide', firePagehide],
+  ])('sends the queue later when the browser refuses it in %s and the page stays', async (_name, leave) => {
+    const warn = vi.spyOn(log, 'warn').mockImplementation(() => {})
+    beacon.mockReturnValue(false)
+    sendBatch.mockResolvedValue(okResponse(1))
+    const t = createBatchedTransport(ENDPOINT, KEY, freshProject(), { maxWaitMs: 50 })
+    await t.send(evt('a'))
+    leave()
+    expect(sendBatch).not.toHaveBeenCalled()
+
+    await vi.advanceTimersByTimeAsync(50)
+    expect(kindsOf(sendBatch)).toEqual([['a']])
+    warn.mockRestore()
+  })
+
+  // Beside a batch on its way, what leaves stays in the queue too. By pagehide that can have grown, and the same event
+  // in two different batches counts twice.
+  it('keeps the rest for pagehide while a batch is on its way', async () => {
+    sendBatch.mockReturnValue(new Promise(() => {}))
+    const t = createBatchedTransport(ENDPOINT, KEY, freshProject(), { maxSize: 1 })
+    await t.send(evt('a'))
+    await t.send(evt('b'))
+    fireBeforeUnload()
+    expect(beacon).not.toHaveBeenCalled()
+
+    firePagehide()
+    expect(kindsOf(beacon)).toEqual([['b']])
+  })
+
+  it('leaves no listener behind when it is destroyed', () => {
+    const spies = [window, document].map(on => [vi.spyOn(on, 'addEventListener'), vi.spyOn(on, 'removeEventListener')])
+    createBatchedTransport(ENDPOINT, KEY, freshProject()).destroy()
+    const calls = spies.map(pair => pair.map(spy => spy.mock.calls))
+    spies.flat().forEach(spy => spy.mockRestore())
+
+    for (const [added, removed] of calls) {
+      expect(added).not.toEqual([])
+      expect(removed).toEqual(added)
+    }
   })
 })
 
@@ -319,7 +405,7 @@ describe('cookieless queue routing', () => {
     t.destroy()
 
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('remain in the persisted queue'))
-    expect(error).toHaveBeenCalledWith(expect.stringContaining('cannot be recovered'))
+    expect(error).toHaveBeenCalledWith(expect.stringContaining('1 cookieless events were dropped'))
   })
 })
 
@@ -345,7 +431,7 @@ describe('cookieless loss reporting and flush fairness', () => {
     warnSpy.mockClear()
     firePagehide()
 
-    expect(errSpy).toHaveBeenCalledWith(expect.stringContaining('2 cookieless events'))
+    expect(errSpy).toHaveBeenCalledWith(expect.stringContaining('2 cookieless events are lost if the page closes'))
     // The consented queue contributed nothing, so nothing should claim to be recoverable.
     expect(warnSpy).not.toHaveBeenCalledWith(expect.stringContaining('remain in the persisted queue'))
     errSpy.mockRestore()

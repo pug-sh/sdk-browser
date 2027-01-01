@@ -206,7 +206,7 @@ export const resolveSessionId = (): string => {
   }
 }
 
-/** For a move, since its page view is sent a second later, when the session could have run out. */
+/** For a page view that waits for its title: by the time it's sent, the session could have run out. */
 export const keepSessionAlive = (): void => {
   if (mayWriteToDevice()) {
     resolveSessionId()

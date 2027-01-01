@@ -349,6 +349,11 @@ frame.
 
 ## Known limits
 
+- On each page a recording begins with an event, once the settings and the recorder have loaded: with the page's first
+  event if the session is in the project's share or was triggered before, and otherwise with the one that triggers it.
+  What happens until then is not in the recording, and that includes the click behind the trigger. The first event is
+  often the page view, which [waits for its title](page-view.md#the-first-page-waits-as-well): a second, or up to five
+  while the page loads.
 - Consent is withdrawn in one tab. Another that is open goes on recording until it is told as well.
 - What is inside a `<canvas>`, a cross-origin iframe or a closed shadow root is not recorded. A marker inside a
   closed shadow root does not cover what is slotted into it.
