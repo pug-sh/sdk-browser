@@ -12,8 +12,6 @@
   ],
   "project": ["src/**/*.ts", "scripts/**/*.mjs"],
   "ignore": ["src/gen/**"],
-  // `make check-proto-pin` runs from prepublishOnly.
-  "ignoreBinaries": ["make"],
   // knip doesn't resolve binaries invoked through `bun` (`bunx` and bare binaries resolve fine),
   // so it misses the `bun --bun biome` in package.json's scripts.
   "ignoreDependencies": ["@biomejs/biome"]

@@ -141,9 +141,7 @@ export const seekRegistrableDomain = (doc: CookieDocument): string => {
  * @see docs/design-notes/cookie.md#the-three-shapes-that-used-to-auto-discover
  */
 type CrossSubdomainIntent =
-  | { readonly kind: 'off' }
-  | { readonly kind: 'discover' }
-  | { readonly kind: 'pin'; readonly domain: string }
+  { readonly kind: 'off' } | { readonly kind: 'discover' } | { readonly kind: 'pin'; readonly domain: string }
 
 const resolveIntent = (config: CrossSubdomainConfig): CrossSubdomainIntent => {
   if (config === true) {
