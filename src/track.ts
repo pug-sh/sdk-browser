@@ -5,6 +5,8 @@ import { type PropertyValue, PropertyValueSchema } from './gen/common/v1/propert
 import { type Event, EventSchema } from './gen/sdk/events/v1/events_pb.js'
 import { log } from './logger.js'
 import { parseUserAgentData, parseUtmParams } from './parsers.js'
+import { PASSIVE_EVENTS } from './passive-events.generated.js'
+import type { DeferredSessionId } from './session.js'
 import { scrubUrl } from './utils.js'
 import { SDK_VERSION } from './version.js'
 import type { PropValue, TrackOptions, WellKnownEventName } from './well-known-events.js'
@@ -24,6 +26,7 @@ export type {
 export type BeforeSendEvent = {
   readonly kind: WellKnownEventName | (string & {})
   readonly autoProperties: Record<string, string>
+  /** What `track()` was given, `$passive` included. */
   readonly customProperties: Record<string, PropValue>
 }
 
@@ -265,17 +268,31 @@ const jsValueToPropertyValue = (v: unknown): PropertyValue | null => {
 
 const mapPropsViaHeuristic = (
   source: Record<string, unknown>,
-  customProperties: Record<string, PropertyValue>,
   kind: string,
-): void => {
+  isCustom: boolean,
+): Record<string, PropertyValue> => {
+  const mapped: Record<string, PropertyValue> = {}
   for (const [k, v] of Object.entries(source)) {
+    if (v === null || v === undefined) {
+      continue
+    }
+    // A server can refuse the whole event for such a name, so it goes without the property.
+    if (isCustom && k.startsWith('$')) {
+      log.warn(`Property "${k}" on event "${kind}" was dropped: keys starting with '$' are reserved`)
+      continue
+    }
+    if (k === '$passive' && typeof v !== 'boolean') {
+      log.warn(`Property "${k}" on event "${kind}" was dropped: expected true or false, got ${typeof v}`)
+      continue
+    }
     const pv = jsValueToPropertyValue(v)
     if (pv) {
-      customProperties[k] = pv
-    } else if (v !== null && v !== undefined) {
+      mapped[k] = pv
+    } else {
       log.warn(`Property "${k}" on event "${kind}" not representable (${typeof v}), skipping`)
     }
   }
+  return mapped
 }
 
 // Lives here, not in events/page_view.ts: `toEvent` gates $pageTitle on it, and core importing a
@@ -284,7 +301,8 @@ export const eventPageView = 'page_view' satisfies WellKnownEventName
 
 /**
  * A closed choice: either the server derives identity (cookieless — the flag and NO ids, which the
- * backend enforces at validation) or the caller supplies both ids.
+ * backend enforces at validation) or the caller supplies both ids. The session's comes from a function,
+ * called once `beforeSend` has run, because a passive event must not touch the session.
  *
  * The `?: never` members are what close it. Without them the arms share no property, so there is no
  * discriminant, and excess-property checking against a union accepts anything present in *any*
@@ -293,7 +311,7 @@ export const eventPageView = 'page_view' satisfies WellKnownEventName
  */
 export type EventIdentity =
   | { readonly cookieless: true; readonly sessionId?: never; readonly distinctId?: never }
-  | { readonly cookieless?: never; readonly sessionId: string; readonly distinctId: string }
+  | { readonly cookieless?: never; readonly sessionId: DeferredSessionId; readonly distinctId: string }
 
 /**
  * What a page view that waits for its title keeps of the moment when the visitor came, and passes to `track()` as its
@@ -338,30 +356,36 @@ export const toEvent = (
     ...parseUtmParams(scrubUrl(search)),
   }
 
-  const shaped = applyBeforeSend(kind, rawAutoProperties, { ...props } as Record<string, PropValue>)
+  const given = { ...props } as Record<string, PropValue>
+  const shaped = applyBeforeSend(kind, rawAutoProperties, given)
+
+  const { $passive: marked, ...custom } = shaped?.customProperties ?? given
+  const $passive = shaped?.autoProperties.$passive ?? marked
+  const isPassive = typeof $passive === 'boolean' ? $passive : PASSIVE_EVENTS.includes(kind)
+  const eventId = arrival?.eventId ?? uuidv7()
+  // Before the drop, since the visitor is there whether the event is sent or not.
+  //
+  // Value, not key presence: `'cookieless' in identity` was true for `{ cookieless: false }` and
+  // would have emitted `cookieless: true` for it. The type now forbids that shape, so this only
+  // keeps the runtime branch agreeing with the type rather than contradicting it silently.
+  const ids =
+    identity.cookieless === true
+      ? { cookieless: true }
+      : { sessionId: identity.sessionId(isPassive, eventId), distinctId: identity.distinctId }
 
   if (!shaped) {
     return null
   }
 
-  const autoProperties: Record<string, PropertyValue> = {}
-  mapPropsViaHeuristic(shaped.autoProperties, autoProperties, kind)
-  const customProperties: Record<string, PropertyValue> = {}
-  mapPropsViaHeuristic(shaped.customProperties, customProperties, kind)
-
   let event: Event
   try {
     event = create(EventSchema, {
-      eventId: arrival?.eventId ?? uuidv7(),
-      autoProperties,
-      customProperties,
+      eventId,
+      // The server takes $passive from here. Without it, it goes by the kind.
+      autoProperties: mapPropsViaHeuristic({ ...shaped.autoProperties, $passive }, kind, false),
+      customProperties: mapPropsViaHeuristic(custom, kind, true),
       kind,
-      // Value, not key presence: `'cookieless' in identity` was true for `{ cookieless: false }` and
-      // would have emitted `cookieless: true` for it. The type now forbids that shape, so this only
-      // keeps the runtime branch agreeing with the type rather than contradicting it silently.
-      ...(identity.cookieless === true
-        ? { cookieless: true }
-        : { sessionId: identity.sessionId, distinctId: identity.distinctId }),
+      ...ids,
       occurTime: opts?.timestamp && Number.isFinite(opts.timestamp) ? timestampFromMs(opts.timestamp) : timestampNow(),
     })
   } catch (err) {

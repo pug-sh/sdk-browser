@@ -11,6 +11,7 @@ import { currentSession, rotate } from './session.js'
 vi.hoisted(() => vi.useFakeTimers())
 
 let settings: object
+let settingsReads: number
 let isDown: boolean
 let isSlow: boolean
 const uploads: {
@@ -26,6 +27,7 @@ const events: { sessionId: string; distinctId: string }[] = []
 const fetchMock = vi.fn(async (input: string | Request, { body, keepalive = false }: RequestInit = {}) => {
   const url = typeof input === 'string' ? input : input.url
   if (url.includes('GetRecordingSettings')) {
+    settingsReads++
     return new Response(JSON.stringify(settings))
   }
   if (url.includes('UploadRecordingChunk')) {
@@ -80,6 +82,7 @@ const start = (options: Partial<Parameters<typeof init>[1]> = {}): void => {
 
 beforeEach(() => {
   settings = { enabled: true, share: 1, maskAllText: false }
+  settingsReads = 0
   isDown = false
   isSlow = false
   uploads.length = 0
@@ -360,6 +363,79 @@ describe('session replay, from init() to the network', () => {
     expect(uploads).toEqual([
       expect.objectContaining({ sessionId, trigger: RecordingTrigger.EVENT, text: expect.stringContaining('second') }),
     ])
+  })
+
+  describe('with passive events', () => {
+    it('reads no settings and records nothing while no session is running', async () => {
+      start()
+      track('payment_failed')
+      track('sync_done', { $passive: true })
+      await settle()
+      await changePage('later')
+      await advance(10_000)
+
+      expect(events).toHaveLength(2)
+      expect(settingsReads).toBe(0)
+      expect(uploads).toEqual([])
+    })
+
+    it('ends the recording 30 minutes after the last event that is not one', async () => {
+      const begin = Date.now()
+      start()
+      track('page_view')
+      await settle()
+      const minutes = [10, 20, 29, 31, 40]
+      for (const minute of minutes) {
+        await advance(begin + minute * 60_000 - Date.now())
+        track('chat_message_received')
+        document.body.dispatchEvent(new MouseEvent('mousemove', { bubbles: true })) // or the recording pauses
+        await advance(1000)
+        await changePage(`in minute ${minute}`)
+        await advance(10_000)
+      }
+      const session = events[0].sessionId
+      expect(minutes.map(minute => uploads.some(({ text }) => text.includes(`in minute ${minute}`)))).toEqual([
+        true,
+        true,
+        true,
+        false,
+        false,
+      ])
+      expect(settingsReads).toBe(1)
+
+      track('click')
+      await settle()
+      await advance(10_000)
+      const next = events[events.length - 1].sessionId
+      expect(next).not.toBe(session)
+      expect([...new Set(uploads.map(({ sessionId }) => sessionId))]).toEqual([session, next])
+      expect(settingsReads).toBe(2)
+    })
+
+    it('starts the recording that a project wants on one, even before the page view has its title', async () => {
+      settings = { enabled: true, share: 0, triggers: { eventNames: ['payment_failed'] }, maskAllText: false }
+      start({ autoCapture: { pageView: true } })
+      track('payment_failed')
+      await settle()
+      await advance(10_000)
+
+      const [failed, view] = events
+      expect(failed.sessionId).toBe(view.sessionId)
+      expect(uploads).toEqual([expect.objectContaining({ sessionId: view.sessionId, trigger: RecordingTrigger.EVENT })])
+    })
+
+    it('starts it on a page that has sent nothing else yet, in the session of the page before', async () => {
+      settings = { enabled: true, share: 0, triggers: { eventNames: ['payment_failed'] }, maskAllText: false }
+      start()
+      track('page_view')
+      await settle()
+      destroy()
+      start()
+      track('payment_failed')
+      await settle()
+
+      expect(uploads).toEqual([expect.objectContaining({ trigger: RecordingTrigger.EVENT })])
+    })
   })
 
   it('sends the last of it when the SDK is destroyed, and nothing after', async () => {

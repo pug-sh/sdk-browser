@@ -10,7 +10,7 @@
 # `make proto-latest` for the newest commit, set PROTO_COMMIT below, then
 # `make sync-protos && make protos` and review + commit the diff.
 PROTO_MODULE  := buf.build/pugsh/pug
-PROTO_COMMIT  := 5ec05eb05c7d452384aaea250eff8698
+PROTO_COMMIT  := e4c45004ffdd44b6b460d599095b743a
 
 # Re-vendor proto/ from the pinned BSR commit. `buf export` is a read-only download; --path is
 # an allowlist and buf pulls in transitive imports (buf/validate, google WKTs) automatically,
@@ -73,8 +73,9 @@ protos:
 	$(MAKE) typed-events
 
 # Rebuild the well-known-event artifacts from the generated schemas: the type-only
-# registry (src/well-known-events.generated.ts), the human reference
-# (WELL_KNOWN_EVENTS.md) and README.md's links to its sections. Web analog of
+# registry (src/well-known-events.generated.ts), the names of the passive events
+# (src/passive-events.generated.ts), the human reference (WELL_KNOWN_EVENTS.md) and
+# README.md's links to its sections. Web analog of
 # sdk-flutter's typed-track. The script introspects a throwaway compile of src/gen
 # rather than the .ts source, so nothing here touches the Buf Schema Registry.
 typed-events:
@@ -88,7 +89,7 @@ typed-events:
 # here while the real GitHub CI (which diffs all paths) fails. buf.gen.yaml's clean:true
 # means a stale src/gen would otherwise be silently overwritten with no drift reported.
 check-codegen: protos
-	@git diff --exit-code -- src/gen src/well-known-events.generated.ts WELL_KNOWN_EVENTS.md README.md \
+	@git diff --exit-code -- src/gen src/*.generated.ts WELL_KNOWN_EVENTS.md README.md \
 	  || { echo "codegen drift — run 'make protos' and commit"; exit 1; }
 
 build:

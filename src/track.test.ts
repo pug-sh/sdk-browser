@@ -2,12 +2,13 @@ import { create, equals, fromJson, toBinary, toJson } from '@bufbuild/protobuf'
 import { DurationSchema, durationFromMs, timestampFromMs } from '@bufbuild/protobuf/wkt'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { EventSchema } from './gen/sdk/events/v1/events_pb.js'
-import { configureBeforeSend, type EventIdentity, toEvent } from './track.js'
+import { type BeforeSendFn, configureBeforeSend, type EventIdentity, toEvent } from './track.js'
 import { SDK_VERSION } from './version.js'
 
 const PROJECT_ID = 'test-project'
 const SESSION_ID = '01234567-0123-7123-8123-012345678901'
 const DISTINCT_ID = 'anon-01234567-0123-7123-8123-012345678901'
+const ID: EventIdentity = { sessionId: () => SESSION_ID, distinctId: DISTINCT_ID }
 
 let warnSpy: ReturnType<typeof vi.spyOn>
 let errorSpy: ReturnType<typeof vi.spyOn>
@@ -27,16 +28,11 @@ afterEach(() => {
 // coalesces — see docs/ and the sdk-web bundle-size work).
 describe('well-known event names (runtime heuristic, no schema)', () => {
   it('serializes an integer on a well-known numeric field as intValue (schema no longer forces double)', () => {
-    const ev = toEvent(
-      PROJECT_ID,
-      'purchase',
-      { sessionId: SESSION_ID, distinctId: DISTINCT_ID },
-      {
-        productId: 'sku-1',
-        amount: 5,
-        currency: 'USD',
-      },
-    )
+    const ev = toEvent(PROJECT_ID, 'purchase', ID, {
+      productId: 'sku-1',
+      amount: 5,
+      currency: 'USD',
+    })
     expect(ev).not.toBeNull()
     // 5 is a safe integer → intValue. The backend reads Int64 and Float64 slots together.
     expect(ev!.customProperties.amount?.value.case).toBe('intValue')
@@ -46,27 +42,17 @@ describe('well-known event names (runtime heuristic, no schema)', () => {
   })
 
   it('serializes a fractional value on the same field as doubleValue', () => {
-    const ev = toEvent(
-      PROJECT_ID,
-      'purchase',
-      { sessionId: SESSION_ID, distinctId: DISTINCT_ID },
-      {
-        productId: 'sku-1',
-        amount: 5.5,
-        currency: 'USD',
-      },
-    )
+    const ev = toEvent(PROJECT_ID, 'purchase', ID, {
+      productId: 'sku-1',
+      amount: 5.5,
+      currency: 'USD',
+    })
     expect(ev!.customProperties.amount?.value.case).toBe('doubleValue')
     expect(ev!.customProperties.amount?.value.value).toBe(5.5)
   })
 
   it('includes an explicitly passed 0 and maps only the keys the caller provided', () => {
-    const ev = toEvent(
-      PROJECT_ID,
-      'scroll',
-      { sessionId: SESSION_ID, distinctId: DISTINCT_ID },
-      { percent: 0, scrollY: 250 },
-    )
+    const ev = toEvent(PROJECT_ID, 'scroll', ID, { percent: 0, scrollY: 250 })
     expect(ev).not.toBeNull()
     expect(ev!.customProperties.percent?.value.case).toBe('intValue')
     expect(ev!.customProperties.percent?.value.value).toBe(0n)
@@ -74,7 +60,7 @@ describe('well-known event names (runtime heuristic, no schema)', () => {
   })
 
   it('does not fabricate unset fields', () => {
-    const ev = toEvent(PROJECT_ID, 'click', { sessionId: SESSION_ID, distinctId: DISTINCT_ID }, { tag: 'button' })
+    const ev = toEvent(PROJECT_ID, 'click', ID, { tag: 'button' })
     expect(ev).not.toBeNull()
     expect(ev!.customProperties.tag?.value.case).toBe('stringValue')
     expect(ev!.customProperties.id).toBeUndefined()
@@ -84,16 +70,11 @@ describe('well-known event names (runtime heuristic, no schema)', () => {
   })
 
   it('builds the event even when a value would violate a server-side constraint (server is the authority)', () => {
-    const ev = toEvent(
-      PROJECT_ID,
-      'purchase',
-      { sessionId: SESSION_ID, distinctId: DISTINCT_ID },
-      {
-        productId: 'sku',
-        amount: -1, // would violate double.gt = 0 server-side
-        currency: 'USD',
-      },
-    )
+    const ev = toEvent(PROJECT_ID, 'purchase', ID, {
+      productId: 'sku',
+      amount: -1, // would violate double.gt = 0 server-side
+      currency: 'USD',
+    })
     expect(ev).not.toBeNull()
     expect(ev!.customProperties.amount?.value.case).toBe('intValue')
     expect(ev!.customProperties.amount?.value.value).toBe(-1n)
@@ -101,12 +82,11 @@ describe('well-known event names (runtime heuristic, no schema)', () => {
   })
 
   it('serializes a well-known Duration field as durationValue', () => {
-    const ev = toEvent(
-      PROJECT_ID,
-      'video_seeked',
-      { sessionId: SESSION_ID, distinctId: DISTINCT_ID },
-      { videoId: 'v1', fromPosition: { seconds: 12n, nanos: 500_000_000 }, toPosition: durationFromMs(90_000) },
-    )
+    const ev = toEvent(PROJECT_ID, 'video_seeked', ID, {
+      videoId: 'v1',
+      fromPosition: { seconds: 12n, nanos: 500_000_000 },
+      toPosition: durationFromMs(90_000),
+    })
     expect(ev!.customProperties.fromPosition?.value).toEqual({
       case: 'durationValue',
       value: create(DurationSchema, { seconds: 12n, nanos: 500_000_000 }),
@@ -118,29 +98,19 @@ describe('well-known event names (runtime heuristic, no schema)', () => {
   })
 
   it('serializes every provided prop — a well-known name gets no special-casing', () => {
-    const ev = toEvent(
-      PROJECT_ID,
-      'click',
-      { sessionId: SESSION_ID, distinctId: DISTINCT_ID },
-      { tag: 'button', extraNote: 'hello' },
-    )
+    const ev = toEvent(PROJECT_ID, 'click', ID, { tag: 'button', extraNote: 'hello' })
     expect(ev!.customProperties.tag?.value.case).toBe('stringValue')
     expect(ev!.customProperties.extraNote?.value.case).toBe('stringValue')
     expect(ev!.customProperties.extraNote?.value.value).toBe('hello')
   })
 
   it('warns per key on function/symbol values and silently drops undefined', () => {
-    const ev = toEvent(
-      PROJECT_ID,
-      'click',
-      { sessionId: SESSION_ID, distinctId: DISTINCT_ID },
-      {
-        tag: 'button',
-        cb: () => {},
-        sym: Symbol('x'),
-        gone: undefined,
-      },
-    )
+    const ev = toEvent(PROJECT_ID, 'click', ID, {
+      tag: 'button',
+      cb: () => {},
+      sym: Symbol('x'),
+      gone: undefined,
+    })
     expect(ev).not.toBeNull()
     expect(ev!.customProperties.tag?.value.case).toBe('stringValue')
     expect(ev!.customProperties.cb).toBeUndefined()
@@ -154,25 +124,19 @@ describe('well-known event names (runtime heuristic, no schema)', () => {
 
 describe('JS heuristic (custom events)', () => {
   it('maps bigint to intValue', () => {
-    const ev = toEvent(
-      PROJECT_ID,
-      'my_event',
-      { sessionId: SESSION_ID, distinctId: DISTINCT_ID },
-      { id: 9007199254740993n },
-    )
+    const ev = toEvent(PROJECT_ID, 'my_event', ID, { id: 9007199254740993n })
     expect(ev!.customProperties.id?.value.case).toBe('intValue')
     expect(ev!.customProperties.id?.value.value).toBe(9007199254740993n)
   })
 
   it('maps Date to timestampValue', () => {
     const d = new Date('2026-01-15T10:30:00.000Z')
-    const ev = toEvent(PROJECT_ID, 'my_event', { sessionId: SESSION_ID, distinctId: DISTINCT_ID }, { ts: d })
+    const ev = toEvent(PROJECT_ID, 'my_event', ID, { ts: d })
     expect(ev!.customProperties.ts?.value.case).toBe('timestampValue')
   })
 
   describe('Duration', () => {
-    const eventWith = (value: unknown) =>
-      toEvent(PROJECT_ID, 'my_event', { sessionId: SESSION_ID, distinctId: DISTINCT_ID }, { d: value as never })!
+    const eventWith = (value: unknown) => toEvent(PROJECT_ID, 'my_event', ID, { d: value as never })!
     const durationOf = (value: unknown) => eventWith(value).customProperties.d?.value
 
     it.each([
@@ -221,12 +185,7 @@ describe('JS heuristic (custom events)', () => {
         },
       ],
     ])('drops a Duration with %s, keeps the event, warns', (_, value) => {
-      const ev = toEvent(
-        PROJECT_ID,
-        'my_event',
-        { sessionId: SESSION_ID, distinctId: DISTINCT_ID },
-        { d: value as never, ok: 'kept' },
-      )
+      const ev = toEvent(PROJECT_ID, 'my_event', ID, { d: value as never, ok: 'kept' })
       expect(ev!.customProperties.d).toBeUndefined()
       expect(ev!.customProperties.ok).toBeDefined()
       expect(() => toBinary(EventSchema, ev!)).not.toThrow()
@@ -252,12 +211,7 @@ describe('JS heuristic (custom events)', () => {
   })
 
   it.each([NaN, Infinity, -Infinity])('drops non-finite number %p, keeps event, warns', n => {
-    const ev = toEvent(
-      PROJECT_ID,
-      'my_event',
-      { sessionId: SESSION_ID, distinctId: DISTINCT_ID },
-      { weird: n, ok: 'kept' },
-    )
+    const ev = toEvent(PROJECT_ID, 'my_event', ID, { weird: n, ok: 'kept' })
     expect(ev).not.toBeNull()
     expect(ev!.customProperties.weird).toBeUndefined()
     expect(ev!.customProperties.ok?.value.case).toBe('stringValue')
@@ -265,24 +219,14 @@ describe('JS heuristic (custom events)', () => {
   })
 
   it('drops Date(NaN) without dropping the event', () => {
-    const ev = toEvent(
-      PROJECT_ID,
-      'my_event',
-      { sessionId: SESSION_ID, distinctId: DISTINCT_ID },
-      { ts: new Date(NaN), ok: 'kept' },
-    )
+    const ev = toEvent(PROJECT_ID, 'my_event', ID, { ts: new Date(NaN), ok: 'kept' })
     expect(ev).not.toBeNull()
     expect(ev!.customProperties.ts).toBeUndefined()
     expect(ev!.customProperties.ok).toBeDefined()
   })
 
   it('JSON-stringifies a plain object as stringValue', () => {
-    const ev = toEvent(
-      PROJECT_ID,
-      'my_event',
-      { sessionId: SESSION_ID, distinctId: DISTINCT_ID },
-      { meta: { a: 1, b: 'x' } },
-    )
+    const ev = toEvent(PROJECT_ID, 'my_event', ID, { meta: { a: 1, b: 'x' } })
     expect(ev!.customProperties.meta?.value.case).toBe('stringValue')
     expect(ev!.customProperties.meta?.value.value).toBe('{"a":1,"b":"x"}')
   })
@@ -290,33 +234,23 @@ describe('JS heuristic (custom events)', () => {
   it('drops circular structures, keeps event', () => {
     const cyc: Record<string, unknown> = {}
     cyc.self = cyc
-    const ev = toEvent(PROJECT_ID, 'my_event', { sessionId: SESSION_ID, distinctId: DISTINCT_ID }, { cyc, ok: 'kept' })
+    const ev = toEvent(PROJECT_ID, 'my_event', ID, { cyc, ok: 'kept' })
     expect(ev).not.toBeNull()
     expect(ev!.customProperties.cyc).toBeUndefined()
     expect(ev!.customProperties.ok).toBeDefined()
   })
 
   it('drops object whose toJSON returns undefined', () => {
-    const ev = toEvent(
-      PROJECT_ID,
-      'my_event',
-      { sessionId: SESSION_ID, distinctId: DISTINCT_ID },
-      {
-        weird: { toJSON: () => undefined },
-        ok: 'kept',
-      },
-    )
+    const ev = toEvent(PROJECT_ID, 'my_event', ID, {
+      weird: { toJSON: () => undefined },
+      ok: 'kept',
+    })
     expect(ev!.customProperties.weird).toBeUndefined()
     expect(ev!.customProperties.ok).toBeDefined()
   })
 
   it('silently drops null and undefined (no warn)', () => {
-    const ev = toEvent(
-      PROJECT_ID,
-      'my_event',
-      { sessionId: SESSION_ID, distinctId: DISTINCT_ID },
-      { a: null, b: undefined, ok: 'kept' },
-    )
+    const ev = toEvent(PROJECT_ID, 'my_event', ID, { a: null, b: undefined, ok: 'kept' })
     expect(ev!.customProperties.a).toBeUndefined()
     expect(ev!.customProperties.b).toBeUndefined()
     expect(ev!.customProperties.ok).toBeDefined()
@@ -324,16 +258,11 @@ describe('JS heuristic (custom events)', () => {
   })
 
   it('drops function and symbol values with per-key warn, keeps event', () => {
-    const ev = toEvent(
-      PROJECT_ID,
-      'my_event',
-      { sessionId: SESSION_ID, distinctId: DISTINCT_ID },
-      {
-        fn: () => {},
-        sym: Symbol(),
-        ok: 'kept',
-      },
-    )
+    const ev = toEvent(PROJECT_ID, 'my_event', ID, {
+      fn: () => {},
+      sym: Symbol(),
+      ok: 'kept',
+    })
     expect(ev).not.toBeNull()
     expect(ev!.customProperties.fn).toBeUndefined()
     expect(ev!.customProperties.sym).toBeUndefined()
@@ -349,12 +278,7 @@ describe('JS heuristic (custom events)', () => {
   it('drops object containing bigint (JSON.stringify throws), keeps event', () => {
     // JSON.stringify({ id: 1n }) throws TypeError; jsValueToPropertyValue's catch returns null,
     // and the per-key warn fires at the call site.
-    const ev = toEvent(
-      PROJECT_ID,
-      'my_event',
-      { sessionId: SESSION_ID, distinctId: DISTINCT_ID },
-      { meta: { id: 1n }, ok: 'kept' },
-    )
+    const ev = toEvent(PROJECT_ID, 'my_event', ID, { meta: { id: 1n }, ok: 'kept' })
     expect(ev).not.toBeNull()
     expect(ev!.customProperties.meta).toBeUndefined()
     expect(ev!.customProperties.ok).toBeDefined()
@@ -365,7 +289,7 @@ describe('JS heuristic (custom events)', () => {
 describe('string truncation (UTF-8 bytes, not codepoints)', () => {
   it('truncates ASCII strings exceeding 1024 bytes', () => {
     const long = 'a'.repeat(2000)
-    const ev = toEvent(PROJECT_ID, 'my_event', { sessionId: SESSION_ID, distinctId: DISTINCT_ID }, { notes: long })
+    const ev = toEvent(PROJECT_ID, 'my_event', ID, { notes: long })
     const v = ev!.customProperties.notes?.value as { value: string }
     expect(v.value).toHaveLength(1024)
     expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('exceeds 1024 bytes, truncating'))
@@ -374,12 +298,7 @@ describe('string truncation (UTF-8 bytes, not codepoints)', () => {
   it('truncates emoji string at a UTF-8 sequence boundary (no broken surrogate)', () => {
     // '😀' is 4 UTF-8 bytes, 2 UTF-16 units. 257 × 4 = 1028 bytes, exceeds cap.
     // Truncation should produce 256 complete emoji = 1024 bytes.
-    const ev = toEvent(
-      PROJECT_ID,
-      'my_event',
-      { sessionId: SESSION_ID, distinctId: DISTINCT_ID },
-      { e: '😀'.repeat(257) },
-    )
+    const ev = toEvent(PROJECT_ID, 'my_event', ID, { e: '😀'.repeat(257) })
     const v = ev!.customProperties.e?.value as { value: string }
     expect(new TextEncoder().encode(v.value).byteLength).toBeLessThanOrEqual(1024)
     // Each emoji is exactly 2 UTF-16 units; if truncation split a surrogate pair, length would be odd.
@@ -388,7 +307,7 @@ describe('string truncation (UTF-8 bytes, not codepoints)', () => {
 
   it('does not truncate multi-byte strings under the cap', () => {
     const s = '€'.repeat(300) // 3 UTF-8 bytes each = 900 bytes
-    const ev = toEvent(PROJECT_ID, 'my_event', { sessionId: SESSION_ID, distinctId: DISTINCT_ID }, { e: s })
+    const ev = toEvent(PROJECT_ID, 'my_event', ID, { e: s })
     const v = ev!.customProperties.e?.value as { value: string }
     expect(v.value).toBe(s)
     expect(warnSpy).not.toHaveBeenCalled()
@@ -397,12 +316,7 @@ describe('string truncation (UTF-8 bytes, not codepoints)', () => {
   it('truncates schema-driven string fields too (not just custom)', () => {
     // search.query passes through scalarToPropertyValue → makeStringValue, so the well-known
     // path should also truncate (this was the C2 bug being fixed).
-    const ev = toEvent(
-      PROJECT_ID,
-      'search',
-      { sessionId: SESSION_ID, distinctId: DISTINCT_ID },
-      { query: 'a'.repeat(2000) },
-    )
+    const ev = toEvent(PROJECT_ID, 'search', ID, { query: 'a'.repeat(2000) })
     const v = ev!.customProperties.query?.value as { value: string }
     expect(v.value).toHaveLength(1024)
   })
@@ -410,7 +324,7 @@ describe('string truncation (UTF-8 bytes, not codepoints)', () => {
 
 describe('opts.timestamp', () => {
   it('uses opts.timestamp for occurTime when finite', () => {
-    const ev = toEvent(PROJECT_ID, 'my_event', { sessionId: SESSION_ID, distinctId: DISTINCT_ID }, undefined, {
+    const ev = toEvent(PROJECT_ID, 'my_event', ID, undefined, {
       timestamp: 1700000000000,
     })
     expect(Number(ev!.occurTime!.seconds)).toBe(1700000000)
@@ -418,7 +332,7 @@ describe('opts.timestamp', () => {
 
   it('falls back to current time when opts.timestamp is NaN', () => {
     const before = Date.now()
-    const ev = toEvent(PROJECT_ID, 'my_event', { sessionId: SESSION_ID, distinctId: DISTINCT_ID }, undefined, {
+    const ev = toEvent(PROJECT_ID, 'my_event', ID, undefined, {
       timestamp: NaN,
     })
     const after = Date.now()
@@ -431,25 +345,25 @@ describe('opts.timestamp', () => {
 // Only the SDK's own `Arrival` carries an ID and an address.
 it('takes no ID and no address from the options of a page', () => {
   const options = { immediate: false, eventId: 'mine', url: new URL('https://other.example.test/') }
-  const ev = toEvent(PROJECT_ID, 'my_event', { sessionId: SESSION_ID, distinctId: DISTINCT_ID }, undefined, options)
+  const ev = toEvent(PROJECT_ID, 'my_event', ID, undefined, options)
   expect(ev!.eventId).not.toBe('mine')
   expect(ev!.autoProperties.$url?.value.value).toBe(window.location.href)
 })
 
 describe('Event proto integrity', () => {
   it('generates a uuidv7 eventId', () => {
-    const ev = toEvent(PROJECT_ID, 'my_event', { sessionId: SESSION_ID, distinctId: DISTINCT_ID })
+    const ev = toEvent(PROJECT_ID, 'my_event', ID)
     expect(ev!.eventId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
   })
 
   it('generates a fresh eventId each call', () => {
-    const a = toEvent(PROJECT_ID, 'my_event', { sessionId: SESSION_ID, distinctId: DISTINCT_ID })
-    const b = toEvent(PROJECT_ID, 'my_event', { sessionId: SESSION_ID, distinctId: DISTINCT_ID })
+    const a = toEvent(PROJECT_ID, 'my_event', ID)
+    const b = toEvent(PROJECT_ID, 'my_event', ID)
     expect(a!.eventId).not.toBe(b!.eventId)
   })
 
   it('includes auto-properties with $-prefixed keys', () => {
-    const ev = toEvent(PROJECT_ID, 'my_event', { sessionId: SESSION_ID, distinctId: DISTINCT_ID })
+    const ev = toEvent(PROJECT_ID, 'my_event', ID)
     expect(ev!.autoProperties.$projectId.value.value).toBe(PROJECT_ID)
     expect(ev!.autoProperties.$sdkVersion).toBeTruthy()
   })
@@ -462,7 +376,7 @@ describe('Event proto integrity', () => {
     })
 
     it('sends $pageTitle on page_view', () => {
-      const ev = toEvent(PROJECT_ID, 'page_view', { sessionId: SESSION_ID, distinctId: DISTINCT_ID })
+      const ev = toEvent(PROJECT_ID, 'page_view', ID)
       expect(ev!.autoProperties.$pageTitle?.value.value).toBe('Invoice #4417 — Dana Okonkwo')
     })
 
@@ -470,14 +384,14 @@ describe('Event proto integrity', () => {
     it.each(['click', 'scroll', 'form_start', 'form_submit', 'rage_click', 'dead_click', 'my_event'])(
       'omits $pageTitle on %s',
       kind => {
-        const ev = toEvent(PROJECT_ID, kind, { sessionId: SESSION_ID, distinctId: DISTINCT_ID })
+        const ev = toEvent(PROJECT_ID, kind, ID)
         expect(ev!.autoProperties.$pageTitle).toBeUndefined()
       },
     )
 
     // The conditional spread must not swallow its siblings.
     it('still sends the other auto-properties on a non-page_view event', () => {
-      const ev = toEvent(PROJECT_ID, 'click', { sessionId: SESSION_ID, distinctId: DISTINCT_ID })
+      const ev = toEvent(PROJECT_ID, 'click', ID)
       expect(ev!.autoProperties.$projectId.value.value).toBe(PROJECT_ID)
       expect(ev!.autoProperties.$platform.value.value).toBe('web')
       expect(ev!.autoProperties.$sdkVersion).toBeTruthy()
@@ -499,7 +413,7 @@ describe('Event proto integrity', () => {
     })
 
     it('redacts sensitive params from $url', () => {
-      const ev = toEvent(PROJECT_ID, 'page_view', { sessionId: SESSION_ID, distinctId: DISTINCT_ID })
+      const ev = toEvent(PROJECT_ID, 'page_view', ID)
       const url = ev!.autoProperties.$url.value.value as string
       expect(url).toContain('token=redacted')
       expect(url).toContain('plan=pro')
@@ -510,7 +424,7 @@ describe('Event proto integrity', () => {
       // arriving from their own magic-link page hands over that token — and unlike $url nobody
       // ever sees it in an address bar to notice.
       vi.spyOn(document, 'referrer', 'get').mockReturnValue('https://mail.example.com/open?token=s3cr3t&id=9')
-      const ev = toEvent(PROJECT_ID, 'page_view', { sessionId: SESSION_ID, distinctId: DISTINCT_ID })
+      const ev = toEvent(PROJECT_ID, 'page_view', ID)
       const referrer = ev!.autoProperties.$referrer.value.value as string
       expect(referrer).toContain('token=redacted')
       expect(referrer).toContain('id=9')
@@ -519,7 +433,7 @@ describe('Event proto integrity', () => {
 
     it('redacts a token that a badly joined link leaves in a utm param', () => {
       window.history.replaceState({}, '', '/reset?utm_source=news&utm_campaign=spring?token=s3cr3t')
-      const ev = toEvent(PROJECT_ID, 'page_view', { sessionId: SESSION_ID, distinctId: DISTINCT_ID })
+      const ev = toEvent(PROJECT_ID, 'page_view', ID)
       expect(ev!.autoProperties.$utmSource.value.value).toBe('news')
       expect(ev!.autoProperties.$utmCampaign.value.value).toBe('spring?token=redacted')
     })
@@ -529,7 +443,7 @@ describe('Event proto integrity', () => {
       configureBeforeSend(e => {
         seen = e.autoProperties.$url
       })
-      toEvent(PROJECT_ID, 'page_view', { sessionId: SESSION_ID, distinctId: DISTINCT_ID })
+      toEvent(PROJECT_ID, 'page_view', ID)
       expect(seen).not.toContain('s3cr3t')
       expect(RESET_LINK).toContain('s3cr3t') // the raw link really did carry it
     })
@@ -538,14 +452,14 @@ describe('Event proto integrity', () => {
   // The backend promotes $platform into a dedicated events column and never derives it from the UA
   // header, so an omitted or non-"web" value silently empties every platform breakdown/filter.
   it('sets $platform to "web"', () => {
-    const ev = toEvent(PROJECT_ID, 'my_event', { sessionId: SESSION_ID, distinctId: DISTINCT_ID })
+    const ev = toEvent(PROJECT_ID, 'my_event', ID)
     expect(ev!.autoProperties.$platform.value.value).toBe('web')
   })
 
   it.each<[string, string, EventIdentity]>([
-    ['a custom', 'my_event', { sessionId: SESSION_ID, distinctId: DISTINCT_ID }],
-    ['a well-known', 'purchase', { sessionId: SESSION_ID, distinctId: DISTINCT_ID }],
-    ['an autocaptured', 'page_view', { sessionId: SESSION_ID, distinctId: DISTINCT_ID }],
+    ['a custom', 'my_event', ID],
+    ['a well-known', 'purchase', ID],
+    ['an autocaptured', 'page_view', ID],
     ['a cookieless', 'my_event', { cookieless: true }],
   ])('names the SDK and its release on %s event', (_label, kind, identity) => {
     const ev = toEvent(PROJECT_ID, kind, identity)
@@ -554,7 +468,7 @@ describe('Event proto integrity', () => {
   })
 
   it('sets sessionId and distinctId as top-level Event fields, not as customProperties', () => {
-    const ev = toEvent(PROJECT_ID, 'my_event', { sessionId: SESSION_ID, distinctId: DISTINCT_ID }, { x: 1 })
+    const ev = toEvent(PROJECT_ID, 'my_event', ID, { x: 1 })
     expect(ev!.sessionId).toBe(SESSION_ID)
     expect(ev!.distinctId).toBe(DISTINCT_ID)
     expect(ev!.customProperties.sessionId).toBeUndefined()
@@ -572,15 +486,154 @@ describe('toEvent cookieless identity', () => {
   })
 
   it('builds a consented event exactly as before via the identity object', () => {
-    const event = toEvent(PROJECT_ID, 'click', { sessionId: 's-1', distinctId: 'anon-1' })
+    const event = toEvent(PROJECT_ID, 'click', { sessionId: () => 's-1', distinctId: 'anon-1' })
     expect(event?.cookieless).toBe(false)
     expect(event?.sessionId).toBe('s-1')
     expect(event?.distinctId).toBe('anon-1')
   })
 })
 
+describe('property names that start with $', () => {
+  const warnings = () => warnSpy.mock.calls.map(([text]) => text)
+
+  afterEach(() => {
+    configureBeforeSend(undefined)
+  })
+
+  it.each<[string, string, EventIdentity]>([
+    ['a custom', 'sync_done', ID],
+    ['a well-known', 'purchase', ID],
+    ['a passive', 'payment_failed', ID],
+    ['a cookieless', 'sync_done', { cookieless: true }],
+  ])('sends $passive with the auto-properties of %s event', (_label, kind, identity) => {
+    for (const isPassive of [true, false]) {
+      const ev = toEvent(PROJECT_ID, kind, identity, { $passive: isPassive, items: 3 })
+      expect(ev!.autoProperties.$passive?.value).toEqual({ case: 'boolValue', value: isPassive })
+      expect(Object.keys(ev!.customProperties)).toEqual(['items'])
+    }
+    expect(warnSpy).not.toHaveBeenCalled()
+  })
+
+  // The server knows the passive kinds, and goes by its own list.
+  it.each(['sync_done', 'payment_failed'])('sends no $passive that nobody has set, as on %s', kind => {
+    const ev = toEvent(PROJECT_ID, kind, ID, { amount: 5 })
+    expect(Object.keys(ev!.autoProperties)).not.toContain('$passive')
+  })
+
+  it.each([
+    ['string', 'true'],
+    ['number', 1],
+    ['number', Number.NaN],
+    ['object', {}],
+    ['function', () => true],
+  ])('drops a $passive that is a %s, and keeps the event', (type, value) => {
+    const ev = toEvent(PROJECT_ID, 'sync_done', ID, { $passive: value, items: 3 })
+    expect(Object.keys(ev!.autoProperties)).not.toContain('$passive')
+    expect(Object.keys(ev!.customProperties)).toEqual(['items'])
+    expect(warnings()).toEqual([
+      `[Pug SDK] Property "$passive" on event "sync_done" was dropped: expected true or false, got ${type}`,
+    ])
+  })
+
+  it('drops every other name, and keeps the event', () => {
+    const ev = toEvent(PROJECT_ID, 'sync_done', ID, { $plan: 'pro', $: 1, plan: 'pro', us$: 5 })
+    expect(Object.keys(ev!.customProperties)).toEqual(['plan', 'us$'])
+    expect(Object.keys(ev!.autoProperties)).not.toContain('$plan')
+    expect(warnings()).toEqual([
+      `[Pug SDK] Property "$plan" on event "sync_done" was dropped: keys starting with '$' are reserved`,
+      `[Pug SDK] Property "$" on event "sync_done" was dropped: keys starting with '$' are reserved`,
+    ])
+  })
+
+  it.each([null, undefined])('says nothing about one that is %s', nothing => {
+    const ev = toEvent(PROJECT_ID, 'sync_done', ID, { $passive: nothing, $plan: nothing })
+    expect(Object.keys(ev!.autoProperties)).not.toContain('$passive')
+    expect(ev!.customProperties).toEqual({})
+    expect(warnSpy).not.toHaveBeenCalled()
+  })
+
+  it.each<[string, Record<string, unknown>, BeforeSendFn, boolean | undefined]>([
+    ['sets it', {}, e => void (e.customProperties.$passive = true), true],
+    ['changes it', { $passive: true }, e => void (e.customProperties.$passive = false), false],
+    ['takes it away', { $passive: true }, e => void delete e.customProperties.$passive, undefined],
+    // Its type has no room for a boolean there, but plain JavaScript can, and the server takes it from there first.
+    [
+      'sets it where it is sent',
+      { $passive: false },
+      e => void Object.assign(e.autoProperties, { $passive: true }),
+      true,
+    ],
+  ])('sends the $passive of a `beforeSend` that %s', (_label, props, hook, expected) => {
+    configureBeforeSend(hook)
+    const ev = toEvent(PROJECT_ID, 'sync_done', ID, props)
+    expect(ev!.autoProperties.$passive?.value.value).toBe(expected)
+    expect(ev!.customProperties).toEqual({})
+  })
+
+  it('goes by where `beforeSend` puts any other name', () => {
+    configureBeforeSend(e => {
+      e.autoProperties.$plan = 'pro'
+      e.customProperties.$seats = 5
+    })
+    const ev = toEvent(PROJECT_ID, 'sync_done', ID)
+    expect(ev!.autoProperties.$plan?.value.value).toBe('pro')
+    expect(ev!.customProperties).toEqual({})
+    expect(warnings()).toEqual([expect.stringContaining('"$seats"')])
+  })
+
+  it('does not change the objects it is given', () => {
+    const given = Object.freeze({ $passive: true, $plan: 'pro', items: 3 })
+    configureBeforeSend(e => ({ ...e, customProperties: given }))
+    const ev = toEvent(PROJECT_ID, 'sync_done', ID, given)
+    expect(ev!.autoProperties.$passive?.value.value).toBe(true)
+    expect(Object.keys(ev!.customProperties)).toEqual(['items'])
+  })
+})
+
+describe('the session of an event', () => {
+  const sessionId = vi.fn((_isPassive: boolean, _eventId: string) => SESSION_ID)
+  const identity = { sessionId, distinctId: DISTINCT_ID }
+  const asked = () => sessionId.mock.calls.map(([isPassive]) => isPassive)
+
+  beforeEach(() => {
+    sessionId.mockClear()
+  })
+
+  afterEach(() => {
+    configureBeforeSend(undefined)
+  })
+
+  it.each<[string, Record<string, unknown>, boolean]>([
+    ['sync_done', {}, false],
+    ['sync_done', { $passive: true }, true],
+    ['sync_done', { $passive: 'true' }, false],
+    ['payment_failed', {}, true],
+    ['payment_failed', { $passive: false }, false],
+    ['payment_failed', { $passive: 0 }, true],
+  ])('is asked for once, as of a passive event or not: %s with %j', (kind, props, isPassive) => {
+    const ev = toEvent(PROJECT_ID, kind, identity, props)
+    expect(sessionId).toHaveBeenCalledExactlyOnceWith(isPassive, ev!.eventId)
+    expect(ev!.sessionId).toBe(SESSION_ID)
+  })
+
+  it('goes by what `beforeSend` makes of the event', () => {
+    configureBeforeSend(e => void (e.customProperties.$passive = e.kind === 'sync_done'))
+    toEvent(PROJECT_ID, 'sync_done', identity, { $passive: false })
+    toEvent(PROJECT_ID, 'payment_failed', identity)
+    expect(asked()).toEqual([true, false])
+  })
+
+  // The visitor is there, whether the event is sent or not.
+  it('is asked for when `beforeSend` drops the event too', () => {
+    configureBeforeSend(() => null)
+    expect(toEvent(PROJECT_ID, 'sync_done', identity)).toBeNull()
+    expect(toEvent(PROJECT_ID, 'sync_done', identity, { $passive: true })).toBeNull()
+    expect(toEvent(PROJECT_ID, 'payment_failed', identity)).toBeNull()
+    expect(asked()).toEqual([false, true, true])
+  })
+})
+
 describe('beforeSend', () => {
-  const ID = { sessionId: SESSION_ID, distinctId: DISTINCT_ID }
   const str = (pv: { value: { value: unknown } } | undefined) => pv?.value.value
 
   afterEach(() => {

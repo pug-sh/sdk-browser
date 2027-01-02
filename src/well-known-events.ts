@@ -22,6 +22,16 @@ export type WellKnownEventPropsMap = { [K in WellKnownEventName]: MessageInitSha
  */
 export type PropValue = JsonValue | bigint | Date | MessageInitShape<typeof DurationSchema>
 
+/** What an event can say about itself, whatever its name. */
+interface PassiveProp {
+  /**
+   * `true` for an event that can come while the visitor isn't there, such as a message that arrives or a sync that runs
+   * by itself. It begins no session, keeps none going, and doesn't count as activity. Some well-known events are passive
+   * without it, and `false` makes one count, such as a `payment_failed` while the visitor is paying.
+   */
+  readonly $passive?: boolean
+}
+
 /**
  * Properties accepted for an event: a well-known event's typed shape plus arbitrary extras, or a
  * loose bag for any other string.
@@ -31,9 +41,10 @@ export type PropValue = JsonValue | bigint | Date | MessageInitShape<typeof Dura
  * parameter hits TS2590 ("union type too complex to represent") — a compiler resource bailout that
  * names no cause. Pinned by `track-types.test-d.ts`, which catches only the fully-reverted form.
  */
-export type TrackEventProps<E extends string> = [E] extends [WellKnownEventName]
+export type TrackEventProps<E extends string> = ([E] extends [WellKnownEventName]
   ? WellKnownEventPropsMap[E & WellKnownEventName] & Record<string, PropValue>
-  : Record<string, PropValue>
+  : Record<string, PropValue>) &
+  PassiveProp
 
 /**
  * The `track()` signature: well-known names get typed, autocompleted properties; any other string is

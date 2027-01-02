@@ -9,7 +9,7 @@ import {
   markIdentified,
   resolveDistinctId,
 } from './profile.js'
-import { clearSession, configureSession, destroySession, resetIdentity, resolveSessionId } from './session.js'
+import { clearSession, configureSession, deferSessionId, destroySession, resetIdentity } from './session.js'
 import { createSessionReplay } from './session-replay.js'
 import { expiryOf, persisted, storedValue } from './storage-envelope.test-utils.js'
 import { makeStorageKey, scrubUrl } from './utils.js'
@@ -89,9 +89,9 @@ vi.mock('./events/frustration.js', () => ({
 vi.mock('./session.js', () => ({
   clearSession: vi.fn(() => true),
   configureSession: vi.fn(),
+  deferSessionId: vi.fn(() => () => '01234567-0123-7123-8123-012345678901'),
   destroySession: vi.fn(),
   resetIdentity: vi.fn(() => true),
-  resolveSessionId: vi.fn(() => '01234567-0123-7123-8123-012345678901'),
 }))
 
 const replaySpies = {
@@ -1048,7 +1048,7 @@ describe('cookieless mode', () => {
     expect(event.cookieless).toBe(true)
     expect(event.distinctId).toBe('')
     expect(event.sessionId).toBe('')
-    expect(vi.mocked(resolveSessionId)).not.toHaveBeenCalled()
+    expect(vi.mocked(deferSessionId)).not.toHaveBeenCalled()
     expect(vi.mocked(resolveDistinctId)).not.toHaveBeenCalled()
   })
 
@@ -1197,7 +1197,7 @@ describe('respectGpc wiring', () => {
     expect(getTrackingConsent()).toBe('cookieless')
     track('click')
     expect(transportSpies.send).toHaveBeenCalled()
-    expect(resolveSessionId).not.toHaveBeenCalled()
+    expect(deferSessionId).not.toHaveBeenCalled()
   })
 
   it('does not override a stored opt-in from this site', async () => {
@@ -1480,7 +1480,7 @@ describe('the identity-retained warning on a non-authoritative init', () => {
 
 describe('session replay', () => {
   const options = { apiKey: 'api-key', autoCapture: false, trackingConsent: 'granted', sessionReplay: true } as const
-  const sessionId = '01234567-0123-7123-8123-012345678901' // from the mocked resolveSessionId()
+  const sessionId = '01234567-0123-7123-8123-012345678901' // from the mocked deferSessionId()
 
   it.each([undefined, false, 'true', 1, null, {}, { maskUrl: undefined }, { maskUrl: 'mask' }])(
     'is off for %j',

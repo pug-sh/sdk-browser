@@ -26,9 +26,9 @@ import { safely } from './safely.js'
 import {
   clearSession,
   configureSession,
+  deferSessionId,
   destroySession,
   resetIdentity,
-  resolveSessionId,
   type SessionConfig,
 } from './session.js'
 import {
@@ -949,7 +949,7 @@ export const track: TrackFn = (kind: string, props?: Record<string, unknown>, op
     // cannot write anything. Scoped to track(): init() and setTrackingConsent() do reach them.
     let identity: EventIdentity | null = null
     if (consent === 'granted') {
-      identity = { sessionId: resolveSessionId(), distinctId: resolveDistinctId() }
+      identity = { sessionId: deferSessionId(), distinctId: resolveDistinctId() }
     } else if (consent === 'cookieless') {
       identity = { cookieless: true }
     } else if (consent === 'denied') {

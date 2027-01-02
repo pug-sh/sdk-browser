@@ -6,6 +6,7 @@ import {
   clearSession,
   configureSession,
   currentSession,
+  deferSessionId,
   destroySession,
   resetIdentity,
   resolveSessionId,
@@ -222,6 +223,128 @@ describe('resolveSessionId', () => {
     const id = resolveSessionId()
     expect(id).toBeTruthy()
     spy.mockRestore()
+  })
+})
+
+describe('deferSessionId', () => {
+  const MINUTE = 60 * 1000
+  const passiveEvent = () => deferSessionId()(true, 'its own')
+  const stored = () => JSON.parse(storedValue(mockStorage.getItem(SESSION_KEY)) as string)
+  const store = (session: object) => mockStorage.setItem(SESSION_KEY, persisted(JSON.stringify(session)))
+
+  it('lets a passive event neither begin a session nor keep one going', () => {
+    const start = Date.now()
+    const clock = vi.spyOn(Date, 'now')
+    const eventAt = (minutes: number, isPassive: boolean) => {
+      clock.mockReturnValue(start + minutes * MINUTE)
+      return deferSessionId()(isPassive, `event at ${minutes}`)
+    }
+
+    expect(eventAt(0, true)).toBe('event at 0')
+    expect(mockStorage.getItem(SESSION_KEY)).toBeNull()
+
+    const session = eventAt(1, false)
+    expect(eventAt(15, true)).toBe(session)
+    expect(eventAt(30, true)).toBe(session)
+    expect(eventAt(32, true)).toBe('event at 32')
+    expect(eventAt(33, false)).not.toBe(session)
+  })
+
+  it('ends with the maximum length for a passive event too, however active the visitor is', () => {
+    const eventAt = eventsOverTime()
+    const session = eventAt(0)
+    for (let minutes = 20; minutes <= 1440; minutes += 20) {
+      expect(eventAt(minutes)).toBe(session)
+    }
+    expect(passiveEvent()).toBe(session)
+    vi.mocked(Date.now).mockReturnValue(Date.now() + MINUTE)
+    expect(passiveEvent()).toBe('its own')
+  })
+
+  it('writes nothing for a passive event, and finds the session on the next page', () => {
+    const session = resolveSessionId()
+    const before = mockStorage.getItem(SESSION_KEY)
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 10 * MINUTE)
+    expect(passiveEvent()).toBe(session)
+    loadPage()
+    expect(passiveEvent()).toBe(session)
+
+    expect(currentSession()?.sessionId).toBe(session)
+    expect(mockStorage.getItem(SESSION_KEY)).toBe(before)
+  })
+
+  it('goes by what another tab has stored', () => {
+    const session = resolveSessionId()
+    const now = Date.now()
+    vi.spyOn(Date, 'now').mockReturnValue(now + 40 * MINUTE)
+    expect(passiveEvent()).toBe('its own')
+
+    store({ ...stored(), lastActivityTime: now + 20 * MINUTE })
+    expect(passiveEvent()).toBe(session)
+
+    store({ ...stored(), sessionId: 'from-other-tab' })
+    expect(passiveEvent()).toBe('from-other-tab')
+  })
+
+  it('keeps what is only known on this page: later activity, and a trigger', () => {
+    resolveSessionId()
+    setReplayTrigger(3)
+    const { replayTrigger, ...session } = stored()
+    store({ ...session, lastActivityTime: session.lastActivityTime - 9000 })
+    passiveEvent()
+    expect(currentSession()).toEqual({ ...session, replayTrigger })
+
+    store({ ...session, sessionId: 'from-other-tab' })
+    passiveEvent()
+    expect(currentSession()).toEqual({ ...session, sessionId: 'from-other-tab' })
+  })
+
+  it('works in memory where the browser blocks storage', () => {
+    destroySession()
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.spyOn(mockStorage, 'setItem').mockImplementation(() => {
+      throw new DOMException('denied', 'SecurityError')
+    })
+    configureSession(PROJECT_ID, undefined, undefined, GRANTED)
+    expect(passiveEvent()).toBe('its own')
+    const session = resolveSessionId()
+    expect(passiveEvent()).toBe(session)
+  })
+
+  describe.each<[string, () => unknown]>([
+    ['rotate()', rotate],
+    ['resetIdentity()', resetIdentity],
+    ['clearSession()', clearSession],
+    ['destroySession()', destroySession],
+  ])('when `beforeSend` calls %s', (_name, end) => {
+    it.each([true, false])(
+      'leaves the event in the session that was running, and writes nothing (passive: %s)',
+      isPassive => {
+        const session = resolveSessionId()
+        const sessionId = deferSessionId()
+        end()
+        const before = mockStorage.getItem(SESSION_KEY)
+
+        expect(sessionId(isPassive, 'its own')).toBe(session)
+        expect(mockStorage.getItem(SESSION_KEY)).toBe(before)
+      },
+    )
+
+    it('begins no session for an event that came while none was running', () => {
+      const sessionId = deferSessionId()
+      end()
+      const before = mockStorage.getItem(SESSION_KEY)
+
+      expect(sessionId(false, 'its own')).toBe('its own')
+      expect(mockStorage.getItem(SESSION_KEY)).toBe(before)
+    })
+  })
+
+  it('begins one session for an event and the one that `beforeSend` tracks meanwhile', () => {
+    const sessionId = deferSessionId()
+    const meanwhile = deferSessionId()(false, 'another')
+
+    expect(sessionId(false, 'its own')).toBe(meanwhile)
   })
 })
 

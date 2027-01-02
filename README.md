@@ -163,7 +163,7 @@ optOutTracking()
 | `dryRun` | `boolean` | `false` | Builds events as normal but never sends them, and records no sessions. Does not change consent, or what `isTrackingEnabled()` reports. |
 | `excludeAutomatedBrowsers` | `boolean` | `false` | Send nothing from browsers driven by automation (Playwright, Puppeteer, Selenium, headless Chrome). See [Automated browsers](#automated-browsers). |
 | `autoCapture` | `boolean \| AutoCaptureSelection` | `true` | Controls SDK-owned automatic listeners. `false` disables all automatic capture; an object is an **allowlist** enabling only the keys set to `true`, with every omitted key off. |
-| `session` | `SessionConfig` | | When a session ends: `idleTimeoutMinutes` after its last event (default 30), or `maxSessionMinutes` after it began (default 1440, a day). Closing the tab or the browser does not end it. |
+| `session` | `SessionConfig` | | When a session ends: `idleTimeoutMinutes` after its last event that isn't [passive](#passive-events) (default 30), or `maxSessionMinutes` after it began (default 1440, a day). Closing the tab or the browser does not end it. |
 | `sessionReplay` | `boolean \| { maskUrl: (url: string) => string }` | `false` | Records sessions, so you can play them back in the dashboard. The object form also masks the page addresses in them. Also needs session replay to be on in the project's settings, and the visitor's `'granted'` consent. See [Session replay](#session-replay). |
 | `trackingConsent` | `'granted' \| 'cookieless' \| 'denied' \| TrackingConsentConfig` | `'cookieless'` | Initial consent. **Defaults to `'cookieless'`** (events flow, no identifier is written to the device), so the out-of-the-box install stores nothing before the user answers. While denied, automatic listeners stay off and `track()` / `identify()` are ignored; `'cookieless'` keeps events flowing without identity. Object form: `initial` seeds the state used until the user answers, `onReject` sets what `optOutTracking()` applies (`'denied'` by default, or `'cookieless'`), `persist: true` remembers the choice across reloads, `respectGpc: true` honors the browser's [Global Privacy Control](#global-privacy-control) signal. |
 | `crossSubdomainTracking` | `boolean \| { domain: string }` | `false` | **Off by default**: sharing identity across subdomains weakens browser isolation from same-origin to same-site, so it is an explicit opt-in. `false` keeps persistence origin-scoped in `localStorage`; `true` shares identity (anonymous ID, external ID, session, consent) across subdomains via a first-party cookie on the auto-discovered registrable domain, and `{ domain }` pins that cookie domain explicitly. See [Cross-subdomain tracking](#cross-subdomain-tracking) for fallback behavior and the multi-tenant caveat. |
@@ -535,7 +535,7 @@ That alone records nothing. A session is recorded only when:
 - session replay is on in the project's settings, which choose the share of sessions to record, and the events, rage clicks and dead clicks that start a recording in the others. A change to them takes effect at a visitor's next page load or session;
 - the visitor's [consent](#tracking-consent-api) is `'granted'`. Under the default, `'cookieless'`, nothing is recorded. When consent is withdrawn, recording stops, and what has not been uploaded yet is discarded. Your site's other open tabs go on recording until they are told too.
 
-Rage and dead clicks can start a recording only while `autoCapture` captures them. A recording starts with an event that is sent, so with `autoCapture: false` it waits for your first `track()`, and `dryRun` turns it off. For most other reasons, [`debug: true`](#debugging) logs why nothing is recorded.
+Rage and dead clicks can start a recording only while `autoCapture` captures them. A recording starts with an event that is sent, so with `autoCapture: false` it waits for your first `track()`, and `dryRun` turns it off. A [passive event](#passive-events) can start one only while a session is running. For most other reasons, [`debug: true`](#debugging) logs why nothing is recorded.
 
 #### What a recording holds
 
@@ -643,6 +643,29 @@ Pass `{ immediate: true }` to bypass batching for priority events, or `{ timesta
 ```ts
 track('error_occurred', { errorCode: 'PAYMENT_FAILED' }, { immediate: true })
 ```
+
+Property names that start with `$` are reserved. A property with such a name is dropped with a warning, and the event is sent without it. The one exception is `$passive`.
+
+#### Passive events
+
+Some events come while the visitor isn't there, such as a sync that runs in a tab left open. Mark one with `$passive`, and it counts neither as a visit nor for when the visitor was last seen:
+
+```ts
+track('sync_done', { $passive: true })
+```
+
+It begins no session and keeps none going. If one is running, the event belongs to it.
+
+Pug knows which [well-known events](./WELL_KNOWN_EVENTS.md) are passive, such as `chat_message_received` and `payment_failed`, so those need no mark. `$passive: false` makes one of them count, for example when a payment fails while the visitor is at the checkout:
+
+```ts
+track('payment_failed', { $passive: false, amount: 49, currency: 'USD' })
+```
+
+- Anything but `true` or `false` is dropped with a warning, and the event counts as its name says.
+- [`beforeSend`](#beforesend-redact-rewrite-or-drop-any-event) finds `$passive` among the `customProperties`, and can set, change or delete it.
+- The page views that `autoCapture` sends always begin a session or keep one going, since `beforeSend` gets them too late to change that. If your page moves on by itself, as a slide show does, leave `pageView` out of `autoCapture` and send your own with `$passive: true`.
+- If you host the server yourself, update it first. An older one counts a passive event as activity, and shows one that comes outside a session as a session of its own.
 
 ### Debugging
 
