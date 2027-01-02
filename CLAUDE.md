@@ -184,7 +184,10 @@ same-origin isolation to same-site, so it is an explicit per-integrator opt-in, 
 Module-level state, lazily initialized, expiry evaluated per call (no timers), cross-tab sync by
 re-reading storage.
 
-- `resolveSessionId()`: called on every allowed non-cookieless event.
+- `deferSessionId()`: called on every allowed non-cookieless event. It only looks: the function it returns
+  gives the event its session id once `beforeSend` has run. A passive event begins no session and keeps none
+  going; every other one goes through `resolveSessionId()`. An automatic page view has kept it going before the
+  hook runs, and after a `reset()` or a withdrawn consent in the hook the event keeps the session before.
 - `rotate()` / `resetIdentity()`: **consent-gated**; while not granted they rotate in memory and clear
   rather than write.
 - `destroySession()` (runtime teardown, leaves the persisted session) vs `clearSession()` (privacy
@@ -222,7 +225,8 @@ the project's settings and `'granted'` consent.
   URLs in it are scrubbed like any other.
 - Leaving `'granted'` discards what is not uploaded yet, uploads under way and recorders stopped before
   included, also when this `init()` has replay off (`discardStoppedRecordings`).
-- An event can start or count towards the recording of its own session only, and no session is recorded until
+- An event can start or count towards the recording of its own session only, and only while that one is
+  running: a passive event outside a session doesn't even ask for the settings. No session is recorded until
   an event has carried it. The settings, `maskAllText` among them, are read for each session.
 - `currentSession()` never starts or extends a session.
 
@@ -260,7 +264,9 @@ Queue storages share a two-phase lock/commit/rollback protocol. `lock(n)` reserv
 
 `toEvent(projectId, kind, identity, props?, opts?)` builds a protobuf `Event`.
 
-**There is one runtime path for all events**: well-known names are a compile-time affordance only.
+**There is one runtime path for all events**: well-known names are a compile-time affordance only,
+except that those in `passive-events.generated.ts` leave the session as it is, unless the event's own
+`$passive` says otherwise.
 
 - `identity` is the `EventIdentity` union; "cookieless with ids" is unrepresentable.
 - `beforeSend` is the single privacy hook; it replaced `sanitizeUrl`, which was removed not deprecated.
@@ -441,7 +447,10 @@ line of links to its sections. Property names/types come from the compiled descr
 **constraints** are parsed from the proto *source text*, because `buf.validate` is stripped from
 `src/gen` and survives only in `proto/`.
 
-All three artifacts are drift-guarded by `make check-codegen`, CI, and `well-known-events-doc.test.ts`.
+It also writes `src/passive-events.generated.ts`, the web's events with the option
+`(common.events.v1.passive)`.
+
+All four artifacts are drift-guarded by `make check-codegen`, CI, and `well-known-events-doc.test.ts`.
 
 `src/well-known-events.ts` is the hand-written wrapper deriving `WellKnownEventName`,
 `WellKnownEventPropsMap`, `TrackEventProps`, `TrackFn`, `TrackOptions`.
