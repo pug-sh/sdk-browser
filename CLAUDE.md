@@ -186,7 +186,8 @@ re-reading storage.
 
 - `deferSessionId()`: called on every allowed non-cookieless event. It only looks: the function it returns
   gives the event its session id once `beforeSend` has run. A passive event begins no session and keeps none
-  going; every other one goes through `resolveSessionId()`.
+  going; every other one goes through `resolveSessionId()`. An automatic page view has kept it going before the
+  hook runs, and after a `reset()` or a withdrawn consent in the hook the event keeps the session before.
 - `rotate()` / `resetIdentity()`: **consent-gated**; while not granted they rotate in memory and clear
   rather than write.
 - `destroySession()` (runtime teardown, leaves the persisted session) vs `clearSession()` (privacy
@@ -264,7 +265,8 @@ Queue storages share a two-phase lock/commit/rollback protocol. `lock(n)` reserv
 `toEvent(projectId, kind, identity, props?, opts?)` builds a protobuf `Event`.
 
 **There is one runtime path for all events**: well-known names are a compile-time affordance only,
-except that those in `passive-events.generated.ts` leave the session as it is.
+except that those in `passive-events.generated.ts` leave the session as it is, unless the event's own
+`$passive` says otherwise.
 
 - `identity` is the `EventIdentity` union; "cookieless with ids" is unrepresentable.
 - `beforeSend` is the single privacy hook; it replaced `sanitizeUrl`, which was removed not deprecated.
